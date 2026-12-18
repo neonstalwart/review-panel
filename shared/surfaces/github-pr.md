@@ -12,10 +12,11 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 
 1. Preflight `command -v gh` and `gh auth status`.
 2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
-   - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload). Note: GitHub allows only **one `PENDING` review per authenticated user per PR**; check existing reviews before proposing a new draft.
-   - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker`) only when proposing the dry-run preview; let the user override before confirmation.
+   - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload). Note: GitHub allows only **one `PENDING` review per authenticated user per PR** and rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` (or `PENDING` draft) and note it in the dry-run preview.
+   - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker` and the PR is not self-authored) only when proposing the dry-run preview; let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
-   - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName`
+   - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
+   - `gh api user --jq .login` *(to detect self-authored PRs before selecting `event`)*
    - `gh pr diff -R "{owner}/{repo}" <N>`
 4. **Staleness check:** Compare live `headRefOid` with the `headRefOid` recorded when the review ran. If they differ (or the PR is closed/merged), **stop and warn the user** before mapping comments; offer to re-verify affected findings on the new head commit.
 
@@ -46,4 +47,4 @@ Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`
    gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
    ```
 2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) to mark published findings as `Published`.
-3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch or an existing `PENDING` review for this user), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body`, resolve the existing draft, or refresh the diff.
+3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch, an existing `PENDING` review for this user, or `REQUEST_CHANGES`/`APPROVE` on a self-authored PR), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body`, switch `event` to `COMMENT`/`PENDING`, resolve the existing draft, or refresh the diff.
