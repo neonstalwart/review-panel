@@ -1,0 +1,11 @@
+{
+  "name": "review-panel",
+  "displayName": "Review Panel",
+  "description": "Adversarial multi-persona code and doc reviews with independent reviewers, synthesis, Antigravity artifacts, TUI/CLI output, and confirmed GitHub PR publishing.",
+  "version": "0.1.0",
+  "suggestedPrompts": [
+    "Review my current uncommitted changes for issues",
+    "Run a full codebase retrospective review of this repository",
+    "Review PR #42 and produce a review artifact"
+  ]
+}

@@ -1,0 +1,54 @@
+# Review Panel
+
+Standalone Antigravity plugin providing adversarial multi-persona **code** and **doc** reviews across multiple scopes (uncommitted diffs, commit ranges, GitHub PRs, targeted files, and full codebase/doc-suite retrospective sweeps) and multiple surfaces (Antigravity artifacts, `agy` TUI/CLI, and confirmed GitHub PR reviews).
+
+## Directory Layout
+
+```text
+review-panel/
+├── plugin.json
+├── README.md
+├── install.sh
+├── shared/
+│   ├── finding-schema.md
+│   ├── orchestrator.md
+│   ├── personas/
+│   │   ├── architecture-security.md
+│   │   ├── correctness-testing.md
+│   │   └── readability-maintainability.md
+│   └── surfaces/
+│       ├── antigravity-artifact.md
+│       ├── tui-cli.md
+│       └── github-pr.md
+└── skills/
+    ├── code-review/
+    │   └── SKILL.md
+    └── doc-review/
+        └── SKILL.md
+```
+
+## Installation
+
+Symlink into Antigravity's global plugins directory:
+
+```bash
+./install.sh
+```
+
+Uninstall the symlink:
+
+```bash
+./install.sh --uninstall
+```
+
+## Usage Examples
+
+- **Antigravity (artifact):** `"Review my current uncommitted changes"` or `"Review PR #42 and produce a review artifact"`
+- **Full codebase sweep:** `"Run a full codebase retrospective review of this repository"`
+- **`agy` TUI/CLI:** `"Use code-review on HEAD~3..HEAD"` or `"Use doc-review on docs/ARCHITECTURE.md"`
+- **Iterate & publish PR review:** Review and refine the generated artifact (`"Drop F4, mark F1-F3 approved to publish"`), then explicitly request publishing (`"Publish approved findings to PR #42 as REQUEST_CHANGES"`). A full dry-run preview is shown and requires explicit confirmation before any GitHub API call runs.
+
+## Cross-Tool Portability
+
+- **Antigravity / `agy`:** `./install.sh` symlinks this repository into `~/.gemini/config/plugins/review-panel`.
+- **Per-workspace registration:** Reference this directory in `.agents/plugins.json` (`entries`) or point another agent's skill loader at `skills/code-review/SKILL.md` and `skills/doc-review/SKILL.md` — all personas, orchestrator rules, and surface renderers live in self-contained Markdown under `shared/`.
