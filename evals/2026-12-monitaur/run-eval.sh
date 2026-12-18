@@ -496,7 +496,7 @@ if isinstance(parsed, dict):
     usage = parsed.get("usage") or {}
     resp = parsed.get("response") or ""
     pathlib.Path(md_p).write_text(resp)
-    m = re.match(r"^\s*SKILL_USED:\s*([a-zA-Z0-9_-]+)", resp)
+    m = re.search(r"(?m)^\s*SKILL_USED:\s*([a-zA-Z0-9_-]+)", resp)
     if m:
         skill_used = m.group(1)
 
