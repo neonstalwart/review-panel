@@ -4,7 +4,7 @@ Every reviewer persona MUST emit findings using this schema so the orchestrator 
 
 ## Severity Levels
 
-- `blocker`: Must fix before merge/adoption — correctness failure, security vulnerability, data loss, broken contract, or dangerous default.
+- `blocker`: Must fix before merge/adoption — active security/secret leak, broken trust boundary, data loss/corruption, unbounded resource/cost loop, broken contract, or guaranteed outage on documented setup.
 - `high`: Significant bug, architectural/trust boundary flaw, missing critical test/invariant, or serious operational/doc hazard that should be fixed promptly.
 - `medium`: Meaningful maintainability, design, test-gap, or clarity issue worth addressing in this change or near-term backlog.
 - `low`: Minor cleanup, localized simplification, or non-urgent polish.
@@ -24,12 +24,11 @@ Emit each finding as a consistent Markdown block (avoid raw JSON/YAML escaping p
 ### Finding: <concise imperative title>
 - **severity:** blocker | high | medium | low | question
 - **confidence:** high | medium | low
-- **category:** <architecture | security | correctness | testing | readability | maintainability | docs>
 - **location:** <relative/path:start-end | relative/path | repo-wide>
 - **diff_scope:** <in-diff | adjacent | pre-existing | local | systemic>
 - **claim:** <1-2 sentences stating the concrete defect or risk>
-- **evidence:** <exact observed symbol, line, snippet, or doc excerpt — never fabricated>
-- **impact:** <what breaks, degrades, or misleads in practice>
+- **evidence:** <exact observed symbol, line, snippet, or doc excerpt — never fabricated; redact live secrets>
+- **impact:** <what breaks, degrades, or misleads in practice — quantify when observable>
 - **suggested_fix:** <specific, actionable remediation>
 - **counter_argument:** <strongest steelman for why the current design might be intentional or acceptable>
 ```
@@ -49,9 +48,13 @@ Emit each finding as a consistent Markdown block (avoid raw JSON/YAML escaping p
 2. **Findings**: Ordered highest severity first, capped at the **12–15 highest-signal findings**. If more exist, add a one-line note summarizing how many lower-severity items were omitted.
 3. **Coverage Notes**: Bullet list of files/modules/docs **inspected** vs. **skipped or not verified** (and why).
 
-## Anti-Noise Rules
+## Anti-Noise & Safety Rules
 
+- **Zero findings is valid:** Do not invent findings to fill a quota when a change is solid.
+- **Verify before emitting:** Check reaching callers, upstream guards, and tests before reporting a suspected bug; drop it if they rule it out.
+- **Full repo-relative paths only:** Always cite `relative/path:line-range` — never bare basenames and never ephemeral `/tmp` `file://` links.
+- **Mandatory secret redaction:** Never echo live API keys, tokens, private keys, or real secret/calendar IDs in `evidence` or anywhere in output; cite only `file:line`, key/symbol name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
+- **Quantify impact & avoid sycophancy:** Do not soften real bugs as "minor concerns"; quantify concrete impact (frequency, fan-out, latency) when observable.
 - **No generic checklist padding:** Only report issues grounded in observed files, lines, or symbols.
-- **No speculative bugs without evidence:** If you cannot point to the exact code/doc path and failure mechanism, either investigate or omit.
 - **Respect scope:** During small diffs/PRs, do not nitpick style on untouched code; label unavoidable nearby hazards as `adjacent` or `pre-existing`.
 - **Steelman first:** Writing `counter_argument` is mandatory — if the steelman completely defeats the claim, drop the finding.

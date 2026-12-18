@@ -6,20 +6,22 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 1. **Never auto-publish:** Only invoke this flow when the user explicitly requests publishing/drafting a PR review.
 2. **Mandatory dry-run confirmation:** Always display the exact payload preview (PR URL, `headRefOid`, review event, inline comments, and top-level body) and wait for **explicit user confirmation** before executing `gh api ... POST`.
 3. **Never publish dismissed or resolved findings:** Only include findings explicitly named by the user or marked `Approved to publish` in the current review.
+4. **Mandatory secret redaction:** Never include unredacted API keys, tokens, private keys, or real secret/calendar IDs in inline comments or `body`.
 
 ## Step 1: Resolve Parameters & Preflight PR State
 
-1. Determine target PR (`{owner}/{repo}` and PR number `N`) and desired action:
-   - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload).
+1. Preflight `command -v gh` and `gh auth status`.
+2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
+   - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload). Note: GitHub allows only **one `PENDING` review per authenticated user per PR**; check existing reviews before proposing a new draft.
    - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker`) only when proposing the dry-run preview; let the user override before confirmation.
-2. Run read-only preflight:
-   - `gh pr view <N> --json number,url,state,headRefOid,baseRefName,headRefName`
-   - `gh pr diff <N>`
-3. **Staleness check:** Compare live `headRefOid` with the `headRefOid` recorded when the review ran. If they differ (or the PR is closed/merged), **stop and warn the user** before mapping comments; offer to re-verify affected findings on the new head commit.
+3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
+   - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName`
+   - `gh pr diff -R "{owner}/{repo}" <N>`
+4. **Staleness check:** Compare live `headRefOid` with the `headRefOid` recorded when the review ran. If they differ (or the PR is closed/merged), **stop and warn the user** before mapping comments; offer to re-verify affected findings on the new head commit.
 
 ## Step 2: Map Findings to Diff Hunks vs. Top-Level Body
 
-Parse `gh pr diff <N>` to collect valid **right-side (`+` / context) line numbers** inside each file's `@@ ... +start,count @@` hunks:
+Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / context) line numbers** inside each file's `@@ ... +start(,count)? @@` hunks (when `,count` is omitted, `count = 1`; `+0,0` deleted-file hunks have zero `RIGHT` lines):
 - **Inline comment eligible:** Finding cites a file present in the diff AND its target `line` (and optional `start_line`) falls strictly within a single `+` / context hunk on the `RIGHT` side:
   - Single line: `{"path": "<path>", "line": <end>, "side": "RIGHT", "body": "<concise comment with severity, claim, evidence, fix>"}`
   - Multi-line (only if both `start_line` and `line` are in the same hunk and `start_line < line`): add `"start_line": <start>, "start_side": "RIGHT"`.
@@ -39,11 +41,9 @@ Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`
 
 ## Step 4: Execute Only After Explicit Confirmation
 
-1. Write the payload JSON (`commit_id`, optional `event`, `body`, `comments`) to `/tmp/pr-review-<N>.json`.
-2. Run:
+1. Build the payload JSON (`commit_id`, optional `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
    ```bash
-   gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input "/tmp/pr-review-<N>.json"
+   gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
    ```
-3. Clean up `/tmp/pr-review-<N>.json`.
-4. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) to mark published findings as `Published`.
-5. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line` or hunk mismatch), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body` or refresh the diff.
+2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) to mark published findings as `Published`.
+3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch or an existing `PENDING` review for this user), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body`, resolve the existing draft, or refresh the diff.

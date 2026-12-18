@@ -4,7 +4,7 @@ Use this renderer when running in `agy` TUI/CLI, headless terminal agents, or an
 
 ## Formatting Rules
 - **Terminal-friendly width:** Keep lines scannable (~100 columns max). Avoid wide multi-column Markdown tables that wrap poorly in terminals.
-- **Plain references:** Use `relative/path:line-range` (never `file://` links unless the host explicitly requires them).
+- **Plain references:** Use full repo-relative `relative/path:line-range` — never bare basenames and never ephemeral `/tmp` `file://` links.
 - **No Mermaid:** Omit Mermaid diagrams unless the user explicitly asks for one.
 - **Plain severity tags:** `[BLOCKER]`, `[HIGH]`, `[MEDIUM]`, `[LOW]`, `[Q]`.
 
@@ -20,7 +20,7 @@ Verdict: <Verdict> | Risk: <Risk> | Counts: <B> blocker, <H> high, <M> medium, <
 2. [ ] ...
 
 ### Findings
-**[BLOCKER] F1: <Title>** (`path/to/file:12-24` | `in-diff` | conf: high | Arch/Sec, Correctness)
+**[BLOCKER] F1: <Title>** (`path/to/file:12-24` | `in-diff` | conf: high | Arch/Sec, Correctness) *(append `| <Status>` on `iterate` or when non-`Open`)*
 - Claim: <...>
 - Evidence: <...>
 - Impact: <...>
@@ -41,5 +41,6 @@ Verdict: <Verdict> | Risk: <Risk> | Counts: <B> blocker, <H> high, <M> medium, <
 ```
 
 ## Artifact Saving Behavior
-- If the host TUI/CLI exposes a dedicated artifact directory, write the full report there (`review-<slug>.md`) and print its path alongside the compact summary above.
-- Otherwise, **print the compact report inline** and only write a file if the user asks to save it (default `/tmp/review-<slug>.md` or the user-specified path — never silently create untracked files inside a git repo).
+- Sanitize `<slug>` strictly to `[a-z0-9-]+` (strip `/`, `..`, and whitespace).
+- If the host TUI/CLI exposes a dedicated artifact directory, write this full TUI Markdown report there (`review-<slug>.md`) and print its path alongside the compact summary above.
+- Otherwise, **print the compact report inline** and only write a file if the user asks to save it (use the user-specified path or `mktemp` at mode `0600` — never predictable `/tmp/review-<slug>.md` and never silently create untracked files inside a git repo).

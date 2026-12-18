@@ -9,6 +9,8 @@ review-panel/
 ├── plugin.json
 ├── README.md
 ├── install.sh
+├── scripts/
+│   └── test.sh
 ├── shared/
 │   ├── finding-schema.md
 │   ├── orchestrator.md
@@ -39,6 +41,12 @@ Uninstall the symlink:
 
 ```bash
 ./install.sh --uninstall
+```
+
+## Verification
+
+```bash
+./scripts/test.sh
 ```
 
 ## Usage Examples

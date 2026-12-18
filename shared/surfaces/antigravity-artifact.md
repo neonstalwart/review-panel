@@ -10,11 +10,11 @@ with `ArtifactMetadata`:
 - `RequestFeedback: false`
 - `Summary`: 2–3 line summary of target, verdict/scorecard, and finding counts.
 
-Choose `<slug>` from the target (e.g., `pr-42`, `uncommitted-diff`, `main-head`, `codebase-sweep`, `architecture-doc`). On `iterate`, update the existing `review-<slug>.md` in place so finding IDs (`F1`, `F2`, ...) and statuses stay continuous.
+Choose `<slug>` from the target and strictly sanitize to `[a-z0-9-]+` (strip `/`, `..`, and whitespace; e.g., `pr-42`, `uncommitted-diff`, `main-head`, `codebase-sweep`, `architecture-doc`). On `iterate`, update the existing `review-<slug>.md` in place so finding IDs (`F1`, `F2`, ...) and statuses stay continuous.
 
 ## Artifact Template
 
-```markdown
+````markdown
 # Review: <Target Title>
 
 | Field | Value |
@@ -85,9 +85,10 @@ Group under `### Blockers`, `### High`, `### Medium`, `### Low`, `### Open Quest
 
 ## Coverage & Scope Notes
 - **Baseline Docs:** <AGENTS.md / ARCHITECTURE.md etc. or "None found">
+- **Verification Story:** <author/CI checks observed vs. unverified>
 - **Inspected:** <files/subsystems>
 - **Sampled / Skipped / Limits:** <explicit boundaries or "Full target inspected">
-```
+````
 
 ## Chat Reply Rule
 After creating or updating the artifact, **do not re-summarize its contents in chat**. Reply concisely (3–5 lines max) with:

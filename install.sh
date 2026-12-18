@@ -1,48 +1,72 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -z "${HOME:-}" ]; then
+  echo "Error: HOME is not set." >&2
+  exit 1
+fi
+
+PLUGIN_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 TARGET="${HOME}/.gemini/config/plugins/review-panel"
 
 usage() {
-  echo "Usage: $(basename "$0") [--uninstall]" >&2
+  echo "Usage: $(basename "$0") [--uninstall [--force] | -h | --help]"
 }
 
-if [ $# -gt 1 ]; then
-  usage
+if [ $# -gt 2 ]; then
+  usage >&2
   exit 2
 fi
 
-if [ $# -eq 1 ]; then
+if [ $# -ge 1 ]; then
   case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
     --uninstall)
+      UNINSTALL_FORCE=0
+      if [ $# -eq 2 ]; then
+        if [ "$2" = "--force" ]; then
+          UNINSTALL_FORCE=1
+        else
+          usage >&2
+          exit 2
+        fi
+      fi
       if [ ! -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
         echo "Already uninstalled: $TARGET does not exist."
         exit 0
       fi
       if [ -L "$TARGET" ]; then
-        rm "$TARGET"
-        echo "Uninstalled symlink: $TARGET"
-        exit 0
+        LINK_DEST="$(readlink "$TARGET")"
+        if [ "$LINK_DEST" = "$PLUGIN_DIR" ] || [ "$UNINSTALL_FORCE" -eq 1 ]; then
+          rm "$TARGET"
+          echo "Uninstalled symlink: $TARGET"
+          exit 0
+        fi
+        echo "Error: $TARGET points to $LINK_DEST (not $PLUGIN_DIR); refusing to remove without --force." >&2
+        exit 1
       fi
       echo "Error: $TARGET exists and is not a symlink; refusing to remove." >&2
       exit 1
       ;;
     *)
-      usage
+      usage >&2
       exit 2
       ;;
   esac
 fi
 
-mkdir -p "${HOME}/.gemini/config/plugins"
+mkdir -p "$(dirname "$TARGET")"
 
 if [ -L "$TARGET" ]; then
-  if [ "$(readlink "$TARGET")" = "$PLUGIN_DIR" ]; then
+  LINK_DEST="$(readlink "$TARGET")"
+  if [ "$LINK_DEST" = "$PLUGIN_DIR" ]; then
     echo "Already installed: $TARGET -> $PLUGIN_DIR"
     exit 0
   fi
-  echo "Error: $TARGET is a symlink pointing to $(readlink "$TARGET"). Remove or back it up manually first." >&2
+  echo "Error: $TARGET is a symlink pointing to $LINK_DEST. Remove or back it up manually first." >&2
   exit 1
 fi
 
