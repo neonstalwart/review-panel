@@ -9,6 +9,20 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 4. **Mandatory secret redaction:** Never include unredacted API keys, tokens, private keys, or real secret/calendar IDs in inline comments or `body`.
 5. **Never combine `APPROVE` with findings or inline comments:** Either publish `APPROVE` cleanly with zero inline `comments[]` and no unresolved findings in `body`, or publish `COMMENT` / `REQUEST_CHANGES` with the findings/nits.
 
+## Comment Content & Style
+
+- Write every inline comment (`comments[].body`) and top-level review `body` as direct, natural review feedback—like a human reviewer would write without this process.
+- Omit all review-process metadata from posted GitHub text:
+  - No finding IDs (`F1`, `F2`, ...).
+  - No severity labels, badges, or emojis (`blocker`, `[High]`, `🔴 Blocker`, `medium`, `low`, `question`).
+  - No review rounds or revision numbers (`Round 2/5`, `Rev 2`).
+  - No confidence scores (`High conf`, `Med conf`).
+  - No persona or panel names (`Arch/Sec`, `Correctness`, `Readability/Maint`, `review-panel`).
+  - No `diff_scope` tags (`in-diff`, `adjacent`, `pre-existing`).
+  - No raw schema labels (`Claim:`, `Evidence:`, `Impact:`, `Suggested fix:`).
+- Lead with the concrete issue or question, explain why it matters concisely, and suggest a specific fix (or GitHub `suggestion` block) in plain prose.
+- Keep `F#` finding IDs strictly in the local Step 3 dry-run preview shown to the user—never inside posted `comments[].body` or `body`.
+
 ## Step 1: Resolve Parameters & Preflight PR State
 
 1. Preflight `command -v gh` and `gh auth status`.
@@ -25,9 +39,9 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 
 Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / context) line numbers** inside each file's `@@ ... +start(,count)? @@` hunks (when `,count` is omitted, `count = 1`; `+0,0` deleted-file hunks have zero `RIGHT` lines):
 - **Inline comment eligible:** Finding cites a file present in the diff AND its target `line` (and optional `start_line`) falls strictly within a single `+` / context hunk on the `RIGHT` side:
-  - Single line: `{"path": "<path>", "line": <end>, "side": "RIGHT", "body": "<concise comment with severity, claim, evidence, fix>"}`
+  - Single line: `{"path": "<path>", "line": <end>, "side": "RIGHT", "body": "<direct, natural review comment stating the issue, why it matters, and suggested fix — no finding IDs, severity tags, review rounds, or process metadata>"}`
   - Multi-line (only if both `start_line` and `line` are in the same hunk and `start_line < line`): add `"start_line": <start>, "start_side": "RIGHT"`.
-- **Body-only findings:** Any approved finding on deleted (`LEFT`-only) lines, outside diff hunks, `pre-existing` outside changed files, or `repo-wide` MUST go into a `### General / Outside-Diff Findings` section inside the top-level `body` (never send out-of-hunk lines in `comments[]`, which causes GitHub HTTP 422).
+- **Body-only findings:** Any approved finding on deleted (`LEFT`-only) lines, outside diff hunks, `pre-existing` outside changed files, or `repo-wide` MUST go into the top-level `body` as natural prose or bullets citing the relevant file/line—without `F#` IDs, severity tags, or process headings (never send out-of-hunk lines in `comments[]`, which causes GitHub HTTP 422).
 
 ## Step 3: Present Mandatory Dry-Run Preview
 
@@ -35,8 +49,8 @@ Show the user:
 - **PR:** `<url>` (`{owner}/{repo}#<N>`)
 - **Commit (`commit_id`):** `<headRefOid>`
 - **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE | PENDING (draft)>`
-- **Inline comments (`comments[]`):** list each `F# -> path:line (side: RIGHT)` with its comment text
-- **Body-only findings:** list `F#` IDs included in `body`
+- **Inline comments (`comments[]`):** list each `F# -> path:line (side: RIGHT)` with its comment text *(the `F#` mapping is for local preview only and must not appear in `comments[].body`)*
+- **Body-only findings:** list `F#` IDs included in `body` *(local preview mapping only — do not include `F#` IDs in `body`)*
 - **Exact top-level `body`:** verbatim Markdown
 
 Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`). **Stop and wait.**

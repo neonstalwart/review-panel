@@ -60,10 +60,11 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   ```bash
   <AUTOWORKER_BIN> pr-review-submit --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> --verdict <approve|comment|request-changes> --body-file <path> [--comments-file <path>] --json
   ```
+  - **Comment content (natural feedback only):** Keep all review-process metadata (`F#` finding IDs, severity tags/emojis, confidence scores, persona names, `diff_scope`, review round `<k>/<MAX_REVIEW_ROUNDS>`, `Rev <N>`, and `review-panel` boilerplate) strictly inside `review-pr-<N>.md`. Format the GitHub review `body` and inline `comments[].body` per `shared/surfaces/github-pr.md` as direct, natural review feedback—never mention review rounds, finding numbers, severity levels, or the review workflow in visible GitHub prose (`pr-review-submit` appends the invisible HTML `<!-- review-panel-reviewer ... -->` deduplication marker automatically in Go).
   - `--body` and `--body-file` are mutually exclusive (supply exactly one).
   - `--comments-file` expects a JSON array matching `PullReviewCommentInput`:
     ```json
-    [{"path": "internal/foo.go", "line": 42, "side": "RIGHT", "body": "Concrete finding."}]
+    [{"path": "internal/foo.go", "line": 42, "side": "RIGHT", "body": "Direct feedback explaining the issue and suggested fix."}]
     ```
   - `--json` returns `review_id`, `html_url`, and `comments[]` (each with `path`, `line`/`original_line`, and `html_url` `#discussion_r...`). In **`draft`** mode, update `review-pr-<N>.md` to link the draft review `html_url` and attach each finding's draft comment `html_url` (note any `comments_warning` if fetching comment URLs failed).
   - Always preserves `<!-- review-panel-reviewer head=<headRefOid> round=<k> -->` (stripping duplicates) and anchors `commit_id: <headRefOid>`.
