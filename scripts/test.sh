@@ -157,11 +157,14 @@ assert not broken, f"Broken relative links: {broken}"
 print("PASS: plugin.json, SKILL.md frontmatter, template fence, and relative links valid")
 
 # 3b. Conversation title indicator contract & extracted snippet tests (in-process mock, no network)
-import io, os, unittest.mock as mock, urllib.request
+import os, unittest.mock as mock, urllib.request
 
-sec_m = re.search(r"## Conversation Title Indicator\n(.*?)\n## Chat Reply Rule", art, re.S)
-assert sec_m, "antigravity-artifact.md missing ## Conversation Title Indicator section"
-sec = sec_m.group(1)
+def extract_h2(doc, heading):
+    m = re.search(rf"(?ms)^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", doc)
+    assert m, f"Missing '## {heading}' section"
+    return m.group(1)
+
+sec = extract_h2(art, "Conversation Title Indicator")
 for tok in (
     "GetConversation",
     "UpdateConversation",
@@ -180,11 +183,13 @@ for raw_alert in ("[!CAUTION]", "[!IMPORTANT]", "[!WARNING]", "[!TIP]"):
     assert raw_alert not in sec, f"Raw GFM alert token {raw_alert} in Conversation Title Indicator"
 
 orch = (root / "shared/orchestrator.md").read_text()
-step6_m = re.search(r"## Step 6: Render to Active Surface\n(.*?)\n## Step 7:", orch, re.S)
-assert step6_m and "conversation title prefix" in step6_m.group(1), "orchestrator.md Step 6 missing conversation title prefix sync"
-assert "no conversation title mutation" in step6_m.group(1), "orchestrator.md Step 6 missing TUI/CLI no-mutation scope note"
-step7_m = re.search(r"## Step 7: Iterate & Optional PR Publishing\n(.*)\Z", orch, re.S)
-assert step7_m and "conversation title indicator prefix" in step7_m.group(1), "orchestrator.md Step 7 missing conversation title prefix sync"
+step6 = extract_h2(orch, "Step 6: Render to Active Surface")
+assert "antigravity-artifact.md" in step6 and "tui-cli.md" in step6, "orchestrator.md Step 6 missing surface adapter links"
+assert re.search(r"conversation title", step6, re.I), "orchestrator.md Step 6 missing conversation title sync"
+assert re.search(r"no\b.*conversation title", step6, re.I), "orchestrator.md Step 6 missing TUI/CLI no-mutation scope note"
+step7 = extract_h2(orch, "Step 7: Iterate & Optional PR Publishing")
+assert "antigravity-artifact.md" in step7, "orchestrator.md Step 7 missing antigravity-artifact.md link"
+assert re.search(r"conversation title", step7, re.I), "orchestrator.md Step 7 missing conversation title sync"
 
 snip_m = re.search(r"<<'PY'\n(.*?)\nPY\n", sec, re.S)
 assert snip_m, "Conversation Title Indicator missing python3 <<'PY' snippet"

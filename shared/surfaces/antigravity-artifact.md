@@ -233,24 +233,24 @@ flowchart LR
 ## Conversation Title Indicator
 
 - **When & scope:** Run immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update so title-sync errors can never block or abort the artifact write. Strictly scoped to the Antigravity surface: no-op on `agy` TUI/CLI or whenever any of `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, or `ANTIGRAVITY_CONVERSATION_ID` is unset or empty.
-- **Indicator mapping** (aligned 1:1 with **Verdict / Health Alert Banner** precedence, evaluated top-to-bottom from the **unresolved risk set**):
+- **Indicator mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above — the single source of truth for unresolved-risk and degraded-panel evaluation precedence):
 
-| Priority | Prefix | Banner Tier | Change Review (`Verdict` / `Risk`) | Retrospective Sweep (`Overall Health`) |
-| :--- | :--- | :--- | :--- | :--- |
-| 1 | `🔴` | `🔴 Caution banner` | `Request changes`, or `Critical`/`High` risk *(wins even when degraded)* | `🔴 At risk` *(wins even when degraded)* |
-| 2 | `⚠️` | `🟣 Important banner` | Degraded panel (`Incomplete` / missing persona) | Degraded panel (`Incomplete` / missing persona) |
-| 3 | `🟡` | `🟡 Warning banner` | `Approve with reservations`, `Medium` risk (including `Approve with nits` at `Medium` risk), or unresolved `Published`/`Deferred` `blocker`/`high` | `🟡 Needs attention`, or unresolved `Published`/`Deferred` `blocker`/`high` |
-| 4 | `🟢` | `🟢 Tip banner` | `Approve`, or `Approve with nits` at `Low` risk *(complete panel, no unresolved `blocker`/`high`)* | `🟢 Healthy` *(complete panel, no unresolved `blocker`/`high`)* |
+| Priority | Prefix | Banner Tier |
+| :--- | :--- | :--- |
+| 1 | `🔴` | `🔴 Caution banner` |
+| 2 | `⚠️` | `🟣 Important banner` |
+| 3 | `🟡` | `🟡 Warning banner` |
+| 4 | `🟢` | `🟢 Tip banner` |
 
 - **In-place update rules (`ConversationService`, per the built-in `conversations` skill):**
   - Query `GetConversation` for `ANTIGRAVITY_CONVERSATION_ID` (handling both direct `Conversation` and wrapped `{"conversation": ...}` responses) with headers `Content-Type: application/json`, `Connect-Protocol-Version: 1`, and `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`.
-  - Resolve the base title from `annotations.title`, falling back to `state.summary` when `annotations.title` is empty (or consists solely of a prior indicator), and to a short trusted target label (e.g., `Review: PR #42` or `Audit: <repo>`, never raw untrusted PR text interpolated into shell/JSON) only if both are empty. Never write a bare emoji with no base title.
+  - Resolve the base title from `annotations.title`, falling back to `state.summary` when `annotations.title` is empty (or consists solely of a prior indicator), and only if both are empty to an optional short trusted target label restricted to `[A-Za-z0-9 .:_/#-]+` (e.g., `Review: PR #42`, `Audit: review-panel`). Pass `''` whenever the label contains quotes or shell metacharacters, and never interpolate raw untrusted PR text into shell/JSON. Never write a bare emoji with no base title.
   - Strip any leading review-panel indicator prefix(es) (`🔴`, `🟡`, `🟢`, `⚠️`, or bare `⚠` without `\ufe0f`, plus surrounding whitespace) while preserving unrelated emojis and the rest of the title intact, then prepend `<indicator> `.
   - Skip `UpdateConversation` if `annotations.title` already equals `<indicator> <base>`. Otherwise call `UpdateConversation` with only `{"conversationId": ..., "annotations": {"title": "<indicator> <base>"}}` so all other annotations (`pinned`, `starred`, `archived`, `tags`, `conversationGroupId`) are preserved.
 - **Sandbox & non-fatal failure handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the title-sync command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined unsandboxed prompt) as **non-fatal** and proceed to the chat reply.
 
 ```bash
-python3 - '<🔴|⚠️|🟡|🟢>' '<optional short fallback title>' <<'PY'
+python3 - '<🔴|⚠️|🟡|🟢>' '<optional [A-Za-z0-9 .:_/#-]+ fallback or empty>' <<'PY'
 import json, os, re, sys, urllib.request
 
 indicator = sys.argv[1] if len(sys.argv) > 1 else ""
