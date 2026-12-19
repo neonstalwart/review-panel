@@ -1,0 +1,535 @@
+package autoworker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// PRWatchGitHubClient is the GitHub subset required by PR watch polling.
+type PRWatchGitHubClient interface {
+	GetPullRequest(ctx context.Context, prNum int) (*PullRequestInfo, error)
+	ListIssueComments(ctx context.Context, prNum int) ([]Comment, error)
+	ListPullReviews(ctx context.Context, prNum int) ([]Review, error)
+	ListPullReviewComments(ctx context.Context, prNum int) ([]Comment, error)
+	ListFailedChecks(ctx context.Context, sha string) ([]string, error)
+}
+
+// ParseAllowedAuthorsEnv splits a comma-separated list of GitHub logins.
+func ParseAllowedAuthorsEnv(raw string) []string {
+	var authors []string
+	for _, part := range strings.Split(raw, ",") {
+		login := strings.TrimSpace(part)
+		if login != "" {
+			authors = append(authors, login)
+		}
+	}
+	return authors
+}
+
+func buildAllowedAuthorSet(authors []string) map[string]struct{} {
+	allowed := make(map[string]struct{}, len(authors))
+	for _, a := range authors {
+		login := strings.ToLower(strings.TrimSpace(a))
+		if login != "" {
+			allowed[login] = struct{}{}
+		}
+	}
+	return allowed
+}
+
+func isTrustedAuthor(login, association string, allowed map[string]struct{}) bool {
+	if _, ok := allowed[strings.ToLower(strings.TrimSpace(login))]; ok {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(association)) {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+		return true
+	default:
+		return false
+	}
+}
+
+// MissingArchiveEnvVars returns the names of missing Antigravity LS env vars
+// required to archive conversations.
+func MissingArchiveEnvVars(lsAddr, csrfToken string) []string {
+	var missing []string
+	if strings.TrimSpace(lsAddr) == "" {
+		missing = append(missing, "ANTIGRAVITY_LS_ADDRESS")
+	}
+	if strings.TrimSpace(csrfToken) == "" {
+		missing = append(missing, "ANTIGRAVITY_CSRF_TOKEN")
+	}
+	return missing
+}
+
+// ArchiveConversation archives an Antigravity conversation via ConversationService.
+func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) error {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return errors.New("archive unavailable: empty conversation ID")
+	}
+	if missing := MissingArchiveEnvVars(lsAddr, csrfToken); len(missing) > 0 {
+		return fmt.Errorf("archive unavailable: missing %s in sidecar environment", strings.Join(missing, ", "))
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+
+	payload := struct {
+		ConversationID string          `json:"conversationId"`
+		Annotations    map[string]bool `json:"annotations"`
+	}{
+		ConversationID: convID,
+		Annotations:    map[string]bool{"archived": true},
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	base := strings.TrimRight(strings.TrimSpace(lsAddr), "/")
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	endpoint := base + "/product.v1.ConversationService/UpdateConversation"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", csrfToken)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		snippet := strings.TrimSpace(string(body))
+		if snippet != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
+		}
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// CleanupWorktree removes an isolated git worktree contained under
+// <repoDir>/.review-panel/worktrees/ and prunes stale worktree entries.
+func CleanupWorktree(ctx context.Context, repoDir, worktree string, stderr io.Writer) {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if strings.TrimSpace(worktree) != "" {
+		validWT, err := ValidateWorktreePath(repoDir, worktree)
+		if err != nil {
+			fmt.Fprintf(stderr, "warn: refusing to remove worktree %q outside %s/.review-panel/worktrees: %v\n", worktree, repoDir, err)
+		} else if info, statErr := os.Stat(validWT); statErr == nil && info.IsDir() {
+			rmCtx, rmCancel := context.WithTimeout(ctx, 30*time.Second)
+			rmCmd := exec.CommandContext(rmCtx, "git", "-C", repoDir, "worktree", "remove", "--force", "--", validWT)
+			out, rmErr := rmCmd.CombinedOutput()
+			rmCancel()
+			if rmErr != nil {
+				fmt.Fprintf(stderr, "warn: git worktree remove failed for %s: %s\n", validWT, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	pruneCtx, pruneCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer pruneCancel()
+	pruneCmd := exec.CommandContext(pruneCtx, "git", "-C", repoDir, "worktree", "prune")
+	_ = pruneCmd.Run()
+}
+
+// SendAgentMessage delivers a follow-up prompt to convID via `agentapi send-message`.
+func SendAgentMessage(ctx context.Context, repoDir, agentAPIBin, model, convID, prompt string) error {
+	if model == "" {
+		model = DefaultModel
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(subCtx, agentAPIBin, "send-message", "--as-user", "--model="+model, convID, prompt)
+	cmd.Dir = repoDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+// PollOptions configures PollWatches execution.
+type PollOptions struct {
+	WatchesPath     string
+	RepoDir         string
+	DryRun          bool
+	AllowedAuthors  []string
+	GitHubFactory   func(context.Context) (PRWatchGitHubClient, error)
+	CheckQuota      func(context.Context) (*QuotaResult, error)
+	Archive         func(ctx context.Context, convID string) error
+	CleanupWorktree func(ctx context.Context, repoDir, worktree string, stderr io.Writer)
+	SendMessage     func(ctx context.Context, convID, prompt string) error
+	Stdout          io.Writer
+	Stderr          io.Writer
+}
+
+// PollWatches checks registered PRs for closure/merge cleanup or new trusted feedback.
+func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	wf, exists, err := LoadWatches(opts.WatchesPath)
+	if err != nil {
+		return err
+	}
+	if !exists || len(wf.Watches) == 0 {
+		fmt.Fprintln(stdout, "pr-watch: no watched PRs; skipping.")
+		return nil
+	}
+
+	gh, err := opts.GitHubFactory(ctx)
+	if err != nil {
+		return err
+	}
+
+	cleanupFn := opts.CleanupWorktree
+	if cleanupFn == nil {
+		cleanupFn = CleanupWorktree
+	}
+	allowedAuthors := buildAllowedAuthorSet(opts.AllowedAuthors)
+
+	keys := sortedNumericKeys(wf.Watches)
+
+	type watchReviewSnapshot struct {
+		LastReviewID     int64
+		PendingReviewIDs []int64
+	}
+	origReviewState := make(map[string]watchReviewSnapshot, len(wf.Watches))
+	for k, w := range wf.Watches {
+		if w != nil {
+			origReviewState[k] = watchReviewSnapshot{
+				LastReviewID:     w.LastReviewID,
+				PendingReviewIDs: append([]int64(nil), w.PendingReviewIDs...),
+			}
+		}
+	}
+
+	removedKeys := make(map[string]string)
+	updatedEntries := make(map[string]*WatchEntry)
+
+	flushChanges := func() error {
+		if opts.DryRun || (len(removedKeys) == 0 && len(updatedEntries) == 0) {
+			return nil
+		}
+		return WithWatchesLock(opts.WatchesPath, func() error {
+			cur, _, err := LoadWatches(opts.WatchesPath)
+			if err != nil {
+				return err
+			}
+			for k, origConv := range removedKeys {
+				if curEntry, ok := cur.Watches[k]; ok && curEntry != nil && curEntry.ConversationID == origConv {
+					delete(cur.Watches, k)
+				}
+			}
+			for k, upd := range updatedEntries {
+				curEntry, ok := cur.Watches[k]
+				if !ok || curEntry == nil || curEntry.ConversationID != upd.ConversationID {
+					continue
+				}
+				if upd.LastIssueCommentID > curEntry.LastIssueCommentID {
+					curEntry.LastIssueCommentID = upd.LastIssueCommentID
+				}
+				if snap, ok := origReviewState[k]; ok &&
+					curEntry.LastReviewID == snap.LastReviewID &&
+					slices.Equal(curEntry.PendingReviewIDs, snap.PendingReviewIDs) {
+					curEntry.PendingReviewIDs = append([]int64(nil), upd.PendingReviewIDs...)
+				}
+				if upd.LastReviewID > curEntry.LastReviewID {
+					curEntry.LastReviewID = upd.LastReviewID
+				}
+				if upd.LastReviewCommentID > curEntry.LastReviewCommentID {
+					curEntry.LastReviewCommentID = upd.LastReviewCommentID
+				}
+				curEntry.LastFailedCheckKey = upd.LastFailedCheckKey
+			}
+			return SaveWatchesAtomic(opts.WatchesPath, cur)
+		})
+	}
+	defer func() {
+		if err := flushChanges(); err != nil {
+			fmt.Fprintf(stderr, "error: save watches %s: %v\n", opts.WatchesPath, err)
+			retErr = errors.Join(retErr, fmt.Errorf("save watches: %w", err))
+		}
+	}()
+
+	var (
+		pollErrs     []error
+		quotaChecked bool
+		quotaRes     *QuotaResult
+		quotaErr     error
+	)
+	recordPRError := func(pr int, action string, err error) bool {
+		wrapped := fmt.Errorf("%s for PR #%d: %w", action, pr, err)
+		fmt.Fprintf(stderr, "error: %v\n", wrapped)
+		pollErrs = append(pollErrs, wrapped)
+		return IsGlobalGitHubAuthError(err)
+	}
+	recordUpdate := func(key string, w *WatchEntry) {
+		cp := *w
+		updatedEntries[key] = &cp
+	}
+
+	for _, key := range keys {
+		w := wf.Watches[key]
+		if w == nil {
+			continue
+		}
+		prInfo, err := gh.GetPullRequest(ctx, w.PR)
+		if err != nil {
+			if recordPRError(w.PR, "fetch PR", err) {
+				break
+			}
+			continue
+		}
+
+		state := prInfo.NormalizedState()
+		if state == "MERGED" || state == "CLOSED" {
+			if opts.DryRun {
+				fmt.Fprintf(stdout, "DRY_RUN: PR #%d is %s; would archive %s, remove watch, and clean up worktree.\n", w.PR, state, w.ConversationID)
+				continue
+			}
+			archived := false
+			if opts.Archive != nil {
+				if err := opts.Archive(ctx, w.ConversationID); err != nil {
+					fmt.Fprintf(stderr, "warn: cannot archive %s: %v\n", w.ConversationID, err)
+				} else {
+					archived = true
+				}
+			}
+			cleanupFn(ctx, opts.RepoDir, w.Worktree, stderr)
+			removedKeys[key] = w.ConversationID
+			delete(updatedEntries, key)
+			fmt.Fprintf(stdout, "pr-watch: PR #%d is %s; removed watch, cleaned up worktree, archived=%t.\n", w.PR, state, archived)
+			continue
+		}
+
+		icAll, err := gh.ListIssueComments(ctx, w.PR)
+		if err != nil {
+			if recordPRError(w.PR, "list issue comments", err) {
+				break
+			}
+			continue
+		}
+		rvAll, err := gh.ListPullReviews(ctx, w.PR)
+		if err != nil {
+			if recordPRError(w.PR, "list reviews", err) {
+				break
+			}
+			continue
+		}
+		rcAll, err := gh.ListPullReviewComments(ctx, w.PR)
+		if err != nil {
+			if recordPRError(w.PR, "list review comments", err) {
+				break
+			}
+			continue
+		}
+		failedNames, err := gh.ListFailedChecks(ctx, prInfo.Head.SHA)
+		if err != nil {
+			if recordPRError(w.PR, "list failed checks", err) {
+				break
+			}
+			continue
+		}
+
+		newICMax := w.LastIssueCommentID
+		var newIC []Comment
+		for _, c := range icAll {
+			if c.ID > newICMax {
+				newICMax = c.ID
+			}
+			if c.ID > w.LastIssueCommentID &&
+				!strings.Contains(c.Body, AgentMarker) &&
+				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
+				newIC = append(newIC, c)
+			}
+		}
+
+		prevPending := make(map[int64]struct{}, len(w.PendingReviewIDs))
+		for _, id := range w.PendingReviewIDs {
+			prevPending[id] = struct{}{}
+		}
+		var nextPending []int64
+		newRVMax := w.LastReviewID
+		var newRV []Review
+		for _, r := range rvAll {
+			// Track unsubmitted draft reviews separately instead of advancing newRVMax,
+			// because GitHub preserves the review ID on submission even if higher review
+			// IDs arrived while the draft was still PENDING.
+			if strings.EqualFold(r.State, "PENDING") {
+				nextPending = append(nextPending, r.ID)
+				continue
+			}
+			_, wasPending := prevPending[r.ID]
+			if r.ID > newRVMax {
+				newRVMax = r.ID
+			}
+			if (r.ID > w.LastReviewID || wasPending) &&
+				!strings.Contains(r.Body, AgentMarker) &&
+				!strings.EqualFold(r.State, "APPROVED") &&
+				!strings.EqualFold(r.State, "DISMISSED") &&
+				isTrustedAuthor(r.User.Login, r.AuthorAssociation, allowedAuthors) &&
+				(strings.EqualFold(r.State, "CHANGES_REQUESTED") || strings.TrimSpace(r.Body) != "") {
+				newRV = append(newRV, r)
+			}
+		}
+		slices.Sort(nextPending)
+		nextPending = slices.Compact(nextPending)
+
+		newRCMax := w.LastReviewCommentID
+		var newRC []Comment
+		for _, c := range rcAll {
+			if c.ID > newRCMax {
+				newRCMax = c.ID
+			}
+			if c.ID > w.LastReviewCommentID &&
+				!strings.Contains(c.Body, AgentMarker) &&
+				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
+				newRC = append(newRC, c)
+			}
+		}
+
+		sortedFailed := append([]string(nil), failedNames...)
+		sort.Strings(sortedFailed)
+		failedKey := ""
+		if len(sortedFailed) > 0 {
+			failedKey = prInfo.Head.SHA + ":" + strings.Join(sortedFailed, ",")
+		}
+		newFailure := failedKey != "" && failedKey != w.LastFailedCheckKey
+
+		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
+			if newICMax != w.LastIssueCommentID ||
+				newRVMax != w.LastReviewID ||
+				!slices.Equal(nextPending, w.PendingReviewIDs) ||
+				newRCMax != w.LastReviewCommentID ||
+				failedKey != w.LastFailedCheckKey {
+				w.LastIssueCommentID = newICMax
+				w.LastReviewID = newRVMax
+				w.PendingReviewIDs = nextPending
+				w.LastReviewCommentID = newRCMax
+				w.LastFailedCheckKey = failedKey
+				recordUpdate(key, w)
+			}
+			fmt.Fprintf(stdout, "pr-watch: PR #%d has no new feedback.\n", w.PR)
+			continue
+		}
+
+		if !quotaChecked {
+			quotaChecked = true
+			quotaRes, quotaErr = opts.CheckQuota(ctx)
+			if quotaErr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", quotaErr)
+				pollErrs = append(pollErrs, quotaErr)
+			}
+		}
+		if quotaErr != nil {
+			fmt.Fprintf(stdout, "pr-watch: quota check failed; deferring PR #%d wakeup.\n", w.PR)
+			continue
+		}
+		if !quotaRes.OK {
+			fmt.Fprintf(stdout, "pr-watch: quota below low-water mark (%s); deferring PR #%d wakeup.\n", quotaRes.Summary, w.PR)
+			continue
+		}
+
+		summary := buildFeedbackSummary(newRV, newIC, newRC, newFailure, prInfo.Head.SHA, sortedFailed)
+		prURL := prInfo.HTMLURL
+		if prURL == "" {
+			prURL = fmt.Sprintf("PR #%d", w.PR)
+		}
+		prompt := buildWakeupPrompt(w.PR, prURL, w.Issue, summary, w.Worktree)
+
+		if opts.DryRun {
+			fmt.Fprintf(stdout, "DRY_RUN: would wake %s for PR #%d: %s\n", w.ConversationID, w.PR, summary)
+			continue
+		}
+
+		if err := opts.SendMessage(ctx, w.ConversationID, prompt); err != nil {
+			fmt.Fprintf(stderr, "error: agentapi send-message failed for PR #%d (%s): %v\n", w.PR, w.ConversationID, err)
+			continue
+		}
+
+		w.LastIssueCommentID = newICMax
+		w.LastReviewID = newRVMax
+		w.PendingReviewIDs = nextPending
+		w.LastReviewCommentID = newRCMax
+		w.LastFailedCheckKey = failedKey
+		recordUpdate(key, w)
+		fmt.Fprintf(stdout, "pr-watch: woke %s for PR #%d (%s); quota %s.\n", w.ConversationID, w.PR, summary, quotaRes.Summary)
+	}
+
+	return errors.Join(pollErrs...)
+}
+
+func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure bool, headSHA string, failedNames []string) string {
+	var parts []string
+	if len(newRV) > 0 {
+		stateSet := make(map[string]struct{})
+		for _, r := range newRV {
+			st := strings.TrimSpace(r.State)
+			if st == "" {
+				st = "REVIEW"
+			}
+			stateSet[st] = struct{}{}
+		}
+		states := make([]string, 0, len(stateSet))
+		for st := range stateSet {
+			states = append(states, st)
+		}
+		sort.Strings(states)
+		parts = append(parts, fmt.Sprintf("%d review(s) (%s)", len(newRV), strings.Join(states, ", ")))
+	}
+	if len(newIC) > 0 {
+		parts = append(parts, fmt.Sprintf("%d PR comment(s)", len(newIC)))
+	}
+	if len(newRC) > 0 {
+		parts = append(parts, fmt.Sprintf("%d inline review comment(s)", len(newRC)))
+	}
+	if newFailure {
+		shortSHA := headSHA
+		if len(shortSHA) > 7 {
+			shortSHA = shortSHA[:7]
+		}
+		parts = append(parts, fmt.Sprintf("failing checks on %s: %s", shortSHA, strings.Join(failedNames, ", ")))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree string) string {
+	return fmt.Sprintf(
+		"New feedback on PR #%d (%s, issue #%d): %s.\n\n"+
+			"Follow `review-panel-issue-worker` SKILL.md Section 5 (Addressing PR Feedback):\n"+
+			"1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n"+
+			"2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit, and push.\n"+
+			"3. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.",
+		pr, prURL, issue, summary, worktree, pr, AgentMarker,
+	)
+}

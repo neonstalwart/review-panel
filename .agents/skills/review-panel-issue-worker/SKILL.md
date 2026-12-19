@@ -1,0 +1,91 @@
+---
+name: review-panel-issue-worker
+description: Autonomous GitHub Issue builder for review-panel. Checks live quota via agy usage, polls `agent:approved` issues via `gh` (respecting native `blocked_by` dependencies), implements on an isolated `auto/` branch, runs full tests, and opens a PR for review.
+---
+
+# review-panel Autonomous Issue Worker
+
+Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` queue-drain runs. Pre-approved `agent:approved` issues do not require interactive plan confirmation, but **must never push directly to `main`**.
+
+*(Schedule, gate, and permissions live in `scripts/automations/review-panel-issue-worker.sidecar.json.tmpl` and `cmd/autoworker`; deploy changes only from `main` via `./scripts/install_automation.sh`.)*
+
+## 1. Quota Low-Water-Mark Check
+- Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `autoworker gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, overridable in `local/automation.env`).
+- For manual `/goal` runs, check `/Users/neonstalwart/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
+
+## 2. Poll Approved GitHub Issues
+*Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH` when running with access to `~/.config/gh` and the network.*
+
+1. Query open issues labeled `agent:approved`, oldest first:
+   ```bash
+   /opt/homebrew/bin/gh issue list --state open --label "agent:approved" --search "sort:created-asc" --json number,title,labels --limit 100
+   ```
+2. Sort ascending by `number` as a tiebreaker and skip any issue that already has `agent:in-progress` or `agent:pr-ready`.
+3. For each remaining candidate `#<N>`, check native GitHub **Blocked by** dependencies (GET only):
+   ```bash
+   /opt/homebrew/bin/gh api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by --jq '[.[] | select(.state == "open") | .number]'
+   ```
+   Skip `#<N>` if the returned array is non-empty (has an open blocker).
+4. Pick the single oldest unblocked qualifying issue `#<N>`. If none qualify, exit cleanly (`"No approved issues in queue."`, briefly noting any skipped blocked issue numbers).
+
+## 3. Claim & Isolate in a Worktree
+1. Guard against leftovers from an interrupted run before claiming:
+   ```bash
+   git fetch origin main
+   git ls-remote --heads origin auto/issue-<N>
+   git rev-parse --verify --quiet refs/heads/auto/issue-<N>
+   test ! -e .review-panel/worktrees/issue-<N>
+   /opt/homebrew/bin/gh pr list --state open --head auto/issue-<N> --json number,url
+   ```
+   If a local/remote `auto/issue-<N>` branch, worktree, or open PR already exists, **stop**, post a concise comment on `#<N>` noting the existing branch/worktree/PR, and do not overwrite or duplicate it.
+2. Claim the issue:
+   ```bash
+   /opt/homebrew/bin/gh issue edit <N> --add-label "agent:in-progress"
+   ```
+3. Read the full issue + all comments (including the Stage 1 triage spec and any user replies):
+   ```bash
+   /opt/homebrew/bin/gh issue view <N> --comments
+   ```
+4. Create an isolated git worktree off `origin/main` so the main checkout stays untouched on `main`:
+   ```bash
+   git worktree add -b auto/issue-<N> .review-panel/worktrees/issue-<N> origin/main
+   ```
+   *(Perform all file edits, builds, tests, commits, and pushes inside `.review-panel/worktrees/issue-<N>`, e.g., `cd .review-panel/worktrees/issue-<N>` or `git -C .review-panel/worktrees/issue-<N>`. Never commit directly to `main`.)*
+
+## 4. Implement, Test & Open PR
+1. Follow [AGENTS.md](../../../AGENTS.md) and [README.md](../../../README.md). **Never** run `./install.sh` or `./scripts/install_automation.sh` from an unmerged `auto/issue-<N>` branch (never mutate `~/.gemini/config/plugins/review-panel` or `~/.gemini/config/sidecars/` from unmerged branches).
+2. Implement the requested change with focused unit tests inside `.review-panel/worktrees/issue-<N>`.
+3. Verify inside `.review-panel/worktrees/issue-<N>`:
+   ```bash
+   ./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...
+   ```
+4. Commit (standalone imperative subject stating *what* changed + concise body explaining *what* and *why*—never `"Fix bug"`, `"Phase 1"`, or `"Address review feedback"`), push `auto/issue-<N>` from the worktree, and open a PR ending with `<!-- review-panel-agent -->`:
+   ```bash
+   git -C .review-panel/worktrees/issue-<N> push -u origin auto/issue-<N>
+   /opt/homebrew/bin/gh pr create --title "<concise title>" --body "Closes #<N>\n\n### Summary\n...\n\n### Verification\n- \`./scripts/test.sh\` passed\n- \`go test ./...\` passed\n- \`go vet ./...\` passed\n\n<!-- review-panel-agent -->"
+   ```
+5. Update labels and register the PR for reactive feedback wakeups (uses `$ANTIGRAVITY_CONVERSATION_ID`):
+   ```bash
+   /opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress" --add-label "agent:pr-ready"
+   ~/.gemini/config/sidecars/review-panel-issue-worker/autoworker pr-watch register --repo <REPO_DIR> --pr <PR_NUM> --issue <N> --worktree .review-panel/worktrees/issue-<N>
+   ```
+
+## 5. Addressing PR Feedback (Follow-Up Wakeups)
+When woken by `review-panel-pr-watcher` for new review comments or failing CI checks on PR `#<PR_NUM>`:
+1. Verify `.review-panel/worktrees/issue-<N>` exists; if missing, recreate it from the existing branch:
+   ```bash
+   git fetch origin auto/issue-<N>
+   git worktree add .review-panel/worktrees/issue-<N> auto/issue-<N>
+   ```
+2. Inspect the new reviews/comments (`/opt/homebrew/bin/gh pr view <PR_NUM> --comments` and `/opt/homebrew/bin/gh api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`/opt/homebrew/bin/gh pr checks <PR_NUM>`).
+3. Make targeted fixes inside `.review-panel/worktrees/issue-<N>`, verify `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push `auto/issue-<N>`.
+4. Post a concise summary reply on the PR ending with `<!-- review-panel-agent -->` so the watcher ignores your own comment:
+   ```bash
+   /opt/homebrew/bin/gh pr comment <PR_NUM> --body "...\n\n<!-- review-panel-agent -->"
+   ```
+
+## 6. Failure / Rate-Limit Recovery
+- If blocked by ambiguity, failing tests that cannot be cleanly resolved, or a quota/rate-limit error:
+  1. Remove `agent:in-progress` (`/opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress"`) so the issue is not stranded.
+  2. Post a concise comment on `#<N>` explaining the blocker or open question (`/opt/homebrew/bin/gh issue comment <N> --body "..."`).
+  3. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force .review-panel/worktrees/issue-<N> && git branch -D auto/issue-<N>`); otherwise leave the worktree intact and note the branch in your blocker comment.
