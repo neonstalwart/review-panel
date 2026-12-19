@@ -81,6 +81,14 @@ func buildLSEndpoint(lsAddr, method string, enforceLoopback bool) (string, error
 	return strings.TrimRight(u.String(), "/") + "/product.v1.ConversationService/" + method, nil
 }
 
+type missingLSEnvError struct {
+	Vars []string
+}
+
+func (e *missingLSEnvError) Error() string {
+	return fmt.Sprintf("missing %s", strings.Join(e.Vars, ", "))
+}
+
 type lsHTTPError struct {
 	StatusCode int
 	Body       string
@@ -108,7 +116,7 @@ func IsConversationNotFoundError(err error) bool {
 
 func callConversationService(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, method string, reqPayload any) ([]byte, error) {
 	if missing := MissingLSEnvVars(lsAddr, csrfToken); len(missing) > 0 {
-		return nil, fmt.Errorf("missing %s", strings.Join(missing, ", "))
+		return nil, &missingLSEnvError{Vars: missing}
 	}
 	enforceLoopback := httpClient == nil || httpClient.Transport == nil
 	if httpClient == nil {
@@ -161,7 +169,8 @@ func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfT
 		ConversationID string `json:"conversationId"`
 	}{ConversationID: convID})
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "missing ") {
+		var missingErr *missingLSEnvError
+		if errors.As(err, &missingErr) {
 			return nil, fmt.Errorf("LS unavailable: %w", err)
 		}
 		return nil, err

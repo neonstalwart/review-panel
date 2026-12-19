@@ -1,0 +1,590 @@
+package autoworker
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	RepoDefaultsFilename   = ".autoworker.json"
+	maxRegistryFileBytes   = 1 << 20
+	maxRepoDefaultsBytes   = 256 * 1024
+	DefaultRegistryVersion = 1
+)
+
+var validProjectNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// DefaultRegistryPath returns the host-level central project registry path.
+func DefaultRegistryPath(homeDir string) string {
+	return filepath.Join(homeDir, ".config", "autoworker", "projects.json")
+}
+
+// DefaultSidecarsDir returns Antigravity's sidecars installation root.
+func DefaultSidecarsDir(homeDir string) string {
+	return filepath.Join(homeDir, ".gemini", "config", "sidecars")
+}
+
+// BlackoutConfig configures optional per-project calendar blackout gating (disabled by default).
+type BlackoutConfig struct {
+	Enabled         bool   `json:"enabled"`
+	CalendarID      string `json:"calendar_id,omitempty"`
+	WindowHours     int    `json:"window_hours,omitempty"`
+	IncludePrimary  *bool  `json:"include_primary,omitempty"`
+	CalendarCommand string `json:"calendar_command,omitempty"`
+}
+
+// IdentitiesConfig holds optional dedicated GitHub App / token-env identities per role.
+type IdentitiesConfig struct {
+	Builder  GitHubIdentityConfig `json:"builder,omitempty"`
+	Reviewer GitHubIdentityConfig `json:"reviewer,omitempty"`
+}
+
+// RoleConfig configures one enabled sidecar role.
+type RoleConfig struct {
+	Enabled           *bool    `json:"enabled,omitempty"`
+	Schedule          string   `json:"schedule,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	ExtraAccessGrants []string `json:"extra_access_grants,omitempty"`
+}
+
+// RolesConfig groups per-role sidecar toggles and schedules.
+type RolesConfig struct {
+	IssueWorker RoleConfig `json:"issue_worker,omitempty"`
+	PRWatcher   RoleConfig `json:"pr_watcher,omitempty"`
+	PRReviewer  RoleConfig `json:"pr_reviewer,omitempty"`
+}
+
+// RegistryDefaults defines host-level defaults inherited by projects unless overridden.
+type RegistryDefaults struct {
+	CronTZ               string   `json:"cron_tz,omitempty"`
+	Schedule             string   `json:"schedule,omitempty"`
+	Model                string   `json:"model,omitempty"`
+	GHBin                string   `json:"gh_bin,omitempty"`
+	MinQuota5H           *float64 `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly       *float64 `json:"min_quota_weekly,omitempty"`
+	MaxPendingReviews    *int     `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs      *int     `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds      *int     `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts    *int     `json:"max_review_attempts,omitempty"`
+	PRReviewMode         string   `json:"pr_review_mode,omitempty"`
+	StateDir             string   `json:"state_dir,omitempty"`
+	BranchPrefix         string   `json:"branch_prefix,omitempty"`
+	AgentMarker          string   `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix string   `json:"reviewer_marker_prefix,omitempty"`
+}
+
+// ProjectConfig defines one opted-in local repository in the central host registry.
+type ProjectConfig struct {
+	RepoDir              string           `json:"repo_dir"`
+	GitHubRepo           string           `json:"github_repo,omitempty"`
+	AllowedAuthors       []string         `json:"allowed_authors,omitempty"`
+	Roles                RolesConfig      `json:"roles,omitempty"`
+	CronTZ               string           `json:"cron_tz,omitempty"`
+	Schedule             string           `json:"schedule,omitempty"`
+	Model                string           `json:"model,omitempty"`
+	GHBin                string           `json:"gh_bin,omitempty"`
+	MinQuota5H           *float64         `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly       *float64         `json:"min_quota_weekly,omitempty"`
+	MaxPendingReviews    *int             `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs      *int             `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds      *int             `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts    *int             `json:"max_review_attempts,omitempty"`
+	PRReviewMode         string           `json:"pr_review_mode,omitempty"`
+	StateDir             string           `json:"state_dir,omitempty"`
+	BranchPrefix         string           `json:"branch_prefix,omitempty"`
+	AgentMarker          string           `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix string           `json:"reviewer_marker_prefix,omitempty"`
+	Labels               LabelsConfig     `json:"labels,omitempty"`
+	Blackout             BlackoutConfig   `json:"blackout,omitempty"`
+	Identities           IdentitiesConfig `json:"identities,omitempty"`
+	VerifyCmd            string           `json:"verify_cmd,omitempty"`
+	VerifyAccessGrants   []string         `json:"verify_access_grants,omitempty"`
+	WorkerSkill          string           `json:"worker_skill,omitempty"`
+	WorkerSkillPath      string           `json:"worker_skill_path,omitempty"`
+	ReviewerSkill        string           `json:"reviewer_skill,omitempty"`
+	ReviewerSkillPath    string           `json:"reviewer_skill_path,omitempty"`
+}
+
+// ProjectRegistry is the host-level ~/.config/autoworker/projects.json schema.
+type ProjectRegistry struct {
+	Version  int                      `json:"version,omitempty"`
+	Defaults RegistryDefaults         `json:"defaults,omitempty"`
+	Projects map[string]ProjectConfig `json:"projects"`
+}
+
+// RepoDefaults holds strictly non-privileged defaults loaded from <repoDir>/.autoworker.json.
+// Privileged keys (allowed_authors, pr_review_mode, verify_cmd, verify_access_grants,
+// identities, blackout, repo_dir, github_repo, roles) are rejected via DisallowUnknownFields.
+type RepoDefaults struct {
+	StateDir             string       `json:"state_dir,omitempty"`
+	BranchPrefix         string       `json:"branch_prefix,omitempty"`
+	AgentMarker          string       `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix string       `json:"reviewer_marker_prefix,omitempty"`
+	Labels               LabelsConfig `json:"labels,omitempty"`
+	MinQuota5H           *float64     `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly       *float64     `json:"min_quota_weekly,omitempty"`
+	MaxPendingReviews    *int         `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs      *int         `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds      *int         `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts    *int         `json:"max_review_attempts,omitempty"`
+	WorkerSkill          string       `json:"worker_skill,omitempty"`
+	WorkerSkillPath      string       `json:"worker_skill_path,omitempty"`
+	ReviewerSkill        string       `json:"reviewer_skill,omitempty"`
+	ReviewerSkillPath    string       `json:"reviewer_skill_path,omitempty"`
+}
+
+// ResolvedRole holds resolved scheduling and permission configuration for one sidecar role.
+type ResolvedRole struct {
+	Enabled           bool
+	Schedule          string
+	Model             string
+	ExtraAccessGrants []string
+}
+
+// ResolvedBlackout holds validated optional blackout configuration.
+type ResolvedBlackout struct {
+	Enabled         bool
+	CalendarID      string
+	WindowHours     int
+	IncludePrimary  bool
+	CalendarCommand string
+}
+
+// ResolvedProject is the merged, validated project definition ready for rendering/installation.
+type ResolvedProject struct {
+	Name                 string
+	RepoDir              string
+	GitHubRepo           string
+	AllowedAuthors       []string
+	CronTZ               string
+	GHBin                string
+	MinQuota5H           float64
+	MinQuotaWeekly       float64
+	MaxPendingReviews    int
+	MaxOpenAgentPRs      int
+	MaxReviewRounds      int
+	MaxReviewAttempts    int
+	PRReviewMode         string
+	StateDir             string
+	BranchPrefix         string
+	AgentMarker          string
+	ReviewerMarkerPrefix string
+	Labels               LabelsConfig
+	Blackout             ResolvedBlackout
+	Identities           IdentitiesConfig
+	VerifyCmd            string
+	VerifyAccessGrants   []string
+	WorkerSkill          string
+	WorkerSkillPath      string
+	ReviewerSkill        string
+	ReviewerSkillPath    string
+	IssueWorker          ResolvedRole
+	PRWatcher            ResolvedRole
+	PRReviewer           ResolvedRole
+}
+
+func decodeStrictJSON(path string, raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("parse %s: unexpected trailing JSON data", path)
+	}
+	return nil
+}
+
+// LoadProjectRegistry loads and strictly validates a host-level projects.json file.
+func LoadProjectRegistry(path string) (*ProjectRegistry, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("registry path is required")
+	}
+	raw, err := readNoFollowOwnerFile(path, maxRegistryFileBytes, 0o022, true)
+	if err != nil {
+		return nil, err
+	}
+	var reg ProjectRegistry
+	if err := decodeStrictJSON(path, raw, &reg); err != nil {
+		return nil, err
+	}
+	if reg.Version != 0 && reg.Version != DefaultRegistryVersion {
+		return nil, fmt.Errorf("unsupported registry version %d (expected %d)", reg.Version, DefaultRegistryVersion)
+	}
+	if len(reg.Projects) == 0 {
+		return nil, fmt.Errorf("registry %s defines no projects", path)
+	}
+	return &reg, nil
+}
+
+// LoadRepoDefaults reads optional non-privileged defaults from <repoDir>/.autoworker.json.
+// Missing files return (nil, nil). Unknown (including privileged) fields are rejected.
+func LoadRepoDefaults(repoDir string) (*RepoDefaults, error) {
+	path := filepath.Join(repoDir, RepoDefaultsFilename)
+	raw, err := readNoFollowOwnerFile(path, maxRepoDefaultsBytes, 0, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var rd RepoDefaults
+	if err := decodeStrictJSON(path, raw, &rd); err != nil {
+		return nil, err
+	}
+	return &rd, nil
+}
+
+// SortedProjectNames returns the project keys in reg sorted lexicographically.
+func SortedProjectNames(reg *ProjectRegistry) []string {
+	if reg == nil {
+		return nil
+	}
+	names := make([]string, 0, len(reg.Projects))
+	for name := range reg.Projects {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func validateCronSchedule(expr string) error {
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return fmt.Errorf("invalid cron schedule %q (expected 5 fields)", expr)
+	}
+	return nil
+}
+
+func validateSkillRelPath(repoDir, raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(p) {
+		return "", fmt.Errorf("skill path %q must be relative to repo_dir", raw)
+	}
+	clean := filepath.Clean(p)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("skill path %q escapes repo_dir", raw)
+	}
+	full := filepath.Join(repoDir, clean)
+	resolvedRepo, err := resolvePathWithSymlinks(repoDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve repo_dir %q: %w", repoDir, err)
+	}
+	resolvedFull, ferr := resolvePathWithSymlinks(full)
+	if ferr != nil {
+		return "", fmt.Errorf("resolve skill path %q: %w", raw, ferr)
+	}
+	rel, rerr := filepath.Rel(resolvedRepo, resolvedFull)
+	if rerr != nil || rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("skill path %q escapes repo_dir", raw)
+	}
+	return filepath.ToSlash(clean), nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func firstFloat(def float64, vals ...*float64) float64 {
+	for _, v := range vals {
+		if v != nil {
+			return *v
+		}
+	}
+	return def
+}
+
+func firstInt(def int, vals ...*int) int {
+	for _, v := range vals {
+		if v != nil {
+			return *v
+		}
+	}
+	return def
+}
+
+func resolveRole(rc RoleConfig, defEnabled bool, defSchedule, defModel string) (ResolvedRole, error) {
+	enabled := defEnabled
+	if rc.Enabled != nil {
+		enabled = *rc.Enabled
+	}
+	sched := firstNonEmpty(rc.Schedule, defSchedule, DefaultCronSchedule)
+	if err := validateCronSchedule(sched); err != nil {
+		return ResolvedRole{}, err
+	}
+	model := firstNonEmpty(rc.Model, defModel, DefaultModel)
+	grants := make([]string, 0, len(rc.ExtraAccessGrants))
+	for _, g := range rc.ExtraAccessGrants {
+		if t := strings.TrimSpace(g); t != "" {
+			grants = append(grants, t)
+		}
+	}
+	return ResolvedRole{
+		Enabled:           enabled,
+		Schedule:          sched,
+		Model:             model,
+		ExtraAccessGrants: grants,
+	}, nil
+}
+
+// ResolveProject merges project > registry defaults > non-privileged .autoworker.json > built-in safe defaults
+// and validates every resolved field.
+func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProject, error) {
+	if reg == nil {
+		return nil, errors.New("registry is required")
+	}
+	projectName := strings.TrimSpace(name)
+	if !validProjectNameRE.MatchString(projectName) {
+		return nil, fmt.Errorf("invalid project name %q (expected lowercase alphanumeric, ., _, or -)", name)
+	}
+	pc, ok := reg.Projects[projectName]
+	if !ok {
+		return nil, fmt.Errorf("project %q not found in registry", projectName)
+	}
+
+	repoRaw := strings.TrimSpace(pc.RepoDir)
+	if repoRaw == "" {
+		return nil, fmt.Errorf("project %q: repo_dir is required", projectName)
+	}
+	if strings.HasPrefix(repoRaw, "~/") {
+		if strings.TrimSpace(homeDir) == "" {
+			return nil, fmt.Errorf("project %q: repo_dir %q cannot expand '~/' without home directory", projectName, repoRaw)
+		}
+		repoRaw = filepath.Join(homeDir, repoRaw[2:])
+	}
+	repoDir, err := filepath.Abs(repoRaw)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: resolve repo_dir: %w", projectName, err)
+	}
+	repoDir = filepath.Clean(repoDir)
+
+	repoDefaults, err := LoadRepoDefaults(repoDir)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: %w", projectName, err)
+	}
+	if repoDefaults == nil {
+		repoDefaults = &RepoDefaults{}
+	}
+
+	ghRepo := strings.TrimSpace(pc.GitHubRepo)
+	if ghRepo != "" {
+		owner, repo, ok := strings.Cut(ghRepo, "/")
+		if !ok || strings.Contains(repo, "/") {
+			return nil, fmt.Errorf("project %q: invalid github_repo %q (expected owner/repo)", projectName, ghRepo)
+		}
+		if err := ValidateGitHubRepoSlug(owner, repo); err != nil {
+			return nil, fmt.Errorf("project %q: invalid github_repo %q: %w", projectName, ghRepo, err)
+		}
+	}
+
+	cronTZ := firstNonEmpty(pc.CronTZ, reg.Defaults.CronTZ, DefaultCronTZ)
+	if _, err := time.LoadLocation(cronTZ); err != nil {
+		return nil, fmt.Errorf("project %q: invalid cron_tz %q: %w", projectName, cronTZ, err)
+	}
+
+	min5h := firstFloat(DefaultMinQuota5H, pc.MinQuota5H, reg.Defaults.MinQuota5H, repoDefaults.MinQuota5H)
+	if min5h < 0 || min5h > 1 {
+		return nil, fmt.Errorf("project %q: min_quota_5h=%v must be in [0, 1]", projectName, min5h)
+	}
+	minWeekly := firstFloat(DefaultMinQuotaWeekly, pc.MinQuotaWeekly, reg.Defaults.MinQuotaWeekly, repoDefaults.MinQuotaWeekly)
+	if minWeekly < 0 || minWeekly > 1 {
+		return nil, fmt.Errorf("project %q: min_quota_weekly=%v must be in [0, 1]", projectName, minWeekly)
+	}
+
+	maxPending := firstInt(DefaultMaxPendingReviews, pc.MaxPendingReviews, reg.Defaults.MaxPendingReviews, repoDefaults.MaxPendingReviews)
+	if maxPending < 0 {
+		return nil, fmt.Errorf("project %q: max_pending_reviews=%d must be >= 0", projectName, maxPending)
+	}
+	maxOpen := firstInt(DefaultMaxOpenAgentPRs, pc.MaxOpenAgentPRs, reg.Defaults.MaxOpenAgentPRs, repoDefaults.MaxOpenAgentPRs)
+	if maxOpen < 0 {
+		return nil, fmt.Errorf("project %q: max_open_agent_prs=%d must be >= 0", projectName, maxOpen)
+	}
+	maxRounds := firstInt(DefaultMaxReviewRounds, pc.MaxReviewRounds, reg.Defaults.MaxReviewRounds, repoDefaults.MaxReviewRounds)
+	if maxRounds <= 0 {
+		return nil, fmt.Errorf("project %q: max_review_rounds=%d must be > 0", projectName, maxRounds)
+	}
+	maxAttempts := firstInt(DefaultMaxReviewAttempts, pc.MaxReviewAttempts, reg.Defaults.MaxReviewAttempts, repoDefaults.MaxReviewAttempts)
+	if maxAttempts <= 0 {
+		return nil, fmt.Errorf("project %q: max_review_attempts=%d must be > 0", projectName, maxAttempts)
+	}
+
+	reviewMode := strings.ToLower(firstNonEmpty(pc.PRReviewMode, reg.Defaults.PRReviewMode, DefaultReviewMode))
+	switch reviewMode {
+	case "artifact", "draft", "auto":
+	default:
+		return nil, fmt.Errorf("project %q: invalid pr_review_mode %q (expected artifact, draft, or auto)", projectName, reviewMode)
+	}
+
+	stateDir, err := NormalizeStateDirName(firstNonEmpty(pc.StateDir, reg.Defaults.StateDir, repoDefaults.StateDir), DefaultStateDir)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: %w", projectName, err)
+	}
+	branchPrefix, err := ValidateBranchPrefix(firstNonEmpty(pc.BranchPrefix, reg.Defaults.BranchPrefix, repoDefaults.BranchPrefix, DefaultBranchPrefix))
+	if err != nil {
+		return nil, fmt.Errorf("project %q: %w", projectName, err)
+	}
+	agentMarker, err := ValidateAgentMarker(firstNonEmpty(pc.AgentMarker, reg.Defaults.AgentMarker, repoDefaults.AgentMarker, DefaultAgentMarker))
+	if err != nil {
+		return nil, fmt.Errorf("project %q: %w", projectName, err)
+	}
+	reviewerPrefix, err := ValidateReviewerMarkerPrefix(firstNonEmpty(pc.ReviewerMarkerPrefix, reg.Defaults.ReviewerMarkerPrefix, repoDefaults.ReviewerMarkerPrefix, DefaultReviewerMarkerPrefix))
+	if err != nil {
+		return nil, fmt.Errorf("project %q: %w", projectName, err)
+	}
+
+	labels := LabelsConfig{
+		Approved:         firstNonEmpty(pc.Labels.Approved, repoDefaults.Labels.Approved),
+		InProgress:       firstNonEmpty(pc.Labels.InProgress, repoDefaults.Labels.InProgress),
+		PRReady:          firstNonEmpty(pc.Labels.PRReady, repoDefaults.Labels.PRReady),
+		ReviewInProgress: firstNonEmpty(pc.Labels.ReviewInProgress, repoDefaults.Labels.ReviewInProgress),
+		NeedsHumanReview: firstNonEmpty(pc.Labels.NeedsHumanReview, repoDefaults.Labels.NeedsHumanReview),
+	}.WithDefaults()
+
+	identities := pc.Identities
+	expandKeyPath := func(label string, id *GitHubIdentityConfig) error {
+		kp := strings.TrimSpace(id.PrivateKeyPath)
+		if strings.HasPrefix(kp, "~/") {
+			if strings.TrimSpace(homeDir) == "" {
+				return fmt.Errorf("project %q: %s.private_key_path %q cannot expand '~/' without home directory", projectName, label, kp)
+			}
+			kp = filepath.Join(homeDir, kp[2:])
+		}
+		if kp != "" {
+			abs, err := filepath.Abs(kp)
+			if err != nil {
+				return fmt.Errorf("project %q: %s.private_key_path: %w", projectName, label, err)
+			}
+			id.PrivateKeyPath = filepath.Clean(abs)
+		}
+		return id.Validate()
+	}
+	if err := expandKeyPath("identities.builder", &identities.Builder); err != nil {
+		return nil, err
+	}
+	if err := expandKeyPath("identities.reviewer", &identities.Reviewer); err != nil {
+		return nil, err
+	}
+
+	includePrimary := true
+	if pc.Blackout.IncludePrimary != nil {
+		includePrimary = *pc.Blackout.IncludePrimary
+	}
+	windowHours := pc.Blackout.WindowHours
+	if windowHours == 0 {
+		windowHours = DefaultBlackoutWindowHours
+	}
+	if windowHours < 1 || windowHours > 24 {
+		return nil, fmt.Errorf("project %q: blackout.window_hours=%d must be in [1, 24]", projectName, windowHours)
+	}
+	blackout := ResolvedBlackout{
+		Enabled:         pc.Blackout.Enabled,
+		CalendarID:      strings.TrimSpace(pc.Blackout.CalendarID),
+		WindowHours:     windowHours,
+		IncludePrimary:  includePrimary,
+		CalendarCommand: strings.TrimSpace(pc.Blackout.CalendarCommand),
+	}
+
+	workerSkillPath, err := validateSkillRelPath(repoDir, firstNonEmpty(pc.WorkerSkillPath, repoDefaults.WorkerSkillPath))
+	if err != nil {
+		return nil, fmt.Errorf("project %q: worker_skill_path: %w", projectName, err)
+	}
+	reviewerSkillPath, err := validateSkillRelPath(repoDir, firstNonEmpty(pc.ReviewerSkillPath, repoDefaults.ReviewerSkillPath))
+	if err != nil {
+		return nil, fmt.Errorf("project %q: reviewer_skill_path: %w", projectName, err)
+	}
+
+	defSched := firstNonEmpty(pc.Schedule, reg.Defaults.Schedule, DefaultCronSchedule)
+	defModel := firstNonEmpty(pc.Model, reg.Defaults.Model, DefaultModel)
+
+	issueWorker, err := resolveRole(pc.Roles.IssueWorker, true, defSched, defModel)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: roles.issue_worker: %w", projectName, err)
+	}
+	prWatcher, err := resolveRole(pc.Roles.PRWatcher, true, defSched, defModel)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: roles.pr_watcher: %w", projectName, err)
+	}
+	prReviewer, err := resolveRole(pc.Roles.PRReviewer, true, defSched, defModel)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: roles.pr_reviewer: %w", projectName, err)
+	}
+
+	allowed := make([]string, 0, len(pc.AllowedAuthors)+2)
+	seenAllowed := make(map[string]struct{}, len(pc.AllowedAuthors)+2)
+	addAllowed := func(raw string) {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			return
+		}
+		low := strings.ToLower(t)
+		if _, dup := seenAllowed[low]; dup {
+			return
+		}
+		seenAllowed[low] = struct{}{}
+		allowed = append(allowed, t)
+	}
+	for _, a := range pc.AllowedAuthors {
+		addAllowed(a)
+	}
+	// GitHub App bots carry author_association="NONE", so configured bot logins are automatically trusted.
+	addAllowed(identities.Builder.BotLogin)
+	addAllowed(identities.Reviewer.BotLogin)
+
+	verifyGrants := make([]string, 0, len(pc.VerifyAccessGrants))
+	for _, g := range pc.VerifyAccessGrants {
+		if t := strings.TrimSpace(g); t != "" {
+			verifyGrants = append(verifyGrants, t)
+		}
+	}
+
+	return &ResolvedProject{
+		Name:                 projectName,
+		RepoDir:              repoDir,
+		GitHubRepo:           ghRepo,
+		AllowedAuthors:       allowed,
+		CronTZ:               cronTZ,
+		GHBin:                firstNonEmpty(pc.GHBin, reg.Defaults.GHBin, DefaultGHBin),
+		MinQuota5H:           min5h,
+		MinQuotaWeekly:       minWeekly,
+		MaxPendingReviews:    maxPending,
+		MaxOpenAgentPRs:      maxOpen,
+		MaxReviewRounds:      maxRounds,
+		MaxReviewAttempts:    maxAttempts,
+		PRReviewMode:         reviewMode,
+		StateDir:             stateDir,
+		BranchPrefix:         branchPrefix,
+		AgentMarker:          agentMarker,
+		ReviewerMarkerPrefix: reviewerPrefix,
+		Labels:               labels,
+		Blackout:             blackout,
+		Identities:           identities,
+		VerifyCmd:            strings.TrimSpace(pc.VerifyCmd),
+		VerifyAccessGrants:   verifyGrants,
+		WorkerSkill:          firstNonEmpty(pc.WorkerSkill, repoDefaults.WorkerSkill),
+		WorkerSkillPath:      workerSkillPath,
+		ReviewerSkill:        firstNonEmpty(pc.ReviewerSkill, repoDefaults.ReviewerSkill),
+		ReviewerSkillPath:    reviewerSkillPath,
+		IssueWorker:          issueWorker,
+		PRWatcher:            prWatcher,
+		PRReviewer:           prReviewer,
+	}, nil
+}

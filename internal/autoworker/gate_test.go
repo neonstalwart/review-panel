@@ -195,3 +195,112 @@ func TestRunGateSkipQueueAndLowQuotaSilentExit(t *testing.T) {
 		t.Fatalf("expected low-quota deferral log, got %q", stdout.String())
 	}
 }
+
+func TestRunGateWIPCapDeduplicationAndDisable(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/pulls":
+			_, _ = w.Write([]byte(`[
+				{"number": 10, "user": {"login": "o"}, "author_association": "OWNER", "head": {"ref": "auto/issue-1", "sha": "aaa1111", "repo": {"full_name": "o/r"}}},
+				{"number": 11, "user": {"login": "builder[bot]"}, "author_association": "NONE", "head": {"ref": "auto/issue-2-fix", "sha": "bbb2222", "repo": {"full_name": "o/r"}}},
+				{"number": 12, "user": {"login": "o"}, "author_association": "OWNER", "head": {"ref": "feature/manual", "sha": "ccc3333", "repo": {"full_name": "o/r"}}},
+				{"number": 13, "user": {"login": "stranger"}, "author_association": "NONE", "head": {"ref": "auto/issue-3", "sha": "ddd4444", "repo": {"full_name": "stranger/r"}}},
+				{"number": 14, "user": {"login": "stranger"}, "author_association": "NONE", "head": {"ref": "auto/fork-spam", "sha": "eee5555", "repo": {"full_name": "o/r"}}}
+			]`))
+		case "/repos/o/r/issues":
+			switch r.URL.Query().Get("labels") {
+			case "custom:wip", "agent:in-progress":
+				_, _ = w.Write([]byte(`[
+					{"number": 1, "state": "open", "labels": [{"name": "agent:in-progress"}]},
+					{"number": 2, "state": "open", "labels": [{"name": "agent:in-progress"}]},
+					{"number": 3, "state": "open", "labels": [{"name": "agent:in-progress"}]},
+					{"number": 99, "state": "open", "labels": [{"name": "agent:in-progress"}], "pull_request": {"url": "http://pr/99"}}
+				]`))
+			case "custom:ready", "agent:approved":
+				_, _ = w.Write([]byte(`[
+					{"number": 4, "title": "Next work", "state": "open", "labels": [{"name": "custom:ready"}]}
+				]`))
+			default:
+				http.NotFound(w, r)
+			}
+		case "/repos/o/r/issues/4/dependencies/blocked_by":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mkClient := func(context.Context) (IssueQueueClient, error) {
+		return &GitHubClient{
+			BaseURL:    "http://github.test",
+			Owner:      "o",
+			Repo:       "r",
+			HTTPClient: newTestHTTPClient(handler),
+		}, nil
+	}
+
+	// Active count should be 3: auto/issue-1 (PR+issue deduplicated), auto/issue-2-fix (trusted bot, PR+issue deduplicated), issue #3 (fork PR #13 ignored, untrusted PR #14 ignored).
+	customLabels := LabelsConfig{Approved: "custom:ready", InProgress: "custom:wip", PRReady: "custom:done"}
+	var stdout bytes.Buffer
+	quotaCalls := 0
+	_, shouldLaunch, err := RunGate(context.Background(), GateOptions{
+		MaxOpenAgentPRs:    3,
+		BranchPrefix:       "auto/",
+		Labels:             customLabels,
+		RepoOwner:          "o",
+		RepoName:           "r",
+		AllowedAuthors:     []string{"builder[bot]"},
+		QueueClientFactory: mkClient,
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true}, nil
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunGate at cap: %v", err)
+	}
+	if shouldLaunch || quotaCalls != 0 {
+		t.Fatalf("expected deferral with 0 quota calls, got shouldLaunch=%v quotaCalls=%d", shouldLaunch, quotaCalls)
+	}
+	if !strings.Contains(stdout.String(), "gate: 3/3 open agent PRs/in-flight issues waiting on review/merge; skipping.") {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
+	}
+
+	// Below cap (cap=4) launches using custom approved label.
+	stdout.Reset()
+	_, shouldLaunch, err = RunGate(context.Background(), GateOptions{
+		MaxOpenAgentPRs:    4,
+		BranchPrefix:       "auto/",
+		Labels:             customLabels,
+		RepoOwner:          "o",
+		RepoName:           "r",
+		AllowedAuthors:     []string{"builder[bot]"},
+		QueueClientFactory: mkClient,
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+	})
+	if err != nil || !shouldLaunch || quotaCalls != 1 {
+		t.Fatalf("below cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+
+	// Cap=0 disables WIP check and launches.
+	_, shouldLaunch, err = RunGate(context.Background(), GateOptions{
+		MaxOpenAgentPRs:    0,
+		Labels:             customLabels,
+		QueueClientFactory: mkClient,
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+	})
+	if err != nil || !shouldLaunch || quotaCalls != 2 {
+		t.Fatalf("disabled cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+}

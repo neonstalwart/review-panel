@@ -1,0 +1,362 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"review-panel/internal/autoworker"
+)
+
+func resolveGoBinary() string {
+	if p, err := exec.LookPath("go"); err == nil {
+		return p
+	}
+	if goroot := runtime.GOROOT(); goroot != "" {
+		cand := filepath.Join(goroot, "bin", "go")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return "/opt/homebrew/bin/go"
+}
+
+func buildTestAutoworker(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "autoworker")
+	cmd := exec.Command(resolveGoBinary(), "build", "-o", bin, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
+	bin := buildTestAutoworker(t)
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	repo2Dir := filepath.Join(tmp, "repo2")
+	badRepoDir := filepath.Join(tmp, "bad-repo")
+	for _, d := range []string{repoDir, repo2Dir, badRepoDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// repo2 declares custom state_dir in .autoworker.json for fleet --repo lookup.
+	if err := os.WriteFile(filepath.Join(repo2Dir, autoworker.RepoDefaultsFilename), []byte(`{"state_dir":".custom2"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo2Dir, ".custom2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo2Dir, ".custom2", "pr-watches.json"), []byte(`{"watches":{"7":{"pr":7,"issue":2,"branch":"auto/issue-2","conversation_id":"conv-repo2"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Malformed .autoworker.json must fail closed in fleet commands.
+	if err := os.WriteFile(filepath.Join(badRepoDir, autoworker.RepoDefaultsFilename), []byte(`{invalid`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGH := filepath.Join(tmp, "fake-gh")
+	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\necho 'no gh auth' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sidecarsDir := filepath.Join(tmp, "sidecars")
+	regPath := filepath.Join(tmp, "projects.json")
+	regJSON := `{
+  "version": 1,
+  "projects": {
+    "demo": {
+      "repo_dir": "` + repoDir + `",
+      "github_repo": "owner/demo",
+      "gh_bin": "` + fakeGH + `",
+      "state_dir": ".demo",
+      "min_quota_5h": 0.90,
+      "verify_cmd": "go test ./...",
+      "verify_access_grants": ["command(go test)"]
+    },
+    "shows": {
+      "repo_dir": "` + repo2Dir + `",
+      "github_repo": "owner/shows",
+      "blackout": {
+        "enabled": true,
+        "calendar_id": "shows@example.com"
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(regPath, []byte(regJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runEnv := func(env []string, exe string, args ...string) (string, error) {
+		t.Helper()
+		cmd := exec.Command(exe, args...)
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	run := func(args ...string) (string, error) {
+		return runEnv(nil, bin, args...)
+	}
+
+	if out, err := run("project", "validate", "--registry", regPath); err != nil || !strings.Contains(out, "validated 2 project") {
+		t.Fatalf("project validate = (%q, %v)", out, err)
+	}
+	if out, err := run("project", "list", "--registry", regPath, "--json"); err != nil || !strings.Contains(out, `"pr_review_mode": "artifact"`) {
+		t.Fatalf("project list = (%q, %v)", out, err)
+	}
+
+	// install --dry-run does not create sidecarsDir.
+	if out, err := run("install", "--project", "demo", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(out, "DRY_RUN:") {
+		t.Fatalf("install --dry-run = (%q, %v)", out, err)
+	}
+	if _, err := os.Stat(sidecarsDir); !os.IsNotExist(err) {
+		t.Fatal("install --dry-run must not write sidecarsDir")
+	}
+
+	// install-all installs both projects.
+	if out, err := run("install-all", "--registry", regPath, "--sidecars-dir", sidecarsDir); err != nil ||
+		!strings.Contains(out, "Installed demo-pr-reviewer") || !strings.Contains(out, "Installed shows-pr-reviewer") {
+		t.Fatalf("install-all = (%q, %v)", out, err)
+	}
+
+	// Blackout disabled refuses even when ambient BLACKOUT_ENABLED=1; blackout enabled succeeds.
+	demoRevBin := filepath.Join(sidecarsDir, "demo-pr-reviewer", "autoworker")
+	if boOut, err := runEnv([]string{"BLACKOUT_ENABLED=1"}, demoRevBin, "pr-review-defer-blackout", "--repo", repoDir); err == nil || !strings.Contains(boOut, "calendar blackout is disabled") {
+		t.Fatalf("expected blackout refusal for demo despite ambient env, got (%q, %v)", boOut, err)
+	}
+	showsRevBin := filepath.Join(sidecarsDir, "shows-pr-reviewer", "autoworker")
+	if boOut, err := runEnv(nil, showsRevBin, "pr-review-defer-blackout", "--repo", repo2Dir); err != nil || !strings.Contains(boOut, "deferred for calendar blackout") {
+		t.Fatalf("expected blackout deferral success for shows, got (%q, %v)", boOut, err)
+	}
+
+	// pr-review-submit refuses artifact mode even if ambient PR_REVIEW_MODE=auto.
+	if subOut, err := runEnv([]string{"PR_REVIEW_MODE=auto"}, demoRevBin, "pr-review-submit", "--repo", repoDir, "--pr", "1", "--head-sha", "abc1234", "--round", "1", "--verdict", "comment", "--body", "hi"); err == nil || !strings.Contains(subOut, "PR_REVIEW_MODE=artifact prohibits") {
+		t.Fatalf("expected artifact refusal despite ambient auto mode, got (%q, %v)", subOut, err)
+	}
+
+	// Pinned gate MIN_QUOTA_5H=0.90 overrides ambient env and local/automation.env (GATE_SKIP_QUEUE passed via process env).
+	if err := os.MkdirAll(filepath.Join(repoDir, "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "local", "automation.env"), []byte("MIN_QUOTA_5H=0.10\nGATE_SKIP_QUEUE=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgy := filepath.Join(tmp, "fake-agy")
+	agyScript := "#!/bin/sh\necho '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.5},{\"id\":\"gemini-weekly\",\"remaining_fraction\":0.9}]}]}}}'\n"
+	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	demoGateBin := filepath.Join(sidecarsDir, "demo-issue-worker", "autoworker")
+	gateOut, err := runEnv([]string{"MIN_QUOTA_5H=0.05", "GATE_SKIP_QUEUE=1", "AGY_BIN=" + fakeAgy}, demoGateBin, "gate", "--repo", repoDir, "--", "echo", "launched")
+	if err != nil || !strings.Contains(gateOut, "5h=50.0% (min 90%)") || strings.Contains(gateOut, "launched") {
+		t.Fatalf("expected pinned MIN_QUOTA_5H=0.90 enforced over ambient/repo env, got (%q, %v)", gateOut, err)
+	}
+
+	// GATE_SKIP_QUEUE=1 only in repo-writable local/automation.env must NOT bypass queue gating in pinned gate.
+	gateQueueOut, err := runEnv([]string{"GATE_SKIP_QUEUE=", "GITHUB_TOKEN=", "GH_TOKEN=", "AGY_BIN=" + fakeAgy}, demoGateBin, "gate", "--repo", repoDir, "--", "echo", "launched")
+	if err == nil || strings.Contains(gateQueueOut, "5h=50.0%") || strings.Contains(gateQueueOut, "launched") {
+		t.Fatalf("expected local/automation.env GATE_SKIP_QUEUE=1 ignored in pinned mode, got (%q, %v)", gateQueueOut, err)
+	}
+
+	// Unpinned gate and pr-watch register fail closed without AUTOWORKER_ALLOW_UNPINNED=1.
+	if unpinOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED="}, bin, "gate", "--repo", repoDir, "--", "echo", "hi"); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
+		t.Fatalf("expected unpinned gate to fail closed, got (%q, %v)", unpinOut, err)
+	}
+	if unpinOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED=", "CONVERSATION_ID=c1"}, bin, "pr-watch", "register", "--repo", repoDir, "--pr", "1", "--issue", "1", "--worktree", ".demo/worktrees/issue-1"); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
+		t.Fatalf("expected unpinned pr-watch register to fail closed, got (%q, %v)", unpinOut, err)
+	}
+
+	// Unpinned gate with AUTOWORKER_ALLOW_UNPINNED=1 loads MIN_QUOTA_5H from local/automation.env
+	// while still refusing GATE_SKIP_QUEUE=1 from local/automation.env.
+	unpinnedRepo := filepath.Join(tmp, "unpinned-repo")
+	if err := os.MkdirAll(filepath.Join(unpinnedRepo, "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unpinnedRepo, "local", "automation.env"), []byte("MIN_QUOTA_5H=0.80\nGATE_SKIP_QUEUE=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unpinQuotaOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED=1", "MIN_QUOTA_5H=", "GATE_SKIP_QUEUE=1", "AGY_BIN=" + fakeAgy}, bin, "gate", "--repo", unpinnedRepo, "--", "echo", "launched")
+	if err != nil || !strings.Contains(unpinQuotaOut, "5h=50.0% (min 80%)") || strings.Contains(unpinQuotaOut, "launched") {
+		t.Fatalf("expected unpinned gate to load MIN_QUOTA_5H=0.80 from local/automation.env, got (%q, %v)", unpinQuotaOut, err)
+	}
+	unpinQueueOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED=1", "MIN_QUOTA_5H=", "GATE_SKIP_QUEUE=", "GITHUB_REPOSITORY=", "GITHUB_TOKEN=", "GH_TOKEN=", "GH_BIN=" + fakeGH, "AGY_BIN=" + fakeAgy}, bin, "gate", "--repo", unpinnedRepo, "--", "echo", "launched")
+	if err == nil || strings.Contains(unpinQueueOut, "5h=50.0%") || strings.Contains(unpinQueueOut, "launched") {
+		t.Fatalf("expected local/automation.env GATE_SKIP_QUEUE=1 ignored in unpinned mode, got (%q, %v)", unpinQueueOut, err)
+	}
+
+	// Pinned pr-watch register writes to custom state_dir (.demo/pr-watches.json).
+	if regOut, err := runEnv([]string{"CONVERSATION_ID=conv-demo-1", "AUTOWORKER_STATE_DIR=.wrong"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "12", "--issue", "4", "--worktree", ".demo/worktrees/issue-4"); err != nil || !strings.Contains(regOut, "registered PR #12") {
+		t.Fatalf("pr-watch register = (%q, %v)", regOut, err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".demo", "pr-watches.json")); err != nil {
+		t.Fatalf("expected .demo/pr-watches.json written, err=%v", err)
+	}
+
+	// Pinned fleet status targeting its own pinned repo (directly or via symlink) retains pinned AUTOWORKER_STATE_DIR.
+	repoLink := filepath.Join(tmp, "repo-link")
+	if err := os.Symlink(repoDir, repoLink); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runEnv([]string{"AUTOWORKER_STATE_DIR=.wrong"}, demoGateBin, "fleet", "status", "--no-ls"); err != nil || !strings.Contains(out, "conv-demo-1") {
+		t.Fatalf("fleet status pinned default repo = (%q, %v)", out, err)
+	}
+	if out, err := runEnv([]string{"AUTOWORKER_STATE_DIR=.wrong"}, demoGateBin, "fleet", "status", "--repo", repoLink, "--no-ls"); err != nil || !strings.Contains(out, "conv-demo-1") {
+		t.Fatalf("fleet status pinned symlink alias = (%q, %v)", out, err)
+	}
+
+	// Fleet flag validation and malformed .autoworker.json fail-closed behavior.
+	if out, err := run("fleet", "status", "--project", "shows", "--repo", repo2Dir, "--no-ls"); err == nil || !strings.Contains(out, "mutually exclusive") {
+		t.Fatalf("expected --project + --repo rejected, got (%q, %v)", out, err)
+	}
+	if out, err := run("fleet", "status", "--registry", regPath, "--repo", repo2Dir, "--no-ls"); err == nil || !strings.Contains(out, "--registry requires --project") {
+		t.Fatalf("expected --registry without --project rejected, got (%q, %v)", out, err)
+	}
+	if out, err := run("fleet", "pause", "--repo", badRepoDir, "--reason", "test"); err == nil || !strings.Contains(out, "parse") {
+		t.Fatalf("expected malformed .autoworker.json rejected by fleet pause, got (%q, %v)", out, err)
+	}
+
+	// Ambient REVIEWS_FILE/WATCHES_FILE/AUTOWORKER_STATE_DIR ignored when targeting --project or overriding pinned --repo.
+	bogusEnv := []string{"REVIEWS_FILE=" + filepath.Join(tmp, "missing-rev.json"), "WATCHES_FILE=" + filepath.Join(tmp, "missing-watch.json"), "AUTOWORKER_STATE_DIR=.wrong"}
+	if out, err := runEnv(bogusEnv, bin, "fleet", "status", "--project", "shows", "--registry", regPath, "--no-ls"); err != nil || !strings.Contains(out, "conv-repo2") {
+		t.Fatalf("fleet status --project = (%q, %v)", out, err)
+	}
+	if out, err := runEnv(bogusEnv, demoGateBin, "fleet", "status", "--repo", repo2Dir, "--no-ls"); err != nil || !strings.Contains(out, "conv-repo2") {
+		t.Fatalf("fleet status overriding pinned --repo = (%q, %v)", out, err)
+	}
+
+	// Fleet pause, status (paused), broadcast --dry-run, and resume lifecycle.
+	if out, err := run("fleet", "pause", "--repo", repo2Dir, "--reason", "maint"); err != nil || !strings.Contains(out, "paused") {
+		t.Fatalf("fleet pause = (%q, %v)", out, err)
+	}
+	if out, err := run("fleet", "status", "--repo", repo2Dir, "--no-ls"); err != nil || !strings.Contains(out, "paused=YES (maint)") || !strings.Contains(out, "conv-repo2") {
+		t.Fatalf("fleet status paused = (%q, %v)", out, err)
+	}
+	if out, err := run("fleet", "broadcast", "--repo", repo2Dir, "--message", "ping", "--dry-run"); err != nil || !strings.Contains(out, "DRY_RUN (1 target(s))") || !strings.Contains(out, "conv-repo2") {
+		t.Fatalf("fleet broadcast --dry-run = (%q, %v)", out, err)
+	}
+	if out, err := run("fleet", "resume", "--repo", repo2Dir); err != nil || !strings.Contains(out, "resumed") {
+		t.Fatalf("fleet resume = (%q, %v)", out, err)
+	}
+
+	// uninstall removes managed dirs.
+	if out, err := run("uninstall", "--project", "demo", "--sidecars-dir", sidecarsDir); err != nil || !strings.Contains(out, "Removed demo-pr-reviewer") {
+		t.Fatalf("uninstall = (%q, %v)", out, err)
+	}
+}
+
+func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, autoworker.PinnedConfigFilename)
+	content := strings.Join([]string{
+		"PINNED_REPO_DIR=" + dir,
+		"AUTOWORKER_STATE_DIR=.custom",
+		"MIN_QUOTA_5H=0.80",
+		"MIN_QUOTA_WEEKLY=0.70",
+		"MAX_OPEN_AGENT_PRS=3",
+		"MAX_PENDING_REVIEWS=2",
+		"PR_REVIEW_MODE=draft",
+		"BLACKOUT_ENABLED=0",
+		"VERIFY_CMD=make test",
+		"WORKER_SKILL=custom-worker",
+	}, "\n") + "\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := autoworker.LoadPinnedConfigNearExecutable(filepath.Join(dir, "autoworker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		role   string
+		checks map[string]string
+	}{
+		{
+			role: autoworker.RoleIssueWorker,
+			checks: map[string]string{
+				"AUTOWORKER_STATE_DIR": ".custom",
+				"MIN_QUOTA_5H":         "0.80",
+				"MIN_QUOTA_WEEKLY":     "0.70",
+				"MAX_OPEN_AGENT_PRS":   "3",
+			},
+		},
+		{
+			role: autoworker.RolePRWatcher,
+			checks: map[string]string{
+				"AUTOWORKER_STATE_DIR": ".custom",
+				"MIN_QUOTA_5H":         "0.80",
+				"VERIFY_CMD":           "make test",
+				"WORKER_SKILL":         "custom-worker",
+			},
+		},
+		{
+			role: autoworker.RolePRReviewer,
+			checks: map[string]string{
+				"AUTOWORKER_STATE_DIR": ".custom",
+				"MIN_QUOTA_5H":         "0.80",
+				"MAX_PENDING_REVIEWS":  "2",
+				"PR_REVIEW_MODE":       "draft",
+				"BLACKOUT_ENABLED":     "0",
+			},
+		},
+	} {
+		for k := range tc.checks {
+			t.Setenv(k, "spoofed")
+		}
+		if err := autoworker.ApplyPinnedEnv(cfg.Vars, autoworker.PrivilegedEnvKeys(tc.role), os.Setenv, os.Unsetenv); err != nil {
+			t.Fatalf("%s ApplyPinnedEnv: %v", tc.role, err)
+		}
+		for k, want := range tc.checks {
+			if got := os.Getenv(k); got != want {
+				t.Errorf("%s %s = %q, want %q", tc.role, k, got, want)
+			}
+		}
+	}
+}
+
+func TestInstallAutomationScriptRequireUint(t *testing.T) {
+	bin := buildTestAutoworker(t)
+	tmp := t.TempDir()
+	tmpRepo := filepath.Join(tmp, "repo")
+	sidecarsDir := filepath.Join(tmp, "sidecars")
+	if err := os.MkdirAll(tmpRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGo := filepath.Join(tmp, "fake-go")
+	script := "#!/bin/sh\ncp '" + strings.ReplaceAll(bin, "'", "'\\''") + "' \"$3\" && chmod 755 \"$3\"\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runInstall := func(extraEnv ...string) (string, error) {
+		t.Helper()
+		cmd := exec.Command("/bin/bash", "../../scripts/install_automation.sh", "--dry-run")
+		cmd.Env = append(os.Environ(),
+			"REPO_DIR="+tmpRepo,
+			"REGISTRY_FILE="+filepath.Join(tmp, "missing-projects.json"),
+			"SIDECARS_DIR="+sidecarsDir,
+			"ENV_FILE="+filepath.Join(tmp, "missing.env"),
+			"GO_BIN="+fakeGo,
+			"GITHUB_REPOSITORY=owner/demo",
+		)
+		cmd.Env = append(cmd.Env, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	if out, err := runInstall("MAX_REVIEW_ROUNDS=05"); err == nil || !strings.Contains(out, "canonical non-negative integer (no leading zeros)") {
+		t.Fatalf("expected leading-zero MAX_REVIEW_ROUNDS=05 rejected, got (%q, %v)", out, err)
+	}
+	if out, err := runInstall("MAX_REVIEW_ROUNDS=abc"); err == nil || !strings.Contains(out, "canonical non-negative integer") {
+		t.Fatalf("expected non-integer MAX_REVIEW_ROUNDS=abc rejected, got (%q, %v)", out, err)
+	}
+	if out, err := runInstall("MAX_REVIEW_ROUNDS=5", "MAX_PENDING_REVIEWS=0"); err != nil || !strings.Contains(out, "DRY_RUN:") {
+		t.Fatalf("expected valid MAX_REVIEW_ROUNDS=5 and MAX_PENDING_REVIEWS=0 accepted, got (%q, %v)", out, err)
+	}
+}

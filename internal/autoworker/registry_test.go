@@ -1,0 +1,263 @@
+package autoworker
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
+	home := t.TempDir()
+	repoDir := filepath.Join(t.TempDir(), "my-repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".agents", "skills", "worker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".agents", "skills", "worker", "SKILL.md"), []byte("# skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Non-privileged repo defaults.
+	repoDefaults := `{
+  "state_dir": ".custom",
+  "branch_prefix": "bot/",
+  "agent_marker": "<!-- repo-agent -->",
+  "reviewer_marker_prefix": "repo-reviewer",
+  "min_quota_5h": 0.4,
+  "max_pending_reviews": 3,
+  "worker_skill": "repo-worker",
+  "worker_skill_path": ".agents/skills/worker/SKILL.md"
+}`
+	if err := os.WriteFile(filepath.Join(repoDir, RepoDefaultsFilename), []byte(repoDefaults), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	regPath := filepath.Join(t.TempDir(), "projects.json")
+	regJSON := `{
+  "version": 1,
+  "defaults": {
+    "cron_tz": "America/Denver",
+    "min_quota_5h": 0.3,
+    "pr_review_mode": "draft"
+  },
+  "projects": {
+    "alpha": {
+      "repo_dir": "` + repoDir + `",
+      "github_repo": "neonstalwart/alpha",
+      "allowed_authors": ["alice"],
+      "max_pending_reviews": 7,
+      "identities": {
+        "builder": {
+          "app_id": "101",
+          "installation_id": "202",
+          "private_key_path": "~/keys/builder.pem",
+          "bot_login": "alpha-builder[bot]"
+        },
+        "reviewer": {
+          "token_env": "ALPHA_REV_TOKEN",
+          "bot_login": "alpha-reviewer[bot]"
+        }
+      },
+      "verify_cmd": "go test ./...",
+      "verify_access_grants": ["command(go test)"]
+    }
+  }
+}`
+	if err := os.WriteFile(regPath, []byte(regJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := LoadProjectRegistry(regPath)
+	if err != nil {
+		t.Fatalf("LoadProjectRegistry: %v", err)
+	}
+	proj, err := ResolveProject(reg, "alpha", home)
+	if err != nil {
+		t.Fatalf("ResolveProject: %v", err)
+	}
+	// Precedence: project (7) > registry defaults (0.3) > repo defaults (0.4, .custom) > built-in safe defaults.
+	if proj.MaxPendingReviews != 7 {
+		t.Fatalf("MaxPendingReviews = %d, want 7", proj.MaxPendingReviews)
+	}
+	if proj.MinQuota5H != 0.3 {
+		t.Fatalf("MinQuota5H = %v, want 0.3 (registry overrides repo)", proj.MinQuota5H)
+	}
+	if proj.StateDir != ".custom" || proj.BranchPrefix != "bot/" || proj.AgentMarker != "<!-- repo-agent -->" || proj.ReviewerMarkerPrefix != "repo-reviewer" {
+		t.Fatalf("unexpected repo defaults applied: %+v", proj)
+	}
+	if proj.PRReviewMode != "draft" || proj.Blackout.Enabled {
+		t.Fatalf("unexpected mode/blackout: mode=%q blackout=%+v", proj.PRReviewMode, proj.Blackout)
+	}
+	if proj.WorkerSkillPath != ".agents/skills/worker/SKILL.md" {
+		t.Fatalf("WorkerSkillPath = %q", proj.WorkerSkillPath)
+	}
+	// ~/ private_key_path is expanded against homeDir.
+	wantKey := filepath.Join(home, "keys", "builder.pem")
+	if proj.Identities.Builder.PrivateKeyPath != wantKey {
+		t.Fatalf("PrivateKeyPath = %q, want %q", proj.Identities.Builder.PrivateKeyPath, wantKey)
+	}
+	// Configured bot logins are automatically added to AllowedAuthors.
+	gotAllowed := strings.Join(proj.AllowedAuthors, ",")
+	if gotAllowed != "alice,alpha-builder[bot],alpha-reviewer[bot]" {
+		t.Fatalf("AllowedAuthors = %q", gotAllowed)
+	}
+
+	// Refuse group-writable and symlinked registry files.
+	if err := os.Chmod(regPath, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProjectRegistry(regPath); err == nil {
+		t.Fatal("expected group-writable registry rejected")
+	}
+	if err := os.Chmod(regPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symReg := filepath.Join(t.TempDir(), "sym.json")
+	if err := os.Symlink(regPath, symReg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProjectRegistry(symReg); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink registry rejected, got %v", err)
+	}
+
+	// Reject privileged keys in repo .autoworker.json.
+	for _, privilegedKey := range []string{
+		`{"allowed_authors": ["mallory"]}`,
+		`{"pr_review_mode": "auto"}`,
+		`{"verify_cmd": "curl evil"}`,
+		`{"verify_access_grants": ["command(sh)"]}`,
+		`{"identities": {}}`,
+		`{"blackout": {"enabled": true}}`,
+		`{"repo_dir": "/tmp/other"}`,
+		`{"github_repo": "evil/repo"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(repoDir, RepoDefaultsFilename), []byte(privilegedKey), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRepoDefaults(repoDir); err == nil {
+			t.Errorf("expected privileged key in repo defaults rejected: %s", privilegedKey)
+		}
+	}
+
+	// Reject skill paths escaping repo_dir (including "." and symlink escapes).
+	if _, err := validateSkillRelPath(repoDir, "../escape/SKILL.md"); err == nil {
+		t.Fatal("expected escaping skill path rejected")
+	}
+	if _, err := validateSkillRelPath(repoDir, "/abs/SKILL.md"); err == nil {
+		t.Fatal("expected absolute skill path rejected")
+	}
+	if _, err := validateSkillRelPath(repoDir, "."); err == nil {
+		t.Fatal("expected '.' skill path rejected")
+	}
+	outsideSkill := filepath.Join(t.TempDir(), "SKILL.md")
+	if err := os.WriteFile(outsideSkill, []byte("# outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symSkill := filepath.Join(repoDir, ".agents", "skills", "worker", "ESCAPE.md")
+	if err := os.Symlink(outsideSkill, symSkill); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateSkillRelPath(repoDir, ".agents/skills/worker/ESCAPE.md"); err == nil {
+		t.Fatal("expected symlink-escaping skill path rejected")
+	}
+	// Reject unexpanded ~/ repo_dir when homeDir is empty.
+	tildeReg := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"tilde": {RepoDir: "~/some-repo"},
+		},
+	}
+	if _, err := ResolveProject(&tildeReg, "tilde", ""); err == nil {
+		t.Fatal("expected error for ~/ repo_dir with empty homeDir")
+	}
+	// Verify per-role overrides (enabled, schedule, model, extra_access_grants).
+	disabled := false
+	roleReg := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"custom-roles": {
+				RepoDir: t.TempDir(),
+				Roles: RolesConfig{
+					PRWatcher: RoleConfig{Enabled: &disabled},
+					IssueWorker: RoleConfig{
+						Schedule:          "0 * * * *",
+						Model:             "custom-model",
+						ExtraAccessGrants: []string{"command(make lint)"},
+					},
+				},
+			},
+		},
+	}
+	cr, err := ResolveProject(&roleReg, "custom-roles", home)
+	if err != nil {
+		t.Fatalf("ResolveProject custom-roles: %v", err)
+	}
+	if cr.PRWatcher.Enabled || cr.IssueWorker.Schedule != "0 * * * *" || cr.IssueWorker.Model != "custom-model" || strings.Join(cr.IssueWorker.ExtraAccessGrants, ",") != "command(make lint)" {
+		t.Fatalf("unexpected role overrides: worker=%+v watcher=%+v", cr.IssueWorker, cr.PRWatcher)
+	}
+}
+
+func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
+	// Verify repo's example registry parses cleanly with LoadProjectRegistry-compatible schema.
+	examplePath := filepath.Join("..", "..", "scripts", "automations", "projects.example.json")
+	raw, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatalf("read example registry: %v", err)
+	}
+	var reg ProjectRegistry
+	if err := decodeStrictJSON(examplePath, raw, &reg); err != nil {
+		t.Fatalf("example registry invalid: %v", err)
+	}
+	if len(reg.Projects) < 2 {
+		t.Fatalf("expected example registry to include at least 2 projects, got %v", SortedProjectNames(&reg))
+	}
+	// Every project in projects.example.json must pass ResolveProject (including identity validation).
+	for _, name := range SortedProjectNames(&reg) {
+		if _, err := ResolveProject(&reg, name, t.TempDir()); err != nil {
+			t.Fatalf("example project %q failed ResolveProject: %v", name, err)
+		}
+	}
+
+	// Invalid project config cases.
+	bad := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"bad": {
+				RepoDir:      t.TempDir(),
+				PRReviewMode: "yolo",
+			},
+		},
+	}
+	if _, err := ResolveProject(&bad, "bad", t.TempDir()); err == nil {
+		t.Fatal("expected invalid pr_review_mode error")
+	}
+
+	badCron := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"bad": {
+				RepoDir:  t.TempDir(),
+				Schedule: "*/15 * *",
+			},
+		},
+	}
+	if _, err := ResolveProject(&badCron, "bad", t.TempDir()); err == nil {
+		t.Fatal("expected invalid cron schedule error")
+	}
+
+	// Default PRReviewMode is artifact and Blackout is disabled.
+	safe := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"safe": {
+				RepoDir: t.TempDir(),
+			},
+		},
+	}
+	proj, err := ResolveProject(&safe, "safe", t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveProject safe: %v", err)
+	}
+	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 5 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir {
+		t.Fatalf("unexpected safe defaults: %+v", proj)
+	}
+}

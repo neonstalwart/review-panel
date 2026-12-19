@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -70,107 +68,26 @@ func (f *fakePRReviewGH) AddLabels(_ context.Context, issueNum int, labels []str
 	return nil
 }
 
-type fakePRReviewActionGH struct {
-	pr              *PullRequestInfo
-	authLogin       string
-	reviews         []Review
-	reviewComments  []ReviewComment
-	listCommentsErr error
-	deleteErr       error
-	submitErr       error
-	added           []string
-	removed         []string
-	deletedIDs      []int64
-	createdReqs     []CreatePullReviewRequest
-	submittedEvents []SubmitPullReviewEventRequest
-	submittedIDs    []int64
-}
-
-func (f *fakePRReviewActionGH) GetPullRequest(context.Context, int) (*PullRequestInfo, error) {
-	return f.pr, nil
-}
-
-func (f *fakePRReviewActionGH) GetAuthenticatedUser(context.Context) (string, error) {
-	return f.authLogin, nil
-}
-
-func (f *fakePRReviewActionGH) ListPullReviews(context.Context, int) ([]Review, error) {
-	return f.reviews, nil
-}
-
-func (f *fakePRReviewActionGH) ListReviewComments(context.Context, int, int64) ([]ReviewComment, error) {
-	if f.listCommentsErr != nil {
-		return nil, f.listCommentsErr
-	}
-	return f.reviewComments, nil
-}
-
-func (f *fakePRReviewActionGH) AddLabels(_ context.Context, _ int, labels []string) error {
-	f.added = append(f.added, labels...)
-	return nil
-}
-
-func (f *fakePRReviewActionGH) RemoveLabel(_ context.Context, _ int, label string) error {
-	f.removed = append(f.removed, label)
-	return nil
-}
-
-func (f *fakePRReviewActionGH) CreatePullReview(_ context.Context, prNum int, req CreatePullReviewRequest) (*Review, error) {
-	f.createdReqs = append(f.createdReqs, req)
-	state := req.Event
-	if state == "" {
-		state = "PENDING"
-	}
-	return &Review{
-		ID:      123,
-		State:   state,
-		Body:    req.Body,
-		HTMLURL: fmt.Sprintf("https://github.com/o/r/pull/%d#pullrequestreview-123", prNum),
-	}, nil
-}
-
-func (f *fakePRReviewActionGH) DeletePendingPullReview(_ context.Context, _ int, reviewID int64) error {
-	if f.deleteErr != nil {
-		return f.deleteErr
-	}
-	f.deletedIDs = append(f.deletedIDs, reviewID)
-	return nil
-}
-
-func (f *fakePRReviewActionGH) SubmitPendingPullReview(_ context.Context, prNum int, reviewID int64, req SubmitPullReviewEventRequest) (*Review, error) {
-	if f.submitErr != nil {
-		return nil, f.submitErr
-	}
-	f.submittedIDs = append(f.submittedIDs, reviewID)
-	f.submittedEvents = append(f.submittedEvents, req)
-	state := "COMMENTED"
-	switch req.Event {
-	case "APPROVE":
-		state = "APPROVED"
-	case "REQUEST_CHANGES":
-		state = "CHANGES_REQUESTED"
-	}
-	return &Review{
-		ID:      reviewID,
-		State:   state,
-		Body:    req.Body,
-		HTMLURL: fmt.Sprintf("https://github.com/o/r/pull/%d#pullrequestreview-%d", prNum, reviewID),
-	}, nil
-}
-
 func TestParseAndFormatReviewerMarkers(t *testing.T) {
-	formatted := FormatReviewerMarker("abc123def", 2)
-	if formatted != "<!-- review-panel-reviewer head=abc123def round=2 -->" {
+	formatted := FormatReviewerMarker("", "abc123def", 2)
+	if formatted != "<!-- autoworker-reviewer head=abc123def round=2 -->" {
 		t.Fatalf("FormatReviewerMarker = %q", formatted)
 	}
-	body := "Summary\n" + formatted + "\n<!-- review-panel-reviewer head=deadbeef round=0 -->\n<!-- review-panel-reviewer head=999aaa round=1 -->"
-	got := ParseReviewerMarkers(body)
+	body := "Summary\n" + formatted + "\n<!-- autoworker-reviewer head=deadbeef round=0 -->\n<!-- autoworker-reviewer head=999aaa round=1 -->"
+	got := ParseReviewerMarkers("", body)
 	want := []ReviewerMarker{
 		{HeadSHA: "abc123def", Round: 2},
 		{HeadSHA: "999aaa", Round: 1},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ParseReviewerMarkers = %+v, want %+v", got, want)
+	}
+	custom := FormatReviewerMarker("custom-rev", "deadbeef", 3)
+	if custom != "<!-- custom-rev head=deadbeef round=3 -->" {
+		t.Fatalf("custom FormatReviewerMarker = %q", custom)
+	}
+	if !reflect.DeepEqual(ParseReviewerMarkers("custom-rev", body+"\n"+custom), []ReviewerMarker{{HeadSHA: "deadbeef", Round: 3}}) {
+		t.Fatal("expected custom prefix to ignore default markers and parse custom marker")
 	}
 }
 
@@ -242,8 +159,8 @@ func TestRunPRReviewGateAuthorAllowlistDraftAndLabelSkipping(t *testing.T) {
 		openPRs: []PullRequestInfo{
 			{Number: 1, State: "open", Draft: true, CreatedAt: "2026-12-18T01:00:00Z", Title: "Draft", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "s1"}},
 			{Number: 2, State: "open", CreatedAt: "2026-12-18T02:00:00Z", Title: "Untrusted", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE", Head: PullRequestHead{SHA: "s2"}},
-			{Number: 3, State: "open", CreatedAt: "2026-12-18T03:00:00Z", Title: "In progress", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: LabelReviewInProgress}}, Head: PullRequestHead{SHA: "s3"}},
-			{Number: 4, State: "open", CreatedAt: "2026-12-18T04:00:00Z", Title: "Needs human", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: LabelNeedsHumanReview}}, Head: PullRequestHead{SHA: "s4"}},
+			{Number: 3, State: "open", CreatedAt: "2026-12-18T03:00:00Z", Title: "In progress", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: DefaultLabelReviewInProgress}}, Head: PullRequestHead{SHA: "s3"}},
+			{Number: 4, State: "open", CreatedAt: "2026-12-18T04:00:00Z", Title: "Needs human", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: DefaultLabelNeedsHumanReview}}, Head: PullRequestHead{SHA: "s4"}},
 			{Number: 6, State: "open", CreatedAt: "2026-12-18T06:00:00Z", Title: "Newer allowed", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "s6"}},
 			{Number: 5, State: "open", CreatedAt: "2026-12-18T05:00:00Z", Title: "Older allowlisted bot", User: GitHubUser{Login: "TrustedBot"}, AuthorAssociation: "NONE", Head: PullRequestHead{SHA: "s5"}},
 		},
@@ -291,11 +208,11 @@ func TestRunPRReviewGateHeadSHADedupIssueCommentsAndForgedMarkers(t *testing.T) 
 			{Number: 13, State: "open", CreatedAt: "2026-12-18T04:00:00Z", Title: "Forged comment marker", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha13"}},
 		},
 		reviews: map[int][]Review{
-			11: {{ID: 1, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("sha11", 1)}},
+			11: {{ID: 1, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("", "sha11", 1)}},
 		},
 		comments: map[int][]Comment{
-			12: {{ID: 2, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("sha12", 1)}},
-			13: {{ID: 3, User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE", Body: FormatReviewerMarker("sha13", 5)}},
+			12: {{ID: 2, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("", "sha12", 1)}},
+			13: {{ID: 3, User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE", Body: FormatReviewerMarker("", "sha13", 5)}},
 		},
 		onListRev: func(prNum int) {
 			if prNum == 10 {
@@ -649,7 +566,7 @@ func TestRunPRReviewGateLaunchTrackingCooldownAndAttemptCap(t *testing.T) {
 	if err != nil || shouldLaunch {
 		t.Fatalf("tick 4 at attempt cap = (%v, %v)", shouldLaunch, err)
 	}
-	if !reflect.DeepEqual(gh.addedLabels[15], []string{LabelNeedsHumanReview}) {
+	if !reflect.DeepEqual(gh.addedLabels[15], []string{DefaultLabelNeedsHumanReview}) {
 		t.Fatalf("expected needs-human-review after max launch attempts, got %v", gh.addedLabels[15])
 	}
 }
@@ -743,7 +660,7 @@ func TestRunPRReviewGateRoundCapAndPendingDraftDeferral(t *testing.T) {
 	if len(gh.addedLabels[20]) != 0 {
 		t.Fatalf("PR #20 should not be labeled when head already reviewed: %v", gh.addedLabels[20])
 	}
-	if !reflect.DeepEqual(gh.addedLabels[21], []string{LabelNeedsHumanReview}) {
+	if !reflect.DeepEqual(gh.addedLabels[21], []string{DefaultLabelNeedsHumanReview}) {
 		t.Fatalf("expected needs-human-review on PR #21, got %v", gh.addedLabels[21])
 	}
 	if !strings.Contains(stdout.String(), "PR #23 has an unsubmitted PENDING draft review") {
@@ -955,268 +872,7 @@ func TestRunPRReviewGateDryRunAndAuthErrorAbort(t *testing.T) {
 	}
 }
 
-func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
-	ctx := context.Background()
 
-	// Claim rejection branches.
-	if err := ClaimPRReview(ctx, &fakePRReviewActionGH{}, 0, "owner", nil); err == nil {
-		t.Fatal("expected pr<=0 error")
-	}
-	for _, tc := range []struct {
-		name string
-		pr   PullRequestInfo
-	}{
-		{"closed", PullRequestInfo{Number: 36, State: "closed", User: GitHubUser{Login: "neonstalwart"}}},
-		{"draft", PullRequestInfo{Number: 36, State: "open", Draft: true, User: GitHubUser{Login: "neonstalwart"}}},
-		{"untrusted", PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE"}},
-		{"already claimed", PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "neonstalwart"}, Labels: []Label{{Name: LabelReviewInProgress}}}},
-		{"needs human", PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "neonstalwart"}, Labels: []Label{{Name: LabelNeedsHumanReview}}}},
-	} {
-		if err := ClaimPRReview(ctx, &fakePRReviewActionGH{pr: &tc.pr}, 36, "neonstalwart", nil); err == nil {
-			t.Errorf("ClaimPRReview(%s) expected error", tc.name)
-		}
-	}
-
-	// Claim and release enforce label scoping.
-	gh := &fakePRReviewActionGH{
-		pr:        &PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "neonstalwart"}},
-		authLogin: "neonstalwart",
-	}
-	if err := ClaimPRReview(ctx, gh, 36, "neonstalwart", nil); err != nil {
-		t.Fatalf("ClaimPRReview: %v", err)
-	}
-	if !reflect.DeepEqual(gh.added, []string{LabelReviewInProgress}) {
-		t.Fatalf("added = %v", gh.added)
-	}
-	if err := ReleasePRReview(ctx, gh, 36); err != nil {
-		t.Fatalf("ReleasePRReview: %v", err)
-	}
-	if !reflect.DeepEqual(gh.removed, []string{LabelReviewInProgress}) {
-		t.Fatalf("removed = %v", gh.removed)
-	}
-
-	// artifact mode and invalid SHA refuse posting.
-	if _, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "artifact", Verdict: "comment", Body: "hi",
-	}); err == nil || !strings.Contains(err.Error(), "artifact") {
-		t.Fatalf("expected artifact mode refusal, got %v", err)
-	}
-	if _, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "not-hex!", Round: 1, Mode: "draft", Verdict: "comment", Body: "hi",
-	}); err == nil || !strings.Contains(err.Error(), "head-sha") {
-		t.Fatalf("expected invalid head-sha error, got %v", err)
-	}
-	// Closed/draft/needs-human/untrusted PR rejected in SubmitPRReview.
-	for _, tc := range []struct {
-		name string
-		pr   PullRequestInfo
-	}{
-		{"closed", PullRequestInfo{Number: 36, State: "closed", User: GitHubUser{Login: "neonstalwart"}}},
-		{"draft", PullRequestInfo{Number: 36, State: "open", Draft: true, User: GitHubUser{Login: "neonstalwart"}}},
-		{"needs human", PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "neonstalwart"}, Labels: []Label{{Name: LabelNeedsHumanReview}}}},
-		{"untrusted", PullRequestInfo{Number: 36, State: "open", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE"}},
-	} {
-		if _, err := SubmitPRReview(ctx, &fakePRReviewActionGH{pr: &tc.pr, authLogin: "neonstalwart"}, SubmitPRReviewOptions{
-			PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "comment", Body: "hi", RepoOwner: "neonstalwart",
-		}); err == nil {
-			t.Errorf("SubmitPRReview(%s) expected error", tc.name)
-		}
-	}
-
-	// draft mode defers when an unsubmitted PENDING draft already exists for auth user.
-	gh.reviews = []Review{{ID: 88, State: "PENDING", User: GitHubUser{Login: "neonstalwart"}}}
-	res, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "abc1234", Round: 2, Mode: "draft", Verdict: "request-changes", Body: "Fix bug", RepoOwner: "neonstalwart",
-	})
-	if err != nil || res.Posted || res.DeferredPendingID != 88 || len(gh.createdReqs) != 0 {
-		t.Fatalf("expected PENDING draft deferral, got res=%+v err=%v created=%d", res, err, len(gh.createdReqs))
-	}
-
-	// draft mode strips nested AgentMarker (body + inline comments) and duplicate reviewer markers without extra blank lines.
-	gh.reviews = nil
-	nestedMarker := "<!-- review-panel-" + AgentMarker + "agent -->"
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum:     36,
-		HeadSHA:   "abc1234",
-		Round:     2,
-		Mode:      "draft",
-		Verdict:   "request-changes",
-		Body:      "Fix bug\n" + nestedMarker + "\n<!-- review-panel-reviewer head=old1234 round=1 -->",
-		Comments:  []PullReviewCommentInput{{Path: "a.go", Line: 1, Body: "Note " + nestedMarker}},
-		RepoOwner: "neonstalwart",
-	})
-	if err != nil || !res.Posted || res.Event != "PENDING" {
-		t.Fatalf("draft post = (%+v, %v)", res, err)
-	}
-	req := gh.createdReqs[0]
-	if req.Event != "" || req.CommitID != "abc1234" ||
-		strings.Contains(req.Body, AgentMarker) ||
-		strings.Contains(req.Body, "old1234") ||
-		strings.Contains(req.Body, "\n\n\n") ||
-		strings.Contains(req.Comments[0].Body, AgentMarker) ||
-		req.Body != "Fix bug\n\n<!-- review-panel-reviewer head=abc1234 round=2 -->" {
-		t.Fatalf("unexpected sanitized draft payload: %+v", req)
-	}
-
-	// auto mode on self-authored PR downgrades REQUEST_CHANGES/APPROVE to COMMENT and sets AgentMarker only on approve.
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "abc1234", Round: 2, Mode: "auto", Verdict: "approve", Body: "Clean!", RepoOwner: "neonstalwart",
-	})
-	if err != nil || !res.Posted || res.Event != "COMMENT" {
-		t.Fatalf("self-authored auto approve = (%+v, %v)", res, err)
-	}
-	req = gh.createdReqs[1]
-	if req.Event != "COMMENT" || !strings.Contains(req.Body, AgentMarker) {
-		t.Fatalf("unexpected self-authored approve payload: %+v", req)
-	}
-
-	// auto mode on another author's PR preserves REQUEST_CHANGES.
-	gh.pr.User.Login = "teammate"
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "auto", Verdict: "request-changes", Body: "Needs test",
-	})
-	if err != nil || !res.Posted || res.Event != "REQUEST_CHANGES" {
-		t.Fatalf("non-self auto request-changes = (%+v, %v)", res, err)
-	}
-}
-
-func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
-	ctx := context.Background()
-
-	// Draft mode returns review HTMLURL + inline comment URLs.
-	gh := &fakePRReviewActionGH{
-		pr:        &PullRequestInfo{Number: 18, State: "open", User: GitHubUser{Login: "neonstalwart"}, Head: PullRequestHead{SHA: "abc1234"}},
-		authLogin: "neonstalwart",
-		reviewComments: []ReviewComment{
-			{ID: 901, Path: "internal/daemon/notes.go", Line: 80, HTMLURL: "https://github.com/o/r/pull/18#discussion_r901"},
-		},
-	}
-	res, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 18, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "request-changes",
-		Body:      "Summary",
-		Comments:  []PullReviewCommentInput{{Path: "internal/daemon/notes.go", Line: 80, Side: "RIGHT", Body: "Cap notes"}},
-		RepoOwner: "neonstalwart",
-	})
-	if err != nil || !res.Posted || res.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-123" ||
-		len(res.Comments) != 1 || res.Comments[0].HTMLURL != "https://github.com/o/r/pull/18#discussion_r901" {
-		t.Fatalf("draft with comment URLs = (%+v, %v)", res, err)
-	}
-
-	// Comment list failure populates CommentsWarning without failing the already-created review.
-	gh.listCommentsErr = errors.New("temporary 502")
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 18, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "comment",
-		Body:      "Summary",
-		Comments:  []PullReviewCommentInput{{Path: "a.go", Line: 1, Body: "Note"}},
-		RepoOwner: "neonstalwart",
-	})
-	if err != nil || !res.Posted || res.ReviewID != 123 || !strings.Contains(res.CommentsWarning, "temporary 502") {
-		t.Fatalf("expected graceful CommentsWarning, got (%+v, %v)", res, err)
-	}
-	gh.listCommentsErr = nil
-
-	// ReplaceDraft=false defers and includes existing draft HTMLURL; ReplaceDraft=true deletes and recreates.
-	gh.reviews = []Review{{
-		ID:      88,
-		State:   "PENDING",
-		Body:    "Old draft\n\n<!-- review-panel-reviewer head=abc1234 round=1 -->",
-		HTMLURL: "https://github.com/o/r/pull/18#pullrequestreview-88",
-		User:    GitHubUser{Login: "neonstalwart"},
-	}}
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 18, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "comment", Body: "New", RepoOwner: "neonstalwart",
-	})
-	if err != nil || res.Posted || res.DeferredPendingID != 88 || res.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" || len(gh.deletedIDs) != 0 {
-		t.Fatalf("expected deferral with HTMLURL, got (%+v, %v) deleted=%v", res, err, gh.deletedIDs)
-	}
-	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
-		PRNum: 18, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "comment", Body: "New", ReplaceDraft: true, RepoOwner: "neonstalwart",
-	})
-	if err != nil || !res.Posted || res.ReplacedPendingID != 88 || !reflect.DeepEqual(gh.deletedIDs, []int64{88}) {
-		t.Fatalf("expected replace-draft delete+recreate, got (%+v, %v) deleted=%v", res, err, gh.deletedIDs)
-	}
-
-	// PublishPendingPRReview rejects artifact mode and missing/non-pending/foreign-owned reviews.
-	if _, err := PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
-		PRNum: 18, Mode: "artifact", Verdict: "comment",
-	}); err == nil || !strings.Contains(err.Error(), "artifact") {
-		t.Fatalf("expected artifact refusal, got %v", err)
-	}
-	for _, tc := range []struct {
-		name string
-		pr   PullRequestInfo
-	}{
-		{"closed", PullRequestInfo{Number: 18, State: "closed", User: GitHubUser{Login: "neonstalwart"}}},
-		{"draft", PullRequestInfo{Number: 18, State: "open", Draft: true, User: GitHubUser{Login: "neonstalwart"}}},
-		{"needs human", PullRequestInfo{Number: 18, State: "open", User: GitHubUser{Login: "neonstalwart"}, Labels: []Label{{Name: LabelNeedsHumanReview}}}},
-		{"untrusted", PullRequestInfo{Number: 18, State: "open", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE"}},
-	} {
-		if _, err := PublishPendingPRReview(ctx, &fakePRReviewActionGH{pr: &tc.pr, authLogin: "neonstalwart"}, PublishPRReviewOptions{
-			PRNum: 18, Mode: "draft", Verdict: "comment", RepoOwner: "neonstalwart",
-		}); err == nil {
-			t.Errorf("PublishPendingPRReview(%s) expected error", tc.name)
-		}
-	}
-	if _, err := PublishPendingPRReview(ctx, &fakePRReviewActionGH{pr: gh.pr, authLogin: "neonstalwart"}, PublishPRReviewOptions{
-		PRNum: 18, Mode: "draft", Verdict: "comment",
-	}); err == nil || !strings.Contains(err.Error(), "no PENDING draft") {
-		t.Fatalf("expected missing draft error, got %v", err)
-	}
-	foreignGH := &fakePRReviewActionGH{
-		pr:        gh.pr,
-		authLogin: "neonstalwart",
-		reviews: []Review{
-			{ID: 71, State: "COMMENTED", User: GitHubUser{Login: "neonstalwart"}},
-			{ID: 72, State: "PENDING", User: GitHubUser{Login: "other"}},
-		},
-	}
-	if _, err := PublishPendingPRReview(ctx, foreignGH, PublishPRReviewOptions{
-		PRNum: 18, ReviewID: 71, Mode: "draft", Verdict: "comment",
-	}); err == nil || !strings.Contains(err.Error(), "not PENDING") {
-		t.Fatalf("expected non-PENDING error, got %v", err)
-	}
-	if _, err := PublishPendingPRReview(ctx, foreignGH, PublishPRReviewOptions{
-		PRNum: 18, ReviewID: 72, Mode: "draft", Verdict: "comment",
-	}); err == nil || !strings.Contains(err.Error(), "owned by") {
-		t.Fatalf("expected foreign-owner error, got %v", err)
-	}
-
-	// Self-authored publish downgrades request-changes to COMMENT and strips AgentMarker; preserves draft marker.
-	pubRes, err := PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
-		PRNum: 18, Mode: "draft", Verdict: "request-changes", RepoOwner: "neonstalwart",
-	})
-	if err != nil || pubRes.ReviewID != 88 || pubRes.Event != "COMMENT" || pubRes.State != "COMMENTED" ||
-		pubRes.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" {
-		t.Fatalf("self-authored publish request-changes = (%+v, %v)", pubRes, err)
-	}
-	ev := gh.submittedEvents[0]
-	if ev.Event != "COMMENT" || strings.Contains(ev.Body, AgentMarker) || ev.Body != "Old draft\n\n<!-- review-panel-reviewer head=abc1234 round=1 -->" {
-		t.Fatalf("unexpected self-authored publish body/event: %+v", ev)
-	}
-
-	// Self-authored approve downgrades to COMMENT and appends AgentMarker.
-	pubRes, err = PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
-		PRNum: 18, ReviewID: 88, Mode: "draft", Verdict: "approve", Body: "Looks great!", RepoOwner: "neonstalwart",
-	})
-	if err != nil || pubRes.Event != "COMMENT" || !strings.Contains(gh.submittedEvents[1].Body, AgentMarker) {
-		t.Fatalf("self-authored publish approve = (%+v, %v) event=%+v", pubRes, err, gh.submittedEvents[1])
-	}
-
-	// Non-self publish preserves REQUEST_CHANGES and APPROVE.
-	gh.pr.User.Login = "teammate"
-	pubRes, err = PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
-		PRNum: 18, Mode: "draft", Verdict: "request-changes",
-	})
-	if err != nil || pubRes.Event != "REQUEST_CHANGES" || gh.submittedEvents[2].Event != "REQUEST_CHANGES" {
-		t.Fatalf("non-self publish request-changes = (%+v, %v)", pubRes, err)
-	}
-	pubRes, err = PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
-		PRNum: 18, Mode: "draft", Verdict: "approve", Body: "LGTM",
-	})
-	if err != nil || pubRes.Event != "APPROVE" || !strings.Contains(gh.submittedEvents[3].Body, AgentMarker) {
-		t.Fatalf("non-self publish approve = (%+v, %v)", pubRes, err)
-	}
-}
 
 func TestRunPRReviewGateBlackoutFlushIdentityAndArchiveExhaustion(t *testing.T) {
 	dir := t.TempDir()
@@ -1349,92 +1005,152 @@ func TestRunPRReviewGateBlackoutFlushIdentityAndArchiveExhaustion(t *testing.T) 
 	}
 }
 
-func TestReadBoundedScratchFile(t *testing.T) {
-	scratchRoot := t.TempDir()
-	outside := t.TempDir()
 
-	valid := filepath.Join(scratchRoot, "body.md")
-	if err := os.WriteFile(valid, []byte("hello"), 0o600); err != nil {
+func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".autoworker", "pr-reviews.json")
+	if _, err := RegisterReview(reviewsPath, 10, "aaa1111", 1, "conv-10"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadBoundedScratchFile([]string{scratchRoot}, valid, 10)
-	if err != nil || string(got) != "hello" {
-		t.Fatalf("valid read = (%q, %v)", got, err)
-	}
-
-	big := filepath.Join(scratchRoot, "big.md")
-	if err := os.WriteFile(big, []byte("0123456789ABCDEF"), 0o600); err != nil {
+	if _, err := RegisterReview(reviewsPath, 11, "old1111", 1, "conv-11"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadBoundedScratchFile([]string{scratchRoot}, big, 10); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
-		t.Fatalf("expected size cap error, got %v", err)
+	if _, err := RegisterReview(reviewsPath, 12, "merged12", 1, "conv-12"); err != nil {
+		t.Fatal(err)
+	}
+	// Launched (non-completed) entry must NOT count as human-waiting.
+	if _, _, err := RecordReviewLaunch(reviewsPath, 13, "lan1313", 1, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 
-	outsideFile := filepath.Join(outside, "secret.txt")
-	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBoundedScratchFile([]string{scratchRoot}, outsideFile, 100); err == nil {
-		t.Fatal("expected outside file rejection")
-	}
-
-	sym := filepath.Join(scratchRoot, "link.md")
-	if err := os.Symlink(outsideFile, sym); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBoundedScratchFile([]string{scratchRoot}, sym, 100); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected symlink rejection, got %v", err)
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 10, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 11, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new1111"}}, // updated SHA -> not waiting on human
+			{Number: 13, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "lan1313"}}, // non-completed
+			{Number: 14, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 15, State: "open", Draft: true, User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "drf1515"}, Labels: []Label{{Name: "needs-human-review"}}},
+		},
+		prsByNum: map[int]*PullRequestInfo{
+			12: {Number: 12, State: "closed", Merged: true, MergedAt: "2026-12-19T00:00:00Z"},
+		},
 	}
 
-	// Symlinked scratch root, symlinked .review-panel ancestor, and symlinked intermediate subdir must be refused.
-	symRoot := filepath.Join(t.TempDir(), "sym-root")
-	if err := os.Symlink(outside, symRoot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBoundedScratchFile([]string{symRoot}, filepath.Join(symRoot, "secret.txt"), 100); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected symlinked scratch root rejection, got %v", err)
-	}
-	fakeRepo := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(fakeRepo, ".review-panel")); err != nil {
-		t.Fatal(err)
-	}
-	repoScratch := filepath.Join(fakeRepo, ".review-panel", "review-scratch")
-	if err := os.MkdirAll(filepath.Join(outside, "review-scratch"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(outside, "review-scratch", "body.md"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBoundedScratchFile([]string{repoScratch}, filepath.Join(repoScratch, "body.md"), 100); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected symlinked .review-panel ancestor rejection, got %v", err)
-	}
-	symSub := filepath.Join(scratchRoot, "sub")
-	if err := os.Symlink(outside, symSub); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBoundedScratchFile([]string{scratchRoot}, filepath.Join(symSub, "secret.txt"), 100); err == nil || (!strings.Contains(err.Error(), "symlink") && !strings.Contains(err.Error(), "must reside inside an allowed scratch directory")) {
-		t.Fatalf("expected symlinked intermediate subdir rejection, got %v", err)
-	}
-
-	// Earlier invalid/symlinked root must not block a valid subsequent root.
-	if got, err := ReadBoundedScratchFile([]string{symRoot, scratchRoot}, valid, 10); err != nil || string(got) != "hello" {
-		t.Fatalf("expected valid second root to succeed after invalid first root, got (%q, %v)", got, err)
-	}
-
-	// Resolved root mixed with symlink-aliased file path (like /private/var vs /var) succeeds via os.SameFile.
-	resolvedRoot, err := filepath.EvalSymlinks(scratchRoot)
+	// CountPendingHumanReviews should be 2: PR #10 (completed same SHA) and PR #14 (needs-human-review).
+	var archived []string
+	quotaCalls := 0
+	var stdout bytes.Buffer
+	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:       reviewsPath,
+		RepoDir:           dir,
+		StateDir:          ".autoworker",
+		RepoOwner:         "owner",
+		MaxPendingReviews: 2,
+		Mode:              "artifact",
+		GitHubFactory:     func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true}, nil
+		},
+		Archive: func(_ context.Context, convID string) error {
+			archived = append(archived, convID)
+			return nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("RunPRReviewGate at cap: %v", err)
 	}
-	if got, err := ReadBoundedScratchFile([]string{resolvedRoot}, valid, 10); err != nil || string(got) != "hello" {
-		t.Fatalf("expected SameFile walk to accept resolved root + un-eval'd path, got (%q, %v)", got, err)
+	if shouldLaunch || quotaCalls != 0 {
+		t.Fatalf("expected throttled skip with 0 quota calls, got shouldLaunch=%v quotaCalls=%d", shouldLaunch, quotaCalls)
+	}
+	if !reflect.DeepEqual(archived, []string{"conv-12"}) {
+		t.Fatalf("expected merged PR #12 archived even while throttled, got %v", archived)
+	}
+	if !strings.Contains(stdout.String(), "pr-review-gate: 2/2 pending reviews waiting on human; skipping.") {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
 	}
 
-	// SubmitPRReview enforces body size cap directly.
-	oversized := strings.Repeat("a", DefaultMaxReviewPayloadBytes+1)
-	if _, err := SubmitPRReview(context.Background(), &fakePRReviewActionGH{}, SubmitPRReviewOptions{
-		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "comment", Body: oversized,
-	}); err == nil || !strings.Contains(err.Error(), "exceeds max size") {
-		t.Fatalf("expected oversized body rejection, got %v", err)
+	// Cap=3 allows launching PR #11 (updated SHA).
+	stdout.Reset()
+	_, shouldLaunch, err = RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:          reviewsPath,
+		RepoDir:              dir,
+		StateDir:             ".autoworker",
+		RepoOwner:            "owner",
+		ReviewerMarkerPrefix: "custom-reviewer",
+		MaxPendingReviews:    3,
+		Mode:                 "artifact",
+		GitHubFactory:        func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+	})
+	if err != nil || !shouldLaunch || quotaCalls != 1 {
+		t.Fatalf("below cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+	if !strings.Contains(stdout.String(), "selected PR #11") {
+		t.Fatalf("expected PR #11 selected, got %q", stdout.String())
 	}
 }
+
+func TestRunPRReviewGateCustomLabelsAndMarkerPrefix(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".custom", "pr-reviews.json")
+	customLabels := LabelsConfig{
+		ReviewInProgress: "rev:active",
+		NeedsHumanReview: "rev:human",
+	}
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 1, State: "open", CreatedAt: "2026-12-19T01:00:00Z", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: "rev:active"}}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 2, State: "open", CreatedAt: "2026-12-19T02:00:00Z", User: GitHubUser{Login: "owner"}, Labels: []Label{{Name: "rev:human"}}, Head: PullRequestHead{SHA: "bbb2222"}},
+			{Number: 3, State: "open", CreatedAt: "2026-12-19T03:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "ccc3333"}},
+			{Number: 4, State: "open", CreatedAt: "2026-12-19T04:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "ddd4444"}},
+			{Number: 5, State: "open", CreatedAt: "2026-12-19T05:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "eee5555"}},
+		},
+		reviews: map[int][]Review{
+			// Already reviewed with custom marker prefix -> skipped.
+			3: {{ID: 1, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("custom-reviewer", "ccc3333", 1)}},
+		},
+		comments: map[int][]Comment{
+			// Round cap (2) already reached via custom marker comment -> labeled rev:human and skipped.
+			4: {{ID: 2, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("custom-reviewer", "old4444", 2)}},
+			// Default marker prefix must be ignored when custom prefix is configured.
+			5: {{ID: 3, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("", "eee5555", 2)}},
+		},
+	}
+
+	var stdout bytes.Buffer
+	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:          reviewsPath,
+		RepoDir:              dir,
+		StateDir:             ".custom",
+		RepoOwner:            "owner",
+		Labels:               customLabels,
+		ReviewerMarkerPrefix: "custom-reviewer",
+		MaxRounds:            2,
+		Mode:                 "artifact",
+		GitHubFactory:        func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:           func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		CleanupWT:            func(context.Context, string, int, io.Writer) {},
+		CmdArgs:              []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:               &stdout,
+	})
+	if err != nil || !shouldLaunch {
+		t.Fatalf("RunPRReviewGate custom = (shouldLaunch=%v, err=%v)", shouldLaunch, err)
+	}
+	if !reflect.DeepEqual(gh.addedLabels[4], []string{"rev:human"}) {
+		t.Fatalf("expected PR #4 labeled rev:human, got %v", gh.addedLabels[4])
+	}
+	if !strings.Contains(stdout.String(), "selected PR #5 (round 1/2") {
+		t.Fatalf("expected PR #5 selected at round 1/2 (ignoring default marker), got %q", stdout.String())
+	}
+}
+

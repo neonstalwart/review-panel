@@ -1,0 +1,23 @@
+{
+  "state_dir": ".review-panel",
+  "branch_prefix": "auto/",
+  "agent_marker": "<!-- review-panel-agent -->",
+  "reviewer_marker_prefix": "review-panel-reviewer",
+  "labels": {
+    "approved": "agent:approved",
+    "in_progress": "agent:in-progress",
+    "pr_ready": "agent:pr-ready",
+    "review_in_progress": "agent:review-in-progress",
+    "needs_human_review": "needs-human-review"
+  },
+  "min_quota_5h": 0.25,
+  "min_quota_weekly": 0.20,
+  "max_pending_reviews": 5,
+  "max_open_agent_prs": 8,
+  "max_review_rounds": 5,
+  "max_review_attempts": 2,
+  "worker_skill": "review-panel-issue-worker",
+  "worker_skill_path": ".agents/skills/review-panel-issue-worker/SKILL.md",
+  "reviewer_skill": "review-panel-pr-reviewer",
+  "reviewer_skill_path": ".agents/skills/review-panel-pr-reviewer/SKILL.md"
+}

@@ -30,7 +30,7 @@ const (
 
 var commitSHARE = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 
-// ReviewsFile matches the persisted .review-panel/pr-reviews.json schema.
+// ReviewsFile matches the persisted <stateDir>/pr-reviews.json schema.
 type ReviewsFile struct {
 	BlackoutUntil      string                  `json:"blackout_until,omitempty"`
 	BlackoutDeferCount int                     `json:"blackout_defer_count,omitempty"`
@@ -353,13 +353,21 @@ func AttachReviewConversation(reviewsPath string, pr int, convID string) error {
 }
 
 // ReviewWorktreeBaseDir returns the user-private directory holding detached PR review worktrees.
-func ReviewWorktreeBaseDir(repoDir string) string {
-	return filepath.Join(repoDir, ".review-panel", "review-worktrees")
+func ReviewWorktreeBaseDir(repoDir, stateDir string) (string, error) {
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(repoDir, dirName, "review-worktrees"), nil
 }
 
 // ReviewWorktreePath returns the isolated detached review worktree path for prNum.
-func ReviewWorktreePath(repoDir string, prNum int) string {
-	return filepath.Join(ReviewWorktreeBaseDir(repoDir), fmt.Sprintf("pr-%d", prNum))
+func ReviewWorktreePath(repoDir, stateDir string, prNum int) (string, error) {
+	baseDir, err := ReviewWorktreeBaseDir(repoDir, stateDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(baseDir, fmt.Sprintf("pr-%d", prNum)), nil
 }
 
 func verifyNonSymlinkOwnedDir(path string) error {
@@ -383,12 +391,16 @@ func verifyNonSymlinkOwnedDir(path string) error {
 }
 
 // ValidateReviewWorktreePath verifies that worktree equals
-// <repoDir>/.review-panel/review-worktrees/pr-<prNum> after symlink resolution and that
-// neither the worktree nor its .review-panel/review-worktrees parent dirs are symlinks.
-func ValidateReviewWorktreePath(repoDir string, prNum int, worktree string) (string, error) {
+// <repoDir>/<stateDir>/review-worktrees/pr-<prNum> after symlink resolution and that
+// neither the worktree nor its <stateDir>/review-worktrees parent dirs are symlinks.
+func ValidateReviewWorktreePath(repoDir, stateDir string, prNum int, worktree string) (string, error) {
 	repoDir = strings.TrimSpace(repoDir)
 	if repoDir == "" {
 		return "", errors.New("repo directory is required")
+	}
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		return "", err
 	}
 	if prNum <= 0 {
 		return "", fmt.Errorf("invalid pr number: %d", prNum)
@@ -402,10 +414,14 @@ func ValidateReviewWorktreePath(repoDir string, prNum int, worktree string) (str
 	if err != nil {
 		return "", err
 	}
-	if err := verifyNonSymlinkOwnedDir(filepath.Join(absRepo, ".review-panel")); err != nil {
+	if err := verifyNonSymlinkOwnedDir(filepath.Join(absRepo, dirName)); err != nil {
 		return "", err
 	}
-	if err := verifyNonSymlinkOwnedDir(ReviewWorktreeBaseDir(absRepo)); err != nil {
+	baseDir, err := ReviewWorktreeBaseDir(absRepo, dirName)
+	if err != nil {
+		return "", err
+	}
+	if err := verifyNonSymlinkOwnedDir(baseDir); err != nil {
 		return "", err
 	}
 	if !filepath.IsAbs(wt) {
@@ -416,7 +432,10 @@ func ValidateReviewWorktreePath(repoDir string, prNum int, worktree string) (str
 		return "", fmt.Errorf("refusing symlink review worktree %q", wt)
 	}
 
-	expected := ReviewWorktreePath(absRepo, prNum)
+	expected, err := ReviewWorktreePath(absRepo, dirName, prNum)
+	if err != nil {
+		return "", err
+	}
 	resolvedExpected, err := resolvePathWithSymlinks(expected)
 	if err != nil {
 		return "", fmt.Errorf("resolve expected review worktree %q: %w", expected, err)
@@ -510,15 +529,24 @@ func isLinkedReviewWorktree(repoDir, validWT string) bool {
 }
 
 // CleanupReviewWorktree removes an isolated detached PR review worktree under
-// <repoDir>/.review-panel/review-worktrees/pr-<prNum> and prunes stale git worktree metadata.
+// <repoDir>/<stateDir>/review-worktrees/pr-<prNum> and prunes stale git worktree metadata.
 // If `git worktree remove` fails, fallback deletion only runs when ownership and
 // `.git` linkage back to repoDir's worktrees directory are verified.
-func CleanupReviewWorktree(ctx context.Context, repoDir string, prNum int, stderr io.Writer) {
+func CleanupReviewWorktree(ctx context.Context, repoDir, stateDir string, prNum int, stderr io.Writer) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	wt := ReviewWorktreePath(repoDir, prNum)
-	validWT, err := ValidateReviewWorktreePath(repoDir, prNum, wt)
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: invalid state dir %q: %v\n", stateDir, err)
+		return
+	}
+	wt, err := ReviewWorktreePath(repoDir, dirName, prNum)
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: invalid review worktree path: %v\n", err)
+		return
+	}
+	validWT, err := ValidateReviewWorktreePath(repoDir, dirName, prNum, wt)
 	if err != nil {
 		fmt.Fprintf(stderr, "warn: refusing to remove review worktree %q: %v\n", wt, err)
 	} else if info, statErr := os.Lstat(validWT); statErr == nil && info.IsDir() {
@@ -546,10 +574,14 @@ func CleanupReviewWorktree(ctx context.Context, repoDir string, prNum int, stder
 }
 
 // CheckoutReviewWorktree fetches pull/<prNum>/head and checks out headSHA in a
-// clean detached worktree under <repoDir>/.review-panel/review-worktrees/pr-<prNum>.
-func CheckoutReviewWorktree(ctx context.Context, repoDir string, prNum int, headSHA string, stderr io.Writer) (string, error) {
+// clean detached worktree under <repoDir>/<stateDir>/review-worktrees/pr-<prNum>.
+func CheckoutReviewWorktree(ctx context.Context, repoDir, stateDir string, prNum int, headSHA string, stderr io.Writer) (string, error) {
 	if prNum <= 0 {
 		return "", fmt.Errorf("invalid pr number: %d", prNum)
+	}
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		return "", err
 	}
 	headSHA = strings.TrimSpace(headSHA)
 	if !commitSHARE.MatchString(headSHA) {
@@ -560,11 +592,14 @@ func CheckoutReviewWorktree(ctx context.Context, repoDir string, prNum int, head
 	if err != nil {
 		return "", err
 	}
-	stateDir := filepath.Join(absRepo, ".review-panel")
-	if err := verifyNonSymlinkOwnedDir(stateDir); err != nil {
+	statePath := filepath.Join(absRepo, dirName)
+	if err := verifyNonSymlinkOwnedDir(statePath); err != nil {
 		return "", err
 	}
-	baseDir := ReviewWorktreeBaseDir(absRepo)
+	baseDir, err := ReviewWorktreeBaseDir(absRepo, dirName)
+	if err != nil {
+		return "", err
+	}
 	if err := verifyNonSymlinkOwnedDir(baseDir); err != nil {
 		return "", err
 	}
@@ -578,13 +613,17 @@ func CheckoutReviewWorktree(ctx context.Context, repoDir string, prNum int, head
 		return "", fmt.Errorf("chmod review worktree dir %s: %w", baseDir, err)
 	}
 
-	wtPath, err := ValidateReviewWorktreePath(absRepo, prNum, ReviewWorktreePath(absRepo, prNum))
+	expectedWT, err := ReviewWorktreePath(absRepo, dirName, prNum)
+	if err != nil {
+		return "", err
+	}
+	wtPath, err := ValidateReviewWorktreePath(absRepo, dirName, prNum, expectedWT)
 	if err != nil {
 		return "", err
 	}
 
 	// Always clear any stale worktree left behind by an earlier interrupted run.
-	CleanupReviewWorktree(ctx, absRepo, prNum, stderr)
+	CleanupReviewWorktree(ctx, absRepo, dirName, prNum, stderr)
 
 	fetchCtx, fetchCancel := context.WithTimeout(ctx, 60*time.Second)
 	defer fetchCancel()

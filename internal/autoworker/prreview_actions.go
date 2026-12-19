@@ -82,7 +82,10 @@ func ReadBoundedScratchFile(allowedRoots []string, filePath string, maxBytes int
 			lastRootErr = fmt.Errorf("scratch root invalid: %w", err)
 			continue
 		}
-		if parent := filepath.Dir(absRoot); filepath.Base(parent) == ".review-panel" {
+		// Validate the ancestor directory for dot-prefixed project state dirs
+		// (e.g. .autoworker, .review-panel, .monitaur) and review-scratch roots
+		// without rejecting system parents (e.g. /var) or brain/<conv>/scratch.
+		if parent := filepath.Dir(absRoot); strings.HasPrefix(filepath.Base(parent), ".") || filepath.Base(absRoot) == "review-scratch" {
 			if err := verifyNonSymlinkOwnedDir(parent); err != nil {
 				lastRootErr = fmt.Errorf("scratch root ancestor invalid: %w", err)
 				continue
@@ -157,54 +160,116 @@ func ReadBoundedScratchFile(allowedRoots []string, filePath string, maxBytes int
 	return data, nil
 }
 
-// ClaimPRReview verifies prNum is open, non-draft, trusted (when repoOwner is set),
-// and unclaimed, then adds agent:review-in-progress.
-func ClaimPRReview(ctx context.Context, gh PRReviewActionClient, prNum int, repoOwner string, allowedAuthors []string) error {
+func validateReviewSubmission(rawMode, rawVerdict, body string) (string, string, error) {
+	mode := strings.ToLower(strings.TrimSpace(rawMode))
+	if mode == "" {
+		mode = DefaultReviewMode
+	}
+	if mode == "artifact" {
+		return "", "", errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
+	}
+	if mode != "draft" && mode != "auto" {
+		return "", "", fmt.Errorf("invalid review mode %q (expected artifact, draft, or auto)", rawMode)
+	}
+	verdict := strings.ToLower(strings.TrimSpace(rawVerdict))
+	switch verdict {
+	case "approve", "comment", "request-changes":
+	default:
+		return "", "", fmt.Errorf("invalid verdict %q (expected approve, comment, or request-changes)", rawVerdict)
+	}
+	if len(body) > DefaultMaxReviewPayloadBytes {
+		return "", "", fmt.Errorf("review body exceeds max size of %d bytes", DefaultMaxReviewPayloadBytes)
+	}
+	return mode, verdict, nil
+}
+
+func fetchEligiblePR(ctx context.Context, gh PRReviewActionClient, prNum int, repoOwner string, allowedAuthors []string, needsHumanLabel, action string) (*PullRequestInfo, error) {
 	if prNum <= 0 {
-		return fmt.Errorf("invalid pr number: %d", prNum)
+		return nil, fmt.Errorf("invalid pr number: %d", prNum)
 	}
 	pr, err := gh.GetPullRequest(ctx, prNum)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if pr.NormalizedState() != "OPEN" {
-		return fmt.Errorf("cannot claim PR #%d: state is %s", prNum, pr.NormalizedState())
+		return nil, fmt.Errorf("cannot %s PR #%d: state is %s", action, prNum, pr.NormalizedState())
 	}
 	if pr.Draft {
-		return fmt.Errorf("cannot claim PR #%d: PR is a draft", prNum)
+		return nil, fmt.Errorf("cannot %s PR #%d: PR is a draft", action, prNum)
+	}
+	label := strings.TrimSpace(needsHumanLabel)
+	if label == "" {
+		label = DefaultLabelNeedsHumanReview
+	}
+	if pr.HasLabel(label) {
+		return nil, fmt.Errorf("cannot %s PR #%d: labeled %s", action, prNum, label)
 	}
 	if repoOwner != "" && !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, repoOwner, buildAllowedAuthorSet(allowedAuthors)) {
-		return fmt.Errorf("cannot claim PR #%d: untrusted author %q", prNum, pr.User.Login)
+		return nil, fmt.Errorf("cannot %s PR #%d: untrusted author %q", action, prNum, pr.User.Login)
 	}
-	if pr.HasLabel(LabelReviewInProgress) {
-		return fmt.Errorf("cannot claim PR #%d: already labeled %s", prNum, LabelReviewInProgress)
-	}
-	if pr.HasLabel(LabelNeedsHumanReview) {
-		return fmt.Errorf("cannot claim PR #%d: labeled %s", prNum, LabelNeedsHumanReview)
-	}
-	return gh.AddLabels(ctx, prNum, []string{LabelReviewInProgress})
+	return pr, nil
 }
 
-// ReleasePRReview removes agent:review-in-progress from prNum (idempotent if already absent).
-func ReleasePRReview(ctx context.Context, gh PRReviewActionClient, prNum int) error {
+func resolveReviewActor(ctx context.Context, gh PRReviewActionClient, actorLogin string) (string, error) {
+	if auth := strings.TrimSpace(actorLogin); auth != "" {
+		return auth, nil
+	}
+	return gh.GetAuthenticatedUser(ctx)
+}
+
+func resolveReviewEvent(authLogin, prAuthor, verdict string) string {
+	if strings.EqualFold(authLogin, strings.TrimSpace(prAuthor)) {
+		return "COMMENT"
+	}
+	switch verdict {
+	case "approve":
+		return "APPROVE"
+	case "request-changes":
+		return "REQUEST_CHANGES"
+	default:
+		return "COMMENT"
+	}
+}
+
+// ClaimPRReview verifies prNum is open, non-draft, trusted (when repoOwner is set),
+// and unclaimed, then adds labels.ReviewInProgress.
+func ClaimPRReview(ctx context.Context, gh PRReviewActionClient, prNum int, repoOwner string, allowedAuthors []string, labels LabelsConfig) error {
+	lbls := labels.WithDefaults()
+	pr, err := fetchEligiblePR(ctx, gh, prNum, repoOwner, allowedAuthors, lbls.NeedsHumanReview, "claim")
+	if err != nil {
+		return err
+	}
+	if pr.HasLabel(lbls.ReviewInProgress) {
+		return fmt.Errorf("cannot claim PR #%d: already labeled %s", prNum, lbls.ReviewInProgress)
+	}
+	return gh.AddLabels(ctx, prNum, []string{lbls.ReviewInProgress})
+}
+
+// ReleasePRReview removes labels.ReviewInProgress from prNum (idempotent if already absent).
+func ReleasePRReview(ctx context.Context, gh PRReviewActionClient, prNum int, labels LabelsConfig) error {
 	if prNum <= 0 {
 		return fmt.Errorf("invalid pr number: %d", prNum)
 	}
-	return gh.RemoveLabel(ctx, prNum, LabelReviewInProgress)
+	lbls := labels.WithDefaults()
+	return gh.RemoveLabel(ctx, prNum, lbls.ReviewInProgress)
 }
 
 // SubmitPRReviewOptions configures SubmitPRReview.
 type SubmitPRReviewOptions struct {
-	PRNum          int
-	HeadSHA        string
-	Round          int
-	Mode           string
-	Verdict        string // approve | comment | request-changes
-	Body           string
-	Comments       []PullReviewCommentInput
-	ReplaceDraft   bool
-	RepoOwner      string
-	AllowedAuthors []string
+	PRNum                 int
+	HeadSHA               string
+	Round                 int
+	Mode                  string
+	Verdict               string // approve | comment | request-changes
+	Body                  string
+	Comments              []PullReviewCommentInput
+	ReplaceDraft          bool
+	RepoOwner             string
+	AllowedAuthors        []string
+	ActorLogin            string
+	AgentMarker           string
+	ReviewerMarkerPrefix  string
+	LabelNeedsHumanReview string
 }
 
 // SubmitPRReviewResult reports whether a review was created or deferred by an existing PENDING draft.
@@ -221,15 +286,19 @@ type SubmitPRReviewResult struct {
 
 // PublishPRReviewOptions configures PublishPendingPRReview.
 type PublishPRReviewOptions struct {
-	PRNum          int
-	ReviewID       int64
-	HeadSHA        string
-	Round          int
-	Mode           string
-	Verdict        string // approve | comment | request-changes
-	Body           string
-	RepoOwner      string
-	AllowedAuthors []string
+	PRNum                 int
+	ReviewID              int64
+	HeadSHA               string
+	Round                 int
+	Mode                  string
+	Verdict               string // approve | comment | request-changes
+	Body                  string
+	RepoOwner             string
+	AllowedAuthors        []string
+	ActorLogin            string
+	AgentMarker           string
+	ReviewerMarkerPrefix  string
+	LabelNeedsHumanReview string
 }
 
 // PublishPRReviewResult reports the submitted review details from PublishPendingPRReview.
@@ -247,18 +316,32 @@ func stripSubstringCompletely(s, sub string) string {
 	return s
 }
 
-func stripReviewerMarkersCompletely(s string) string {
-	for reviewerMarkerRE.MatchString(s) {
-		s = reviewerMarkerRE.ReplaceAllString(s, "")
+func stripReviewerMarkersCompletely(prefix, s string) string {
+	re := reviewerMarkerRegexForPrefix(prefix)
+	for re.MatchString(s) {
+		s = re.ReplaceAllString(s, "")
 	}
 	return s
 }
 
-func formatReviewBodyWithMarkers(body, headSHA string, round int, verdict string) string {
-	cleaned := stripSubstringCompletely(body, AgentMarker)
-	cleaned = stripReviewerMarkersCompletely(cleaned)
+func resolveActionMarkers(agentMarker, reviewerPrefix string) (string, string) {
+	am := strings.TrimSpace(agentMarker)
+	if am == "" {
+		am = DefaultAgentMarker
+	}
+	rp := strings.TrimSpace(reviewerPrefix)
+	if rp == "" {
+		rp = DefaultReviewerMarkerPrefix
+	}
+	return am, rp
+}
+
+func formatReviewBodyWithMarkers(body, headSHA string, round int, verdict, agentMarker, reviewerPrefix string) string {
+	am, rp := resolveActionMarkers(agentMarker, reviewerPrefix)
+	cleaned := stripSubstringCompletely(body, am)
+	cleaned = stripReviewerMarkersCompletely(rp, cleaned)
 	cleaned = strings.TrimSpace(cleaned)
-	marker := FormatReviewerMarker(headSHA, round)
+	marker := FormatReviewerMarker(rp, headSHA, round)
 
 	var b strings.Builder
 	if cleaned != "" {
@@ -268,7 +351,7 @@ func formatReviewBodyWithMarkers(body, headSHA string, round int, verdict string
 	b.WriteString(marker)
 	if verdict == "approve" {
 		b.WriteString("\n")
-		b.WriteString(AgentMarker)
+		b.WriteString(am)
 	}
 	return b.String()
 }
@@ -276,9 +359,6 @@ func formatReviewBodyWithMarkers(body, headSHA string, round int, verdict string
 // SubmitPRReview enforces PR_REVIEW_MODE, PR eligibility, self-authored HTTP-422 guards,
 // existing PENDING draft deduplication, commit_id anchoring, and watcher markers.
 func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRReviewOptions) (*SubmitPRReviewResult, error) {
-	if opts.PRNum <= 0 {
-		return nil, fmt.Errorf("invalid pr number: %d", opts.PRNum)
-	}
 	headSHA := strings.TrimSpace(opts.HeadSHA)
 	if !commitSHARE.MatchString(headSHA) {
 		return nil, fmt.Errorf("invalid head-sha %q (expected 7-40 hex chars)", opts.HeadSHA)
@@ -286,44 +366,16 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 	if opts.Round < 1 {
 		return nil, fmt.Errorf("invalid review round: %d (must be >= 1)", opts.Round)
 	}
-	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
-	if mode == "" {
-		mode = DefaultReviewMode
-	}
-	if mode == "artifact" {
-		return nil, errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
-	}
-	if mode != "draft" && mode != "auto" {
-		return nil, fmt.Errorf("invalid review mode %q (expected artifact, draft, or auto)", mode)
-	}
-	verdict := strings.ToLower(strings.TrimSpace(opts.Verdict))
-	switch verdict {
-	case "approve", "comment", "request-changes":
-	default:
-		return nil, fmt.Errorf("invalid verdict %q (expected approve, comment, or request-changes)", opts.Verdict)
-	}
-	if len(opts.Body) > DefaultMaxReviewPayloadBytes {
-		return nil, fmt.Errorf("review body exceeds max size of %d bytes", DefaultMaxReviewPayloadBytes)
-	}
-
-	pr, err := gh.GetPullRequest(ctx, opts.PRNum)
+	mode, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
 	if err != nil {
 		return nil, err
 	}
-	if pr.NormalizedState() != "OPEN" {
-		return nil, fmt.Errorf("cannot submit review for PR #%d: state is %s", opts.PRNum, pr.NormalizedState())
-	}
-	if pr.Draft {
-		return nil, fmt.Errorf("cannot submit review for PR #%d: PR is a draft", opts.PRNum)
-	}
-	if pr.HasLabel(LabelNeedsHumanReview) {
-		return nil, fmt.Errorf("cannot submit review for PR #%d: labeled %s", opts.PRNum, LabelNeedsHumanReview)
-	}
-	if opts.RepoOwner != "" && !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, opts.RepoOwner, buildAllowedAuthorSet(opts.AllowedAuthors)) {
-		return nil, fmt.Errorf("cannot submit review for PR #%d: untrusted author %q", opts.PRNum, pr.User.Login)
-	}
 
-	authLogin, err := gh.GetAuthenticatedUser(ctx)
+	pr, err := fetchEligiblePR(ctx, gh, opts.PRNum, opts.RepoOwner, opts.AllowedAuthors, opts.LabelNeedsHumanReview, "submit review for")
+	if err != nil {
+		return nil, err
+	}
+	authLogin, err := resolveReviewActor(ctx, gh, opts.ActorLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -354,32 +406,22 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 
 	event := ""
 	if mode == "auto" {
-		if strings.EqualFold(authLogin, strings.TrimSpace(pr.User.Login)) {
-			event = "COMMENT"
-		} else {
-			switch verdict {
-			case "approve":
-				event = "APPROVE"
-			case "request-changes":
-				event = "REQUEST_CHANGES"
-			default:
-				event = "COMMENT"
-			}
-		}
+		event = resolveReviewEvent(authLogin, pr.User.Login, verdict)
 	}
 
+	agentMarker, reviewerPrefix := resolveActionMarkers(opts.AgentMarker, opts.ReviewerMarkerPrefix)
 	var sanitizedComments []PullReviewCommentInput
 	if len(opts.Comments) > 0 {
 		sanitizedComments = make([]PullReviewCommentInput, len(opts.Comments))
 		copy(sanitizedComments, opts.Comments)
 		if verdict != "approve" {
 			for i := range sanitizedComments {
-				sanitizedComments[i].Body = stripSubstringCompletely(sanitizedComments[i].Body, AgentMarker)
+				sanitizedComments[i].Body = stripSubstringCompletely(sanitizedComments[i].Body, agentMarker)
 			}
 		}
 	}
 
-	body := formatReviewBodyWithMarkers(opts.Body, headSHA, opts.Round, verdict)
+	body := formatReviewBodyWithMarkers(opts.Body, headSHA, opts.Round, verdict, agentMarker, reviewerPrefix)
 	rv, err := gh.CreatePullReview(ctx, opts.PRNum, CreatePullReviewRequest{
 		CommitID: headSHA,
 		Body:     body,
@@ -415,51 +457,20 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 // authenticated user, enforcing PR eligibility, self-authored HTTP-422 guards,
 // and reviewer/agent marker polarity.
 func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts PublishPRReviewOptions) (*PublishPRReviewResult, error) {
-	if opts.PRNum <= 0 {
-		return nil, fmt.Errorf("invalid pr number: %d", opts.PRNum)
-	}
-	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
-	if mode == "" {
-		mode = DefaultReviewMode
-	}
-	if mode == "artifact" {
-		return nil, errors.New("PR_REVIEW_MODE=artifact prohibits publishing GitHub reviews")
-	}
-	if mode != "draft" && mode != "auto" {
-		return nil, fmt.Errorf("invalid review mode %q (expected artifact, draft, or auto)", opts.Mode)
-	}
-	verdict := strings.ToLower(strings.TrimSpace(opts.Verdict))
-	switch verdict {
-	case "approve", "comment", "request-changes":
-	default:
-		return nil, fmt.Errorf("invalid verdict %q (expected approve, comment, or request-changes)", opts.Verdict)
+	_, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
+	if err != nil {
+		return nil, err
 	}
 	headSHA := strings.TrimSpace(opts.HeadSHA)
 	if headSHA != "" && !commitSHARE.MatchString(headSHA) {
 		return nil, fmt.Errorf("invalid head-sha %q (expected 7-40 hex chars)", opts.HeadSHA)
 	}
-	if len(opts.Body) > DefaultMaxReviewPayloadBytes {
-		return nil, fmt.Errorf("review body exceeds max size of %d bytes", DefaultMaxReviewPayloadBytes)
-	}
 
-	pr, err := gh.GetPullRequest(ctx, opts.PRNum)
+	pr, err := fetchEligiblePR(ctx, gh, opts.PRNum, opts.RepoOwner, opts.AllowedAuthors, opts.LabelNeedsHumanReview, "publish review for")
 	if err != nil {
 		return nil, err
 	}
-	if pr.NormalizedState() != "OPEN" {
-		return nil, fmt.Errorf("cannot publish review for PR #%d: state is %s", opts.PRNum, pr.NormalizedState())
-	}
-	if pr.Draft {
-		return nil, fmt.Errorf("cannot publish review for PR #%d: PR is a draft", opts.PRNum)
-	}
-	if pr.HasLabel(LabelNeedsHumanReview) {
-		return nil, fmt.Errorf("cannot publish review for PR #%d: labeled %s", opts.PRNum, LabelNeedsHumanReview)
-	}
-	if opts.RepoOwner != "" && !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, opts.RepoOwner, buildAllowedAuthorSet(opts.AllowedAuthors)) {
-		return nil, fmt.Errorf("cannot publish review for PR #%d: untrusted author %q", opts.PRNum, pr.User.Login)
-	}
-
-	authLogin, err := gh.GetAuthenticatedUser(ctx)
+	authLogin, err := resolveReviewActor(ctx, gh, opts.ActorLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +507,8 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 		return nil, fmt.Errorf("no PENDING draft review owned by %q found on PR #%d", authLogin, opts.PRNum)
 	}
 
-	markers := ParseReviewerMarkers(pending.Body)
+	agentMarker, reviewerPrefix := resolveActionMarkers(opts.AgentMarker, opts.ReviewerMarkerPrefix)
+	markers := ParseReviewerMarkers(reviewerPrefix, pending.Body)
 	round := opts.Round
 	if headSHA == "" && len(markers) > 0 {
 		headSHA = markers[len(markers)-1].HeadSHA
@@ -515,21 +527,9 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 	if strings.TrimSpace(rawBody) == "" {
 		rawBody = pending.Body
 	}
-	body := formatReviewBodyWithMarkers(rawBody, headSHA, round, verdict)
+	body := formatReviewBodyWithMarkers(rawBody, headSHA, round, verdict, agentMarker, reviewerPrefix)
 
-	var event string
-	if strings.EqualFold(authLogin, strings.TrimSpace(pr.User.Login)) {
-		event = "COMMENT"
-	} else {
-		switch verdict {
-		case "approve":
-			event = "APPROVE"
-		case "request-changes":
-			event = "REQUEST_CHANGES"
-		default:
-			event = "COMMENT"
-		}
-	}
+	event := resolveReviewEvent(authLogin, pr.User.Login, verdict)
 
 	submitted, err := gh.SubmitPendingPullReview(ctx, opts.PRNum, pending.ID, SubmitPullReviewEventRequest{
 		Body:  body,

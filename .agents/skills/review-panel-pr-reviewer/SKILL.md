@@ -7,7 +7,7 @@ description: Autonomous read-only GitHub PR reviewer for review-panel. Checks ou
 
 Use this procedure during unattended Antigravity App Scheduled Tasks launched by `autoworker pr-review-gate`. Reviews are **strictly read-only**: never modify tracked files, never run `git add`/`commit`/`push`, never run `./scripts/test.sh`, `./install.sh`, `go test`, or `go build`, never call raw `gh pr edit` or `gh api repos/...`, and never touch `.review-panel/worktrees/issue-<N>` or the `main` checkout.
 
-*(Schedule, gate, and permissions live in `scripts/automations/review-panel-pr-reviewer.sidecar.json.tmpl` and `cmd/autoworker`; deploy changes only from `main` via `./scripts/install_automation.sh`.)*
+*(Schedule, gate, and permissions are rendered from `cmd/autoworker` and `~/.config/autoworker/projects.json` (non-privileged defaults in `.autoworker.json`); deploy changes only from `main` via `autoworker install --project review-panel` or `./scripts/install_automation.sh`.)*
 
 ## One-Time GitHub Labels
 
@@ -56,7 +56,7 @@ Create these repository labels once if they do not exist yet:
 All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and interactive draft publishing through `<AUTOWORKER_BIN> pr-review-publish`), which enforce `PR_REVIEW_MODE`, self-authored HTTP-422 guards (`PENDING` in `draft`, `COMMENT` in `auto`/publish), `commit_id: <headRefOid>` anchoring, `PENDING` draft deduplication, and watcher/reviewer markers in Go:
 
 - **`artifact`:** Do NOT invoke `pr-review-submit` or `pr-review-publish`. Deliver `review-pr-<N>.md` only.
-- **`draft` (default) / `auto`:** Write the review body (and optional inline comments JSON array) as regular non-symlink files (<= 256 KiB each) inside `<REPO_DIR>/.review-panel/review-scratch/` (preferred; conversation `scratch/` is also allowed when `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONVERSATION_ID` are injected) and submit via:
+- **`draft` / `auto`:** Write the review body (and optional inline comments JSON array) as regular non-symlink files (<= 256 KiB each) inside `<REPO_DIR>/.review-panel/review-scratch/` (preferred; conversation `scratch/` is also allowed when `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONVERSATION_ID` are injected) and submit via:
   ```bash
   <AUTOWORKER_BIN> pr-review-submit --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> --verdict <approve|comment|request-changes> --body-file <path> [--comments-file <path>] --json
   ```

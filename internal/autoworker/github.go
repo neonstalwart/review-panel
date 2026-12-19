@@ -45,9 +45,16 @@ func (i Issue) HasLabel(name string) bool {
 	return false
 }
 
+// PullRequestRepo identifies the head repository of a pull request.
+type PullRequestRepo struct {
+	FullName string `json:"full_name"`
+}
+
 // PullRequestHead holds the head commit metadata for a pull request.
 type PullRequestHead struct {
-	SHA string `json:"sha"`
+	SHA  string           `json:"sha"`
+	Ref  string           `json:"ref,omitempty"`
+	Repo *PullRequestRepo `json:"repo,omitempty"`
 }
 
 // PullRequestInfo represents a GitHub pull request from the REST API.
@@ -191,11 +198,12 @@ type CommitStatus struct {
 	State   string `json:"state"`
 }
 
-// ResolveGitHubToken resolves a GitHub token from env or `gh auth token`.
-func ResolveGitHubToken(ctx context.Context, ghBin string) (string, error) {
+// ResolveGitHubTokenWithSource resolves a GitHub token from ambient env vars or
+// `gh auth token`, returning the token and source ("ambient_env" or "gh_cli").
+func ResolveGitHubTokenWithSource(ctx context.Context, ghBin string) (string, string, error) {
 	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
 		if tok := strings.TrimSpace(os.Getenv(key)); tok != "" {
-			return tok, nil
+			return tok, "ambient_env", nil
 		}
 	}
 	if ghBin == "" {
@@ -210,16 +218,16 @@ func ResolveGitHubToken(ctx context.Context, ghBin string) (string, error) {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
-				return "", fmt.Errorf("%s auth token: %w (%s)", ghBin, err, stderr)
+				return "", "", fmt.Errorf("%s auth token: %w (%s)", ghBin, err, stderr)
 			}
 		}
-		return "", fmt.Errorf("%s auth token: %w", ghBin, err)
+		return "", "", fmt.Errorf("%s auth token: %w", ghBin, err)
 	}
 	tok := strings.TrimSpace(string(out))
 	if tok == "" {
-		return "", errors.New("empty GitHub auth token")
+		return "", "", errors.New("empty GitHub auth token")
 	}
-	return tok, nil
+	return tok, "gh_cli", nil
 }
 
 // GitHubClient calls the GitHub REST API using stdlib net/http.
@@ -307,7 +315,7 @@ func (c *GitHubClient) doRequest(ctx context.Context, method, rawURL string, req
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "review-panel-autoworker")
+	req.Header.Set("User-Agent", "autoworker")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -379,12 +387,16 @@ func getPaginated[T any](ctx context.Context, c *GitHubClient, startURL string) 
 	return all, nil
 }
 
-// ListApprovedIssues lists open issues labeled agent:approved oldest-first,
+// ListIssuesByLabel lists open issues with the given label oldest-first,
 // excluding pull requests returned by GitHub's /issues endpoint.
-func (c *GitHubClient) ListApprovedIssues(ctx context.Context) ([]Issue, error) {
+func (c *GitHubClient) ListIssuesByLabel(ctx context.Context, label string) ([]Issue, error) {
+	lbl := strings.TrimSpace(label)
+	if lbl == "" {
+		lbl = DefaultLabelApproved
+	}
 	startURL := fmt.Sprintf(
-		"%s/repos/%s/%s/issues?state=open&labels=agent%%3Aapproved&sort=created&direction=asc&per_page=100",
-		c.baseURL(), c.Owner, c.Repo,
+		"%s/repos/%s/%s/issues?state=open&labels=%s&sort=created&direction=asc&per_page=100",
+		c.baseURL(), c.Owner, c.Repo, url.QueryEscape(lbl),
 	)
 	items, err := getPaginated[Issue](ctx, c, startURL)
 	if err != nil {
@@ -398,6 +410,12 @@ func (c *GitHubClient) ListApprovedIssues(ctx context.Context) ([]Issue, error) 
 		issues = append(issues, item)
 	}
 	return issues, nil
+}
+
+// ListApprovedIssues lists open issues labeled agent:approved oldest-first,
+// excluding pull requests returned by GitHub's /issues endpoint.
+func (c *GitHubClient) ListApprovedIssues(ctx context.Context) ([]Issue, error) {
+	return c.ListIssuesByLabel(ctx, DefaultLabelApproved)
 }
 
 // ListBlockedBy returns the native GitHub blocked_by dependencies for an issue.

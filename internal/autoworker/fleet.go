@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// PauseState matches the persisted .review-panel/pause.json schema.
+// PauseState matches the persisted <stateDir>/pause.json schema.
 type PauseState struct {
 	Paused    bool   `json:"paused"`
 	Reason    string `json:"reason,omitempty"`
@@ -22,9 +22,13 @@ type PauseState struct {
 	UpdatedBy string `json:"updated_by,omitempty"`
 }
 
-// DefaultPausePath returns the default kill-switch file path for repoDir.
-func DefaultPausePath(repoDir string) string {
-	return filepath.Join(repoDir, ".review-panel", "pause.json")
+// PausePath returns the kill-switch file path for repoDir under stateDir.
+func PausePath(repoDir, stateDir string) (string, error) {
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(repoDir, dirName, "pause.json"), nil
 }
 
 // InferRepoDir resolves the target repository root in priority order:
@@ -231,6 +235,7 @@ type FleetStatus struct {
 // FleetStatusOptions configures CollectFleetStatus.
 type FleetStatusOptions struct {
 	RepoDir             string
+	StateDir            string
 	ReviewsPath         string
 	WatchesPath         string
 	PausePath           string
@@ -267,17 +272,24 @@ func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetSta
 		now = opts.Now().UTC()
 	}
 	repoDir := opts.RepoDir
+	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+	if err != nil {
+		return nil, err
+	}
 	reviewsPath := opts.ReviewsPath
 	if reviewsPath == "" {
-		reviewsPath = filepath.Join(repoDir, ".review-panel", "pr-reviews.json")
+		reviewsPath = filepath.Join(repoDir, stateDir, "pr-reviews.json")
 	}
 	watchesPath := opts.WatchesPath
 	if watchesPath == "" {
-		watchesPath = filepath.Join(repoDir, ".review-panel", "pr-watches.json")
+		watchesPath = filepath.Join(repoDir, stateDir, "pr-watches.json")
 	}
 	pausePath := opts.PausePath
 	if pausePath == "" {
-		pausePath = DefaultPausePath(repoDir)
+		pausePath, err = PausePath(repoDir, stateDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	paused, pauseState, err := IsPaused(pausePath, now)
@@ -354,7 +366,7 @@ func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetSta
 
 	inspect := opts.InspectConversation
 	if !opts.SkipLS && inspect == nil {
-		if missing := MissingArchiveEnvVars(opts.LSAddr, opts.CSRFToken); len(missing) > 0 {
+		if missing := MissingLSEnvVars(opts.LSAddr, opts.CSRFToken); len(missing) > 0 {
 			status.LSWarning = fmt.Sprintf("live LS state unavailable: missing %s", strings.Join(missing, ", "))
 		} else {
 			lsAddr := opts.LSAddr

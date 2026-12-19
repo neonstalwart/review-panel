@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// WatchesFile matches the persisted .review-panel/pr-watches.json schema.
+// WatchesFile matches the persisted <stateDir>/pr-watches.json schema.
 type WatchesFile struct {
 	Watches map[string]*WatchEntry `json:"watches"`
 }
@@ -89,12 +89,16 @@ func resolvePathWithSymlinks(p string) (string, error) {
 }
 
 // ValidateWorktreePath verifies that worktree is a strict descendant of
-// <repoDir>/.review-panel/worktrees/ (after resolving symlinks) and returns its
+// <repoDir>/<stateDir>/worktrees/ (after resolving symlinks) and returns its
 // cleaned absolute path.
-func ValidateWorktreePath(repoDir, worktree string) (string, error) {
+func ValidateWorktreePath(repoDir, stateDir, worktree string) (string, error) {
 	repoDir = strings.TrimSpace(repoDir)
 	if repoDir == "" {
 		return "", errors.New("repo directory is required")
+	}
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		return "", err
 	}
 	wt := strings.TrimSpace(worktree)
 	if wt == "" {
@@ -105,7 +109,7 @@ func ValidateWorktreePath(repoDir, worktree string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	baseDir := filepath.Join(absRepo, ".review-panel", "worktrees")
+	baseDir := filepath.Join(absRepo, dirName, "worktrees")
 	if !filepath.IsAbs(wt) {
 		wt = filepath.Join(absRepo, wt)
 	}
@@ -129,14 +133,14 @@ func ValidateWorktreePath(repoDir, worktree string) (string, error) {
 }
 
 // RegisterWatch adds or updates a PR watch entry in watchesPath atomically under lock.
-func RegisterWatch(watchesPath, repoDir string, pr, issue int, worktree, branch, convID string) (*WatchEntry, error) {
+func RegisterWatch(watchesPath, repoDir, stateDir string, pr, issue int, worktree, branch, branchPrefix, convID string) (*WatchEntry, error) {
 	if pr <= 0 {
 		return nil, fmt.Errorf("invalid pr number: %d", pr)
 	}
 	if issue <= 0 {
 		return nil, fmt.Errorf("invalid issue number: %d", issue)
 	}
-	validWT, err := ValidateWorktreePath(repoDir, worktree)
+	validWT, err := ValidateWorktreePath(repoDir, stateDir, worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -144,9 +148,13 @@ func RegisterWatch(watchesPath, repoDir string, pr, issue int, worktree, branch,
 	if convID == "" {
 		return nil, errors.New("CONVERSATION_ID or ANTIGRAVITY_CONVERSATION_ID is required")
 	}
+	prefix, err := ValidateBranchPrefix(branchPrefix)
+	if err != nil {
+		return nil, err
+	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		branch = fmt.Sprintf("auto/issue-%d", issue)
+		branch = fmt.Sprintf("%sissue-%d", prefix, issue)
 	}
 
 	entry := &WatchEntry{

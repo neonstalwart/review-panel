@@ -1,0 +1,545 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"review-panel/internal/autoworker"
+)
+
+func runPRReviewGateCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-gate", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		return errors.New("usage: autoworker pr-review-gate [--repo <dir>] -- <cmd...>")
+	}
+
+	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, autoworker.RolePRReviewer, roleConfigOptions{nonPrivKeys: nonPrivilegedReviewerGateEnvKeys, loadUnpinnedQuota: true, chdir: true})
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	pausePath, err := autoworker.PausePath(repoDir, stateDir)
+	if err != nil {
+		return err
+	}
+	if paused, err := autoworker.CheckPauseNotice(pausePath, "pr-review-gate", time.Now(), os.Stdout); err != nil {
+		return err
+	} else if paused {
+		return nil
+	}
+
+	min5h, minWeekly, err := loadQuotaThresholds()
+	if err != nil {
+		return err
+	}
+	maxRounds, err := autoworker.ParsePositiveIntEnv("MAX_REVIEW_ROUNDS", autoworker.DefaultMaxReviewRounds)
+	if err != nil {
+		return err
+	}
+	maxAttempts, err := autoworker.ParsePositiveIntEnv("MAX_REVIEW_ATTEMPTS", autoworker.DefaultMaxReviewAttempts)
+	if err != nil {
+		return err
+	}
+	maxPending, err := autoworker.ParseNonNegativeIntEnv("MAX_PENDING_REVIEWS", autoworker.DefaultMaxPendingReviews)
+	if err != nil {
+		return err
+	}
+	reviewMode, err := autoworker.ParseReviewModeEnv("PR_REVIEW_MODE")
+	if err != nil {
+		return err
+	}
+
+	ghBin := envOrDefault("GH_BIN", autoworker.DefaultGHBin)
+	agyBin := envOrDefault("AGY_BIN", autoworker.DefaultAgyBin(homeDir))
+	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	warnMissingLSEnv("pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
+
+	gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	owner, repo, err := autoworker.ResolveRepoSlug(gateCtx, repoDir)
+	if err != nil {
+		return err
+	}
+
+	var inspectConv func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error)
+	if lsAddr != "" && csrfToken != "" {
+		inspectConv = func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error) {
+			return autoworker.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
+		}
+	}
+
+	launchArgs, shouldLaunch, err := autoworker.RunPRReviewGate(gateCtx, autoworker.PRReviewGateOptions{
+		ReviewsPath:          reviewsPath,
+		RepoDir:              repoDir,
+		StateDir:             stateDir,
+		RepoOwner:            owner,
+		AllowedAuthors:       autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")),
+		Labels:               configuredLabels(),
+		ReviewerMarkerPrefix: configuredReviewerMarkerPrefix(),
+		MaxRounds:            maxRounds,
+		MaxPendingReviews:    maxPending,
+		MaxLaunchAttempts:    maxAttempts,
+		Mode:                 reviewMode,
+		DryRun:               os.Getenv("PR_REVIEW_DRY_RUN") == "1",
+		GitHubFactory: func(ctx context.Context) (autoworker.PRReviewGitHubClient, error) {
+			gh, _, err := newGitHubClientWithActor(ctx, owner, repo, ghBin)
+			return gh, err
+		},
+		CheckQuota: func(ctx context.Context) (*autoworker.QuotaResult, error) {
+			return autoworker.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+		},
+		Archive: func(ctx context.Context, convID string) error {
+			return autoworker.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
+		},
+		InspectConversation: inspectConv,
+		CmdArgs:             cmdArgs,
+		Stdout:              os.Stdout,
+		Stderr:              os.Stderr,
+	})
+	cancel()
+	if err != nil && !shouldLaunch {
+		return err
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %v\n", err)
+	}
+	if !shouldLaunch {
+		return nil
+	}
+	return execCommand(launchArgs)
+}
+
+func runPRReviewDeferBlackoutCmd(args []string) error {
+	fs := flag.NewFlagSet("pr-review-defer-blackout", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Optional pull request number whose in-flight attempt should be rolled back")
+	headSHA := fs.String("head-sha", "", "PR head SHA matching the in-flight attempt (7-40 hex chars; required when --pr > 0)")
+	untilRaw := fs.String("until", "", "Optional RFC3339 blackout end time (clamped to [15m, 12h])")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	if os.Getenv("BLACKOUT_ENABLED") != "1" {
+		return errors.New("calendar blackout is disabled for this project (BLACKOUT_ENABLED != 1)")
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	var until time.Time
+	if s := strings.TrimSpace(*untilRaw); s != "" {
+		until, err = time.Parse(time.RFC3339, s)
+		if err != nil {
+			return fmt.Errorf("invalid --until %q (expected RFC3339): %w", s, err)
+		}
+	}
+	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+	effective, rolledBack, deferCount, err := autoworker.DeferReviewBlackout(reviewsPath, *prNum, *headSHA, until, time.Now())
+	if err != nil {
+		return err
+	}
+	rollbackNote := "no matching in-flight attempt rolled back"
+	if rolledBack {
+		rollbackNote = fmt.Sprintf("PR #%d attempt rolled back", *prNum)
+	}
+	if deferCount >= autoworker.DefaultMaxConsecutiveBlackoutDeferrals {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-defer-blackout: reached consecutive deferral limit (%d/%d)\n", deferCount, autoworker.DefaultMaxConsecutiveBlackoutDeferrals)
+	}
+	fmt.Printf("pr-review: deferred for calendar blackout until %s (%s, consecutive=%d/%d)\n", effective.Format(time.RFC3339), rollbackNote, deferCount, autoworker.DefaultMaxConsecutiveBlackoutDeferrals)
+	return nil
+}
+
+func runPRReviewRegisterCmd(args []string) error {
+	fs := flag.NewFlagSet("pr-review-register", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	headSHA := fs.String("head-sha", "", "Reviewed PR head commit SHA")
+	round := fs.Int("round", 1, "Review round number")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	convID := envOrDefault("CONVERSATION_ID", os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	if convID == "" {
+		fmt.Fprintln(os.Stderr, "warn: pr-review-register: CONVERSATION_ID/ANTIGRAVITY_CONVERSATION_ID not set; saving review state without conversation ID.")
+	}
+	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+
+	entry, err := autoworker.RegisterReview(reviewsPath, *prNum, *headSHA, *round, convID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("pr-review: registered PR #%d (head=%s, round=%d) -> %s\n", entry.PR, entry.HeadSHA, entry.Round, entry.ConversationID)
+	return nil
+}
+
+func runPRReviewLabelCmd(ctx context.Context, name string, args []string, claim bool) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", autoworker.DefaultGHBin)
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	gh, _, err := newGitHubClientForRepo(opCtx, repoDir, ghBin)
+	if err != nil {
+		return err
+	}
+	labels := configuredLabels()
+	if claim {
+		allowed := autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS"))
+		if err := autoworker.ClaimPRReview(opCtx, gh, *prNum, gh.Owner, allowed, labels); err != nil {
+			return err
+		}
+		if convID := envOrDefault("CONVERSATION_ID", os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); convID != "" {
+			stateDir, sdErr := configuredStateDir()
+			if sdErr != nil {
+				fmt.Fprintf(os.Stderr, "warn: pr-review-claim: resolve state dir for PR #%d: %v\n", *prNum, sdErr)
+			} else {
+				reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+				if attachErr := autoworker.AttachReviewConversation(reviewsPath, *prNum, convID); attachErr != nil {
+					fmt.Fprintf(os.Stderr, "warn: pr-review-claim: attach conversation ID for PR #%d: %v\n", *prNum, attachErr)
+				}
+			}
+		}
+		fmt.Printf("pr-review: claimed PR #%d (%s)\n", *prNum, labels.ReviewInProgress)
+		return nil
+	}
+	if err := autoworker.ReleasePRReview(opCtx, gh, *prNum, labels); err != nil {
+		return err
+	}
+	fmt.Printf("pr-review: released PR #%d (%s)\n", *prNum, labels.ReviewInProgress)
+	return nil
+}
+
+func runPRReviewCheckoutCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-checkout", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	headSHA := fs.String("head-sha", "", "PR head commit SHA")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	wtPath, err := autoworker.CheckoutReviewWorktree(ctx, repoDir, stateDir, *prNum, *headSHA, os.Stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Println(wtPath)
+	return nil
+}
+
+func runPRReviewCleanupCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-cleanup", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	if *prNum <= 0 {
+		return fmt.Errorf("invalid pr number: %d", *prNum)
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	autoworker.CleanupReviewWorktree(ctx, repoDir, stateDir, *prNum, os.Stderr)
+	fmt.Printf("pr-review: cleaned up review worktree for PR #%d\n", *prNum)
+	return nil
+}
+
+func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-submit", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	headSHA := fs.String("head-sha", "", "Reviewed PR head commit SHA")
+	round := fs.Int("round", 1, "Review round number")
+	verdict := fs.String("verdict", "", "Review verdict: approve, comment, or request-changes")
+	bodyText := fs.String("body", "", "Review summary body (mutually exclusive with --body-file)")
+	bodyFile := fs.String("body-file", "", "Path to review summary body file inside scratch dir (<=256 KiB, mutually exclusive with --body)")
+	commentsFile := fs.String("comments-file", "", `Optional JSON array file inside scratch dir (<=256 KiB) with items [{"path":"...","line":1,"side":"RIGHT","body":"..."}]`)
+	replaceDraft := fs.Bool("replace-draft", false, "In draft mode, delete and replace an existing PENDING draft review owned by the authenticated user")
+	jsonOut := fs.Bool("json", false, "Emit JSON result including review and inline comment html_url links")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	hasBody := strings.TrimSpace(*bodyText) != ""
+	hasBodyFile := strings.TrimSpace(*bodyFile) != ""
+	if hasBody == hasBodyFile {
+		return errors.New("supply exactly one of --body or --body-file")
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	reviewMode, err := autoworker.ParseReviewModeEnv("PR_REVIEW_MODE")
+	if err != nil {
+		return err
+	}
+	if reviewMode == "artifact" {
+		return errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
+	}
+
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	scratchRoots := allowedReviewScratchRoots(repoDir, stateDir)
+	body := *bodyText
+	if hasBodyFile {
+		raw, err := autoworker.ReadBoundedScratchFile(scratchRoots, *bodyFile, autoworker.DefaultMaxReviewPayloadBytes)
+		if err != nil {
+			return fmt.Errorf("read body-file: %w", err)
+		}
+		body = string(raw)
+	}
+	var comments []autoworker.PullReviewCommentInput
+	if strings.TrimSpace(*commentsFile) != "" {
+		raw, err := autoworker.ReadBoundedScratchFile(scratchRoots, *commentsFile, autoworker.DefaultMaxReviewPayloadBytes)
+		if err != nil {
+			return fmt.Errorf("read comments-file: %w", err)
+		}
+		if err := json.Unmarshal(raw, &comments); err != nil {
+			return fmt.Errorf("parse comments-file %s: %w", *commentsFile, err)
+		}
+	}
+
+	ghBin := envOrDefault("GH_BIN", autoworker.DefaultGHBin)
+	opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	gh, actorLogin, err := newGitHubClientForRepo(opCtx, repoDir, ghBin)
+	if err != nil {
+		return err
+	}
+	allowed := mergeAllowedAuthors(autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+	labels := configuredLabels()
+	res, err := autoworker.SubmitPRReview(opCtx, gh, autoworker.SubmitPRReviewOptions{
+		PRNum:                 *prNum,
+		HeadSHA:               *headSHA,
+		Round:                 *round,
+		Mode:                  reviewMode,
+		Verdict:               *verdict,
+		Body:                  body,
+		Comments:              comments,
+		ReplaceDraft:          *replaceDraft,
+		RepoOwner:             gh.Owner,
+		AllowedAuthors:        allowed,
+		ActorLogin:            actorLogin,
+		AgentMarker:           configuredAgentMarker(),
+		ReviewerMarkerPrefix:  configuredReviewerMarkerPrefix(),
+		LabelNeedsHumanReview: labels.NeedsHumanReview,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	urlNote := ""
+	if res.HTMLURL != "" {
+		urlNote = " " + res.HTMLURL
+	}
+	if !res.Posted {
+		fmt.Printf("pr-review: deferred PR #%d (existing PENDING draft review #%d)%s; do NOT call pr-review-register.\n", *prNum, res.DeferredPendingID, urlNote)
+		return nil
+	}
+	fmt.Printf("pr-review: submitted PR #%d review #%d (event=%s)%s\n", *prNum, res.ReviewID, res.Event, urlNote)
+	if res.CommentsWarning != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-submit: created review #%d, but failed to fetch comment URLs: %s\n", res.ReviewID, res.CommentsWarning)
+	}
+	for _, c := range res.Comments {
+		line := c.Line
+		if line == 0 {
+			line = c.OriginalLine
+		}
+		if c.HTMLURL != "" {
+			fmt.Printf("  - %s:%d -> %s\n", c.Path, line, c.HTMLURL)
+		}
+	}
+	return nil
+}
+
+func runPRReviewPublishCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-publish", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	reviewID := fs.Int64("review-id", 0, "Optional PENDING draft review ID to publish (defaults to authenticated user's PENDING draft)")
+	verdict := fs.String("verdict", "", "Review verdict: approve, comment, or request-changes")
+	bodyText := fs.String("body", "", "Optional replacement review summary body (mutually exclusive with --body-file)")
+	bodyFile := fs.String("body-file", "", "Optional path to replacement review summary body file inside scratch dir (<=256 KiB, mutually exclusive with --body)")
+	headSHA := fs.String("head-sha", "", "Optional reviewed PR head commit SHA (inferred from draft marker or PR head when omitted)")
+	round := fs.Int("round", 0, "Optional review round number (inferred from draft marker or 1 when omitted)")
+	jsonOut := fs.Bool("json", false, "Emit JSON result including published review html_url")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	hasBody := strings.TrimSpace(*bodyText) != ""
+	hasBodyFile := strings.TrimSpace(*bodyFile) != ""
+	if hasBody && hasBodyFile {
+		return errors.New("supply at most one of --body or --body-file")
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	reviewMode, err := autoworker.ParseReviewModeEnv("PR_REVIEW_MODE")
+	if err != nil {
+		return err
+	}
+	if reviewMode == "artifact" {
+		return errors.New("PR_REVIEW_MODE=artifact prohibits publishing GitHub reviews")
+	}
+
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	body := *bodyText
+	if hasBodyFile {
+		raw, err := autoworker.ReadBoundedScratchFile(allowedReviewScratchRoots(repoDir, stateDir), *bodyFile, autoworker.DefaultMaxReviewPayloadBytes)
+		if err != nil {
+			return fmt.Errorf("read body-file: %w", err)
+		}
+		body = string(raw)
+	}
+
+	ghBin := envOrDefault("GH_BIN", autoworker.DefaultGHBin)
+	opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	gh, actorLogin, err := newGitHubClientForRepo(opCtx, repoDir, ghBin)
+	if err != nil {
+		return err
+	}
+	allowed := mergeAllowedAuthors(autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+	labels := configuredLabels()
+	res, err := autoworker.PublishPendingPRReview(opCtx, gh, autoworker.PublishPRReviewOptions{
+		PRNum:                 *prNum,
+		ReviewID:              *reviewID,
+		HeadSHA:               *headSHA,
+		Round:                 *round,
+		Mode:                  reviewMode,
+		Verdict:               *verdict,
+		Body:                  body,
+		RepoOwner:             gh.Owner,
+		AllowedAuthors:        allowed,
+		ActorLogin:            actorLogin,
+		AgentMarker:           configuredAgentMarker(),
+		ReviewerMarkerPrefix:  configuredReviewerMarkerPrefix(),
+		LabelNeedsHumanReview: labels.NeedsHumanReview,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	urlNote := ""
+	if res.HTMLURL != "" {
+		urlNote = " " + res.HTMLURL
+	}
+	fmt.Printf("pr-review: published PR #%d review #%d (event=%s)%s\n", *prNum, res.ReviewID, res.Event, urlNote)
+	return nil
+}

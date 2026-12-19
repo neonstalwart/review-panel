@@ -75,7 +75,13 @@ func TestInferRepoDirPrecedenceAndWorktree(t *testing.T) {
 
 func TestPauseStateLifecycleAndNotice(t *testing.T) {
 	dir := t.TempDir()
-	pausePath := DefaultPausePath(dir)
+	if _, err := PausePath(dir, "../escape"); err == nil {
+		t.Fatal("expected invalid stateDir error from PausePath")
+	}
+	pausePath, err := PausePath(dir, ".custom")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
 	paused, st, err := IsPaused(pausePath, t0)
@@ -156,7 +162,10 @@ func TestCollectFleetStatusAndBroadcast(t *testing.T) {
 	dir := t.TempDir()
 	reviewsPath := filepath.Join(dir, "pr-reviews.json")
 	watchesPath := filepath.Join(dir, "pr-watches.json")
-	pausePath := DefaultPausePath(dir)
+	pausePath, err := PausePath(dir, DefaultStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
 	if err := SaveReviewsAtomic(reviewsPath, &ReviewsFile{

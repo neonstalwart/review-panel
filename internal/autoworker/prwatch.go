@@ -1,9 +1,7 @@
 package autoworker
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -60,32 +58,12 @@ func isTrustedAuthor(login, association string, allowed map[string]struct{}) boo
 	}
 }
 
-// MissingArchiveEnvVars returns the names of missing Antigravity LS env vars
-// required to archive conversations.
-func MissingArchiveEnvVars(lsAddr, csrfToken string) []string {
-	var missing []string
-	if strings.TrimSpace(lsAddr) == "" {
-		missing = append(missing, "ANTIGRAVITY_LS_ADDRESS")
-	}
-	if strings.TrimSpace(csrfToken) == "" {
-		missing = append(missing, "ANTIGRAVITY_CSRF_TOKEN")
-	}
-	return missing
-}
-
 // ArchiveConversation archives an Antigravity conversation via ConversationService.
 func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) error {
 	convID = strings.TrimSpace(convID)
-	if convID == "" {
-		return errors.New("archive unavailable: empty conversation ID")
+	if err := validateConversationID(convID); err != nil {
+		return fmt.Errorf("archive unavailable: %w", err)
 	}
-	if missing := MissingArchiveEnvVars(lsAddr, csrfToken); len(missing) > 0 {
-		return fmt.Errorf("archive unavailable: missing %s in sidecar environment", strings.Join(missing, ", "))
-	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
-	}
-
 	payload := struct {
 		ConversationID string          `json:"conversationId"`
 		Annotations    map[string]bool `json:"annotations"`
@@ -93,51 +71,31 @@ func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, c
 		ConversationID: convID,
 		Annotations:    map[string]bool{"archived": true},
 	}
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-
-	base := strings.TrimRight(strings.TrimSpace(lsAddr), "/")
-	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-		base = "http://" + base
-	}
-	endpoint := base + "/product.v1.ConversationService/UpdateConversation"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	req.Header.Set("x-antigravity-csrf-token", csrfToken)
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		snippet := strings.TrimSpace(string(body))
-		if snippet != "" {
-			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
+	if _, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "UpdateConversation", payload); err != nil {
+		var missingErr *missingLSEnvError
+		if errors.As(err, &missingErr) {
+			return fmt.Errorf("archive unavailable: %w", err)
 		}
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return err
 	}
 	return nil
 }
 
 // CleanupWorktree removes an isolated git worktree contained under
-// <repoDir>/.review-panel/worktrees/ and prunes stale worktree entries.
-func CleanupWorktree(ctx context.Context, repoDir, worktree string, stderr io.Writer) {
+// <repoDir>/<stateDir>/worktrees/ and prunes stale worktree entries.
+func CleanupWorktree(ctx context.Context, repoDir, stateDir, worktree string, stderr io.Writer) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: invalid state dir %q: %v\n", stateDir, err)
+		return
+	}
 	if strings.TrimSpace(worktree) != "" {
-		validWT, err := ValidateWorktreePath(repoDir, worktree)
+		validWT, err := ValidateWorktreePath(repoDir, dirName, worktree)
 		if err != nil {
-			fmt.Fprintf(stderr, "warn: refusing to remove worktree %q outside %s/.review-panel/worktrees: %v\n", worktree, repoDir, err)
+			fmt.Fprintf(stderr, "warn: refusing to remove worktree %q outside %s/%s/worktrees: %v\n", worktree, repoDir, dirName, err)
 		} else if info, statErr := os.Stat(validWT); statErr == nil && info.IsDir() {
 			rmCtx, rmCancel := context.WithTimeout(ctx, 30*time.Second)
 			rmCmd := exec.CommandContext(rmCtx, "git", "-C", repoDir, "worktree", "remove", "--force", "--", validWT)
@@ -175,6 +133,10 @@ func SendAgentMessage(ctx context.Context, repoDir, agentAPIBin, model, convID, 
 type PollOptions struct {
 	WatchesPath     string
 	RepoDir         string
+	StateDir        string
+	AgentMarker     string
+	WorkerSkill     string
+	VerifyCmd       string
 	DryRun          bool
 	AllowedAuthors  []string
 	GitHubFactory   func(context.Context) (PRWatchGitHubClient, error)
@@ -211,9 +173,22 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		return err
 	}
 
+	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+	if err != nil {
+		return err
+	}
+	agentMarker := strings.TrimSpace(opts.AgentMarker)
+	if agentMarker == "" {
+		agentMarker = DefaultAgentMarker
+	}
+	workerSkill := strings.TrimSpace(opts.WorkerSkill)
+	verifyCmd := strings.TrimSpace(opts.VerifyCmd)
+
 	cleanupFn := opts.CleanupWorktree
 	if cleanupFn == nil {
-		cleanupFn = CleanupWorktree
+		cleanupFn = func(ctx context.Context, repoDir, worktree string, stderr io.Writer) {
+			CleanupWorktree(ctx, repoDir, stateDir, worktree, stderr)
+		}
 	}
 	allowedAuthors := buildAllowedAuthorSet(opts.AllowedAuthors)
 
@@ -368,7 +343,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 				newICMax = c.ID
 			}
 			if c.ID > w.LastIssueCommentID &&
-				!strings.Contains(c.Body, AgentMarker) &&
+				!strings.Contains(c.Body, agentMarker) &&
 				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
 				newIC = append(newIC, c)
 			}
@@ -394,7 +369,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 				newRVMax = r.ID
 			}
 			if (r.ID > w.LastReviewID || wasPending) &&
-				!strings.Contains(r.Body, AgentMarker) &&
+				!strings.Contains(r.Body, agentMarker) &&
 				!strings.EqualFold(r.State, "APPROVED") &&
 				!strings.EqualFold(r.State, "DISMISSED") &&
 				isTrustedAuthor(r.User.Login, r.AuthorAssociation, allowedAuthors) &&
@@ -412,7 +387,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 				newRCMax = c.ID
 			}
 			if c.ID > w.LastReviewCommentID &&
-				!strings.Contains(c.Body, AgentMarker) &&
+				!strings.Contains(c.Body, agentMarker) &&
 				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
 				newRC = append(newRC, c)
 			}
@@ -465,7 +440,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		if prURL == "" {
 			prURL = fmt.Sprintf("PR #%d", w.PR)
 		}
-		prompt := buildWakeupPrompt(w.PR, prURL, w.Issue, summary, w.Worktree)
+		prompt := buildWakeupPrompt(w.PR, prURL, w.Issue, summary, w.Worktree, workerSkill, verifyCmd, agentMarker)
 
 		if opts.DryRun {
 			fmt.Fprintf(stdout, "DRY_RUN: would wake %s for PR #%d: %s\n", w.ConversationID, w.PR, summary)
@@ -523,13 +498,20 @@ func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure boo
 	return strings.Join(parts, "; ")
 }
 
-func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree string) string {
-	return fmt.Sprintf(
-		"New feedback on PR #%d (%s, issue #%d): %s.\n\n"+
-			"Follow `review-panel-issue-worker` SKILL.md Section 5 (Addressing PR Feedback):\n"+
-			"1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n"+
-			"2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit, and push.\n"+
-			"3. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.",
-		pr, prURL, issue, summary, worktree, pr, AgentMarker,
-	)
+func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "New feedback on PR #%d (%s, issue #%d): %s.\n\n", pr, prURL, issue, summary)
+	if workerSkill != "" {
+		fmt.Fprintf(&b, "Follow `%s` SKILL.md Section 5 (Addressing PR Feedback):\n", workerSkill)
+	} else {
+		b.WriteString("Address the PR feedback:\n")
+	}
+	fmt.Fprintf(&b, "1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n", worktree)
+	if verifyCmd != "" {
+		fmt.Fprintf(&b, "2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push.\n", verifyCmd)
+	} else {
+		b.WriteString("2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push.\n")
+	}
+	fmt.Fprintf(&b, "3. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.", pr, agentMarker)
+	return b.String()
 }
