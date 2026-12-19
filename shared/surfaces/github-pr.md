@@ -46,5 +46,5 @@ Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`
    ```bash
    gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
    ```
-2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) to mark published findings as `Published`.
+2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) per [antigravity-artifact.md](./antigravity-artifact.md) to mark published findings as `Published` and refresh the banner, revision log, and conversation title indicator.
 3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch, an existing `PENDING` review for this user, or `REQUEST_CHANGES`/`APPROVE` on a self-authored PR), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body`, switch `event` to `COMMENT`/`PENDING`, resolve the existing draft, or refresh the diff.
