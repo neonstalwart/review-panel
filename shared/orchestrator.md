@@ -65,7 +65,7 @@ Spawn the 3 independent reviewer personas in parallel:
 
 **Degraded-panel failure policy:**
 - If a reviewer subagent fails, times out, or returns malformed output, retry it once.
-- If still unavailable, **never emit `Approve`** (cap verdict at `Approve with reservations` or `Incomplete`) and prominently flag the missing persona in Executive Summary and `Coverage & Scope Notes`.
+- If still unavailable, **never emit `Approve`** (cap verdict at `Approve with reservations` or `Incomplete`) and prominently flag the missing persona in the summary/verdict banner and `Coverage & Scope Notes`.
 
 **Host execution mapping:**
 - **Antigravity:** Invoke 3 `research` subagents via `invoke_subagent` (`TypeName: "research"`, distinct `Role` per persona, `Model: "inherit"` or `"flash"` if fast mode requested). Do **not** use `swarm`. Wait for all 3 replies without polling.
@@ -85,13 +85,14 @@ Before accepting any finding into synthesis:
 2. **Resolve disagreements:** When personas conflict (e.g., one flags an abstraction as over-engineered while another wants an interface boundary), summarize both sides and state the orchestrator's synthesis call in `Disagreements & Dismissed` using this tie-breaker hierarchy: **technical facts/data > repo conventions/style guides > engineering principles > codebase consistency**.
 3. **Assign stable IDs (`F1`, `F2`, ...):**
    - On `new`: assign sequential `F1..Fn` in ranked order.
-   - On `iterate`: preserve existing `F#` IDs; mark fixed items `Resolved`, dropped items `Dismissed`, user-selected items `Approved to publish` or `Deferred`, and append any genuinely new findings at the end.
+   - On `iterate`: preserve existing `F#` IDs; update statuses (`Resolved`, `Dismissed`, `Deferred`, `Approved to publish`, `Published`) without renumbering, and append any genuinely new findings at the end.
 4. **Rank order:** Sort by:
    1. `severity` descending (`blocker` > `high` > `medium` > `low` > `question`)
    2. Corroboration count descending (multi-persona agreement rises)
    3. `confidence` descending (`high` > `medium` > `low`)
    4. `diff_scope` priority (`in-diff` / `systemic` before `adjacent` / `local` before `pre-existing`)
 5. **Compute summary assessment:**
+   - **Action queue vs. unresolved risk set:** On `iterate` or `publish`, drive checklists and active counts from the **action queue** (`Open`, `Approved to publish`), and compute verdict/risk (or `Health Scorecard` / `Overall Health`) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve`, `Low` risk, or `Healthy` while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred` — cap at `Approve with reservations` / `Needs attention` and cite the `F#` IDs alongside the verdict/health summary.
    - **Approval standard:** Approve when a change is a net code-health improvement even if imperfect; do not block on personal style preferences.
    - **Change reviews (`diff`, `range`, `pr`, targeted `files`):**
      - Verdict (exhaustive):
@@ -102,6 +103,7 @@ Before accepting any finding into synthesis:
      - Overall Risk: `Critical` (active security/data-loss blocker) | `High` (`blocker` or `2+` `high`) | `Medium` (`1` `high` or multiple `medium`) | `Low` (`low`/none)
    - **Retrospective sweeps (`sweep`, `suite`):**
      - **Health Scorecard** across the 3 dimensions (`Architecture & Security`, `Correctness & Testing`, `Readability & Maintainability`), each rated `At risk` (any `blocker` or systemic `high`) | `Needs attention` (localized `high` or multiple `medium`) | `Healthy` (only `low`/none) with a 1-line rationale.
+     - **Overall Health:** Worst rating across the 3 dimensions (`At risk` > `Needs attention` > `Healthy`), capped at `Needs attention` or `Incomplete` when a persona failed (or while any `blocker`/`high` finding is `Published` or `Deferred`).
      - **Prioritized Roadmap:** `Now` (blockers/high-risk), `Next` (medium structural/test/cohesion fixes), `Later` (low/cleanup).
 
 ## Step 6: Render to Active Surface
@@ -114,4 +116,5 @@ Format and deliver the synthesized review using the matching surface adapter:
 
 When the user follows up on an existing review:
 - Update finding statuses (`Open`, `Approved to publish`, `Deferred`, `Dismissed`, `Resolved`, `Published`) in place without losing stable IDs. When marking a `blocker` or `high` finding `Deferred`, record a brief rationale or tracking reference rather than silently dropping it.
+- On living-artifact surfaces (Antigravity), move non-active findings (`Resolved`, `Published`, `Deferred`, `Dismissed`) out of the active triage view into the collapsed `Audit Trail → Closed & Deferred Findings` ledger, recompute checklists/active counts from the action queue and verdict/risk/health from the unresolved risk set, and prepend a 1-line entry to `Revision Log`.
 - Only invoke [surfaces/github-pr.md](./surfaces/github-pr.md) when the user explicitly asks to publish or draft a GitHub PR review.

@@ -1,97 +1,234 @@
 # Surface Adapter: Antigravity Artifact
 
-Use this renderer when running inside Antigravity where `<appDataDir>/brain/<conversation-id>` is available.
+Use this renderer when running inside Antigravity IDE/App where the interactive artifact pane is available.
 
-## Output Target
+## Output Target & Living Artifact Contract
 Write a user-facing Markdown artifact to:
 `<appDataDir>/brain/<conversation-id>/review-<slug>.md`
 with `ArtifactMetadata`:
 - `UserFacing: true`
 - `RequestFeedback: false`
-- `Summary`: 2–3 line summary of target, verdict/scorecard, and finding counts.
+- `Summary`: 2–3 lines reflecting the current target, Verdict/Health, **active action-queue** counts, and any unresolved `Published`/`Deferred` `blocker`/`high` findings.
 
-Choose `<slug>` from the target and strictly sanitize to `[a-z0-9-]+` (strip `/`, `..`, and whitespace; e.g., `pr-42`, `uncommitted-diff`, `main-head`, `codebase-sweep`, `architecture-doc`). On `iterate`, update the existing `review-<slug>.md` in place so finding IDs (`F1`, `F2`, ...) and statuses stay continuous.
+Choose `<slug>` from the target and strictly sanitize to `[a-z0-9-]+` (strip `/`, `..`, and whitespace; e.g., `pr-42`, `uncommitted-diff`, `main-head`, `codebase-sweep`, `architecture-doc`).
 
-## Artifact Template
+Maintain **one living artifact per target**: on `iterate` or `publish`, update the existing `review-<slug>.md` in place rather than creating duplicate files. Keep top-of-file triage sections synced to current actionable state; record historical outcomes and revision history inside the collapsed **Audit Trail** at the bottom.
+
+## Visual & Density Conventions
+
+### Verdict / Health Alert Banner
+Place **one** GFM alert immediately below the compact metadata strip. Evaluate rules top-to-bottom and use the **first** match:
+1. `> [!CAUTION]` — `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (wins even when degraded; include a `⚠️ Degraded panel: <missing persona>` line inside the banner).
+2. `> [!IMPORTANT]` — Degraded panel (`Incomplete` / missing persona; forbids `🟢 Tip` banner, `Approve`, `Approve with nits`, and `🟢 Healthy`).
+3. `> [!WARNING]` — `Approve with reservations`, `Medium` risk (including `Approve with nits` at `Medium` risk), `🟡 Needs attention` sweep, or any unresolved `Published`/`Deferred` `blocker` or `high` finding.
+4. `> [!TIP]` — `Approve`, `Approve with nits` (`Low` risk), or `🟢 Healthy` sweep (only when the panel is complete and no unresolved `blocker`/`high` finding remains).
+
+Use readable line breaks inside the banner:
+- Put `Verdict` and `Risk` on separate lines using a Markdown hard break (`  ` two trailing spaces) or separate `>` lines.
+- Put a blank `>` line between the verdict/health lines and the severity count chips.
+- Render non-zero active counts as backticked icon chips (`` `1 🔴 Blocker` · `2 🟠 High` ``); omit zero counts or write `No active findings`.
+
+### Icons, Persona Tags & Status Sets
+- **Severity:** `🔴 Blocker` · `🟠 High` · `🟡 Medium` · `🔵 Low` · `❓ Question`
+- **Sweep Health:** `🟢 Healthy` · `🟡 Needs attention` · `🔴 At risk`
+- **Personas (short tags):** `Arch/Sec` · `Correctness` · `Readability/Maint` *(matching [tui-cli.md](./tui-cli.md))*
+- **Icon consistency & prose rule:** Use severity and health icons consistently wherever severities or ratings appear (headings, tables, checklists, and prose). Never drop raw GFM alert tokens (`[!CAUTION]`, `[!WARNING]`, `[!TIP]`, `[!IMPORTANT]`) into body prose — they only render at the start of a blockquote; refer to them with readable labels/icons instead (e.g., `🔴 Caution banner`, `🟡 Warning banner`, `🟢 Tip banner`, `🟣 Important banner`).
+- **Status sets:**
+  - **Action queue** (`Open`, `Approved to publish`): drives `Action Checklist` / `Prioritized Roadmap`, `Triage Overview`, `Active Findings`, and active count chips.
+  - **Unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`): drives Verdict, Risk, banner tier, and `Health Scorecard`.
+  - **Closed** (`Resolved`, `Dismissed`): clears risk.
+  - On update, `Resolved`, `Published`, `Deferred`, and `Dismissed` move out of `Active Findings` into `Audit Trail → Closed & Deferred Findings`.
+
+### Side-Pane & Tiered Density Rules
+- **No heavy header table:** Use one compact metadata line under H1 (omit static 3-persona names from the header).
+- **Zero-noise counts:** Omit zero-count severities from the active count strip, or write `No active findings`.
+- **4-column overview table & `file://` links:** Keep `Triage Overview` narrow for the side pane (`ID | Sev | Location | Issue & Status`). Emit clickable `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`) **only** when the local workspace matches the reviewed ref; otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
+- **Collapsible finding details:**
+  - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep a 2-line scannable header visible (heading + inline metadata strip with clickable location + 1–2 sentence issue summary) and collapse **Evidence**, **Impact**, **Fix**, and optional non-trivial **Trade-off / Counter-argument** inside a **single** `<details><summary>Details — Evidence, Impact & Fix</summary>` block (avoid nested `<details>`). Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
+  - Group all active `🔵 Low` and `❓ Question` findings inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag so polish nits never obscure higher-risk items.
+- **GFM `<details>` spacing:** Always leave a blank line after `</summary>` and before `</details>` so Markdown renders cleanly inside collapsible blocks.
+- **Secret redaction:** Per [finding-schema.md](../finding-schema.md), never emit unredacted API keys, tokens, private keys, or real secret/calendar IDs in **Evidence** or anywhere in the artifact; cite only `file:line`, symbol/key name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
+
+## Template A: Change Review (`diff`, `range`, `pr`, `files`)
 
 ````markdown
 # Review: <Target Title>
 
-| Field | Value |
-| :--- | :--- |
-| **Mode / Scope** | `<code | doc>` · `<diff | range | pr | files | sweep | suite>` |
-| **Target** | `<branch/range, PR owner/repo#N @ headRefOid, or repo path>` |
-| **Reviewed At** | `<YYYY-MM-DD HH:MM TZ>` |
-| **Verdict & Risk** *(or Health)* | `<Verdict — Risk>` *(or `<Overall Sweep Summary>`)* |
-| **Counts** | `<B> blocker · <H> high · <M> medium · <L> low · <Q> question` |
-| **Personas** | Architecture & Security · Correctness & Testing · Readability & Maintainability |
+`<code | doc>` · `<diff | range | pr | files>` · `<branch/range or owner/repo#N @ shortSHA>` · Updated `<YYYY-MM-DD HH:MM TZ>` · `Rev <N>`
 
-## Executive Summary
-<2–4 sentences: what the change/system does, key strengths, and the main risk/drift takeaways.>
+> [!CAUTION]
+> **Verdict:** `<Verdict>`  
+> **Risk:** `<Risk>`
+>
+> `1 🔴 Blocker` · `2 🟠 High` · `1 🟡 Medium` *(omit zero counts; write `No active findings` if 0)*
+>
+> *(Include when applicable: `⚠️ Degraded panel: <missing persona>` and/or `⚠️ Unresolved <Published|Deferred> risk: F1 (blocker)`)*
 
-## Recommended Next Actions
-- [ ] **<Action>** (`F1`, `F2`) — <concrete next step>
+<2–3 sentence summary: what changed, strongest part of the change, and the main risk takeaway. If a persona failed, flag it prominently here as well.>
+
+## Action Checklist
+<!-- Omit items and write "No active actions." when the action queue is empty. -->
+- [ ] **<Concrete action>** (`F1`, `F2`) — <expected outcome>
 - [ ] ...
 
-<!-- Include ONLY when structurally helpful (multi-component flow, trust boundary, or sweep topology). Never use unsupported diagram types. Quote labels with parentheses or brackets. -->
-## Architecture / Flow Overview
+## Triage Overview
+<!-- Omit table and write "No active findings." when empty. -->
+| ID | Sev | Location | Issue & Status |
+| :--- | :--- | :--- | :--- |
+| `F1` | 🔴 Blocker | [file.go#L12-L24](file:///abs/path/file.go#L12-L24) | <Concise title> (`Open`) |
+
+## Active Findings
+<!-- Omit severity sub-groups that are empty; write "No active findings." when empty. -->
+
+### 🔴 Blockers
+<!-- Also use ### 🟠 High and ### 🟡 Medium; omit empty groups. -->
+
+#### `F1` — <Concise imperative title>
+`🔴 Blocker` · `High conf` · `in-diff` · `Arch/Sec, Correctness` · **Status:** `Open` · [file.go#L12-L24](file:///abs/path/file.go#L12-L24)  
+<1–2 sentences stating the concrete defect or risk.>
+
+<details>
+<summary>Details — Evidence, Impact & Fix</summary>
+
+- **Evidence:** <verified snippet, symbol, or reference — redact live secrets>
+- **Impact:** <what breaks, degrades, or misleads in practice — quantify when observable>
+- **Fix:** <specific, actionable remediation>
+- **Trade-off / Counter-argument:** *(include only when meaningful)* <strongest argument for why the current design might be intentional or acceptable>
+
+</details>
+
+<!-- Group all active Low and Question findings here; omit if 0. -->
+<details>
+<summary>🔵 Low-Priority Polish & ❓ Open Questions (<N>)</summary>
+
+- **`F4`** `🔵 Low` · `High conf` · `Readability/Maint` · [file.go#L88](file:///abs/path/file.go#L88) · `in-diff` · `Open` — <1–2 line issue and suggested polish.>
+- **`F5`** `❓ Question` · `Med conf` · `Correctness` · [config.yaml#L14](file:///abs/path/config.yaml#L14) · `adjacent` · `Open` — <1–2 line question or assumption to confirm.>
+
+</details>
+
+<!-- Include ONLY when structurally helpful (multi-component flow or trust boundary). Never use unsupported diagram types. Quote labels with parentheses or brackets. -->
+## Architecture / Flow
 ```mermaid
 flowchart LR
   A["Component (Role)"] --> B["Component"]
 ```
 
-<!-- Include ONLY for sweep / suite reviews -->
-## Health Scorecard
-| Dimension | Rating | Summary |
-| :--- | :--- | :--- |
-| Architecture & Security | `<Healthy | Needs attention | At risk>` | <1-line summary> |
-| Correctness & Testing | `<Healthy | Needs attention | At risk>` | <1-line summary> |
-| Readability & Maintainability | `<Healthy | Needs attention | At risk>` | <1-line summary> |
+## What's Working Well
+- <Verified strength with clickable [file.go#L10](file:///abs/path/file.go#L10) link if applicable>
 
-<!-- Include ONLY for sweep / suite reviews -->
+## Audit Trail
+
+<!-- Omit when 0 non-active findings exist (e.g., initial Rev 1). Assigned F# findings moved to Resolved, Published, Deferred, or user-Dismissed go here. -->
+<details>
+<summary>Closed & Deferred Findings (<N>)</summary>
+
+| ID | Sev | Status | Location | Summary & Rationale |
+| :--- | :--- | :--- | :--- | :--- |
+| `F2` | 🟠 High | `Resolved` | [file.go#L40](file:///abs/path/file.go#L40) | <Concise title — fixed in abc1234 / rationale> |
+
+</details>
+
+<!-- Omit when 0 disagreements or pre-synthesis dropped claims exist. Persona conflicts and dropped/unverified claims (not assigned F# items) go here. -->
+<details>
+<summary>Disagreements & Dismissed (<N>)</summary>
+
+- <Persona conflict + orchestrator synthesis, or dropped/unverified claim with verified counter-evidence>
+
+</details>
+
+<details>
+<summary>Coverage & Scope Notes</summary>
+
+- **Personas Run:** <Architecture & Security · Correctness & Testing · Readability & Maintainability (or missing persona flag)>
+- **Target Commit / Ref:** <full headRefOid, commit range, or branch @ SHA>
+- **Baseline Docs:** <AGENTS.md / ARCHITECTURE.md etc. or "None found">
+- **Verification Observed:** <author/CI checks observed vs. unverified>
+- **Inspected:** <files/subsystems>
+- **Sampled / Skipped / Limits:** <explicit boundaries or "Full target inspected">
+
+</details>
+
+<details>
+<summary>Revision Log (Rev <N>)</summary>
+
+- **Rev 1** (`<YYYY-MM-DD HH:MM TZ>`): Initial review — `<B>B <H>H <M>M <L>L <Q>Q`, verdict/health `<Verdict | Overall Health>`.
+
+</details>
+````
+
+## Template B: Retrospective Sweep (`sweep`, `suite`)
+
+````markdown
+# Audit: <Target Title>
+
+`<code | doc>` · `<sweep | suite>` · `<repo/path @ shortSHA>` · Updated `<YYYY-MM-DD HH:MM TZ>` · `Rev <N>`
+
+> [!WARNING]
+> **Overall Health:** `<🟢 Healthy | 🟡 Needs attention | 🔴 At risk>`
+>
+> `1 🔴 Blocker` · `2 🟠 High` · `1 🟡 Medium` *(omit zero counts; write `No active findings` if 0)*
+>
+> *(Include when applicable: `⚠️ Degraded panel: <missing persona>` and/or `⚠️ Unresolved <Published|Deferred> risk: F1 (blocker)`)*
+
+<2–3 sentence summary: current system state, strongest area, and primary systemic risk or drift. If a persona failed, flag it prominently here as well.>
+
+## Health Scorecard
+| Dimension | Rating | Takeaway |
+| :--- | :--- | :--- |
+| Architecture & Security | `<🟢 Healthy | 🟡 Needs attention | 🔴 At risk>` | <1-line takeaway> |
+| Correctness & Testing | `<🟢 Healthy | 🟡 Needs attention | 🔴 At risk>` | <1-line takeaway> |
+| Readability & Maintainability | `<🟢 Healthy | 🟡 Needs attention | 🔴 At risk>` | <1-line takeaway> |
+
+## Prioritized Roadmap
+<!-- Omit empty tiers (Now / Next / Later); write "No active roadmap items." when all tiers are empty. -->
+### Now (Blockers & High Risk)
+- [ ] **<Concrete action>** (`F1`, `F2`) — <expected outcome>
+
+### Next (Structural, Cohesion & Test Gaps)
+- [ ] **<Concrete action>** (`F3`) — <expected outcome>
+
+### Later (Polish & Cleanup)
+- [ ] **<Concrete action>** (`F4`) — <expected outcome>
+
 ## Drift & Cohesion
 - <Cross-cutting drift, competing patterns, or doc-vs-code mismatches observed>
 
-<!-- Include ONLY for sweep / suite reviews -->
-## Prioritized Roadmap
-- **Now:** <Blockers & high-risk items with F# refs>
-- **Next:** <Medium cohesion, structural, and test-gap items with F# refs>
-- **Later:** <Low-severity polish and cleanup with F# refs>
+<!-- Include ONLY when structurally helpful (sweep topology or key subsystem boundaries). Never use unsupported diagram types. Quote labels with parentheses or brackets. -->
+## System Topology / Flow
+```mermaid
+flowchart LR
+  A["Subsystem (Role)"] --> B["Subsystem"]
+```
 
-## Findings Overview
-| ID | Sev | Conf | Personas | Scope | Location | Title | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `F1` | blocker | high | Arch/Sec, Correctness | in-diff | [file.go#L12-L24](file:///abs/path/file.go#L12-L24) | <Title> | Open |
+## Triage Overview
+<!-- Omit table and write "No active findings." when empty. -->
+| ID | Sev | Location | Issue & Status |
+| :--- | :--- | :--- | :--- |
+| `F1` | 🔴 Blocker | [file.go#L12-L24](file:///abs/path/file.go#L12-L24) | <Concise title> (`Open`) |
 
-## Detailed Findings
-Group under `### Blockers`, `### High`, `### Medium`, `### Low`, `### Open Questions` (omit empty groups):
+## Active Findings
+<!-- Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with collapsible Details blocks), and collapsed 🔵 Low-Priority Polish & ❓ Open Questions (<N>). Write "No active findings." when empty. -->
 
-#### `F1` — <Title>
-- **Severity / Confidence:** `<sev>` / `<conf>`
-- **Personas:** `<persona list>`
-- **Scope / Status:** `<diff_scope>` · `<Open | Approved to publish | Deferred | Dismissed | Resolved | Published>`
-- **Location:** [basename#L12-L24](file:///abs/path/file.go#L12-L24)
-- **Claim:** <...>
-- **Evidence:** <verified snippet, symbol, or reference>
-- **Impact:** <...>
-- **Suggested Fix:** <...>
-- **Counter-Argument:** <...>
+## What's Working Well
+- <Verified strength with clickable [file.go#L10](file:///abs/path/file.go#L10) link if applicable>
 
-## Strengths
-- <Verified strength with clickable file link if applicable>
-
-## Disagreements & Dismissed
-- <Persona conflict + orchestrator synthesis, or dropped/unverified claim with reason>
-
-## Coverage & Scope Notes
-- **Baseline Docs:** <AGENTS.md / ARCHITECTURE.md etc. or "None found">
-- **Verification Story:** <author/CI checks observed vs. unverified>
-- **Inspected:** <files/subsystems>
-- **Sampled / Skipped / Limits:** <explicit boundaries or "Full target inspected">
+## Audit Trail
+<!-- Use the same four collapsed <details> blocks as Template A: Closed & Deferred Findings (<N>), Disagreements & Dismissed (<N>), Coverage & Scope Notes, and Revision Log (Rev <N>). -->
 ````
+
+## Living Artifact Update Rules (`iterate` & `publish`)
+1. **Stable IDs:** Never renumber existing `F#` IDs. Append genuinely new findings with the next sequential ID.
+2. **Recompute action queue vs. unresolved risk:**
+   - Refresh summary prose, `Action Checklist` (or `Prioritized Roadmap`), `Triage Overview`, `Active Findings`, active count chips, and (for sweeps) `Drift & Cohesion` from the **action queue** (`Open`, `Approved to publish`).
+   - Compute the Verdict/Risk banner (or `Overall Health` banner + **Health Scorecard**) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve`, `Low` risk, `🟢 Healthy`, or a `🟢 Tip` banner while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred` — cap at `Approve with reservations` / `🟡 Needs attention` (`🟡 Warning` banner) and cite the `F#` IDs inside the banner.
+3. **Move non-active items to the ledger:** Remove `Resolved`, `Published`, `Deferred`, and user-`Dismissed` findings from `Active Findings` and `Triage Overview` and record them under `Audit Trail → Closed & Deferred Findings (<N>)` (assigned `F#` items only; pre-synthesis dropped claims and conflicts stay in `Disagreements & Dismissed`).
+   - For `Published` items, include the GitHub PR review/comment URL as the durable record.
+   - Per [orchestrator.md](../orchestrator.md), when marking a `blocker` or `high` finding `Deferred`, always record a brief rationale or tracking reference.
+   - Before publishing a compact `🔵 Low`/`❓ Question` item or reopening a ledgered finding, re-read and re-verify the cited source/diff rather than relying solely on the summary row.
+4. **Bump revision & metadata:** Increment `Rev <N>`, update the `Updated` timestamp, prepend a 1-line reverse-chronological entry to `Revision Log (Rev <N>)`, and refresh `ArtifactMetadata.Summary`.
 
 ## Chat Reply Rule
 After creating or updating the artifact, **do not re-summarize its contents in chat**. Reply concisely (3–5 lines max) with:
-- Clickable link to the artifact
-- Verdict / Risk (or Scorecard) + severity counts
+- Clickable link to the artifact (`review-<slug>.md`)
+- Current Verdict/Risk (or Overall Health) + active severity counts (on `iterate` or `publish`, include a short delta, e.g., `Rev 2: F1 resolved`)
 - 1-line next-step prompt (e.g., iterate on `F#`, apply approved fixes, or confirm to publish PR review)

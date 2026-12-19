@@ -104,6 +104,15 @@ for skill in ["skills/code-review/SKILL.md", "skills/doc-review/SKILL.md"]:
 
 art = (root / "shared/surfaces/antigravity-artifact.md").read_text()
 assert "````markdown" in art and "\n````\n" in art, "antigravity-artifact.md missing 4-backtick outer fence"
+opens = re.findall(r"^````markdown$", art, re.M)
+closes = re.findall(r"^````$", art, re.M)
+assert len(opens) >= 2 and len(opens) == len(closes), f"Unbalanced 4-backtick fences: opens={len(opens)} closes={len(closes)}"
+art_lines = art.splitlines()
+for i, line in enumerate(art_lines):
+    if line.strip().endswith("</summary>"):
+        assert i + 1 < len(art_lines) and art_lines[i + 1] == "", f"antigravity-artifact.md line {i+1}: missing blank line after </summary>"
+    if line.strip() == "</details>":
+        assert i > 0 and art_lines[i - 1] == "", f"antigravity-artifact.md line {i+1}: missing blank line before </details>"
 
 link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 broken = []
