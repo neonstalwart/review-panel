@@ -109,12 +109,12 @@ Before accepting any finding into synthesis:
 ## Step 6: Render to Active Surface
 
 Format and deliver the synthesized review using the matching surface adapter:
-- Antigravity → [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md)
-- `agy` TUI/CLI → [surfaces/tui-cli.md](./surfaces/tui-cli.md)
+- Antigravity → [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) — write `review-<slug>.md`, then sync the current conversation title prefix with the artifact's recommendation tier (non-fatal if `ConversationService` is unavailable).
+- `agy` TUI/CLI → [surfaces/tui-cli.md](./surfaces/tui-cli.md) *(no conversation title mutation)*.
 
 ## Step 7: Iterate & Optional PR Publishing
 
 When the user follows up on an existing review:
 - Update finding statuses (`Open`, `Approved to publish`, `Deferred`, `Dismissed`, `Resolved`, `Published`) in place without losing stable IDs. When marking a `blocker` or `high` finding `Deferred`, record a brief rationale or tracking reference rather than silently dropping it.
-- On living-artifact surfaces (Antigravity), move non-active findings (`Resolved`, `Published`, `Deferred`, `Dismissed`) out of the active triage view into the collapsed `Audit Trail → Closed & Deferred Findings` ledger, recompute checklists/active counts from the action queue and verdict/risk/health from the unresolved risk set, and prepend a 1-line entry to `Revision Log`.
-- Only invoke [surfaces/github-pr.md](./surfaces/github-pr.md) when the user explicitly asks to publish or draft a GitHub PR review.
+- On living-artifact surfaces (Antigravity), move non-active findings (`Resolved`, `Published`, `Deferred`, `Dismissed`) out of the active triage view into the collapsed `Audit Trail → Closed & Deferred Findings` ledger, recompute checklists/active counts from the action queue and verdict/risk/health from the unresolved risk set, prepend a 1-line entry to `Revision Log`, and update the conversation title indicator prefix in place per [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) (non-fatal if unavailable).
+- Only invoke [surfaces/github-pr.md](./surfaces/github-pr.md) when the user explicitly asks to publish or draft a GitHub PR review. After publishing on Antigravity, apply the living-artifact and conversation title prefix update above.
