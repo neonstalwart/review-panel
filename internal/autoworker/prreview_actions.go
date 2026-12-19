@@ -370,6 +370,9 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 	if err != nil {
 		return nil, err
 	}
+	if verdict == "approve" && len(opts.Comments) > 0 {
+		return nil, errors.New(`cannot combine verdict "approve" with inline comments; use "comment" or "request-changes"`)
+	}
 
 	pr, err := fetchEligiblePR(ctx, gh, opts.PRNum, opts.RepoOwner, opts.AllowedAuthors, opts.LabelNeedsHumanReview, "submit review for")
 	if err != nil {
@@ -505,6 +508,15 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 			return nil, fmt.Errorf("PENDING draft review #%d not found on PR #%d", opts.ReviewID, opts.PRNum)
 		}
 		return nil, fmt.Errorf("no PENDING draft review owned by %q found on PR #%d", authLogin, opts.PRNum)
+	}
+	if verdict == "approve" {
+		comments, err := gh.ListReviewComments(ctx, opts.PRNum, pending.ID)
+		if err != nil {
+			return nil, fmt.Errorf("check inline comments on PENDING draft review #%d before approving: %w", pending.ID, err)
+		}
+		if len(comments) > 0 {
+			return nil, fmt.Errorf(`cannot publish PENDING draft review #%d as "approve" with %d inline comment(s); use "comment" or "request-changes"`, pending.ID, len(comments))
+		}
 	}
 
 	agentMarker, reviewerPrefix := resolveActionMarkers(opts.AgentMarker, opts.ReviewerMarkerPrefix)

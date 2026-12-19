@@ -152,11 +152,20 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 		t.Fatalf("custom claim/release labels = added:%v removed:%v", gh.added, gh.removed)
 	}
 
-	// artifact mode and invalid SHA refuse posting.
+	// artifact mode, invalid SHA, and approve with inline comments refuse posting.
 	if _, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
 		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "artifact", Verdict: "comment", Body: "hi",
 	}); err == nil || !strings.Contains(err.Error(), "artifact") {
 		t.Fatalf("expected artifact mode refusal, got %v", err)
+	}
+	if _, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
+		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "draft", Verdict: "approve", Body: "LGTM",
+		Comments: []PullReviewCommentInput{{Path: "a.go", Line: 1, Side: "RIGHT", Body: "nit"}},
+	}); err == nil || !strings.Contains(err.Error(), "approve") || !strings.Contains(err.Error(), "inline comments") {
+		t.Fatalf("expected approve-with-comments refusal, got %v", err)
+	}
+	if len(gh.createdReqs) != 0 {
+		t.Fatalf("expected no reviews created on refused submit, got %d", len(gh.createdReqs))
 	}
 	if _, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
 		PRNum: 36, HeadSHA: "not-hex!", Round: 1, Mode: "draft", Verdict: "comment", Body: "hi",
@@ -350,6 +359,21 @@ func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
 	if ev.Event != "COMMENT" || strings.Contains(ev.Body, DefaultAgentMarker) || ev.Body != "Old draft\n\n<!-- autoworker-reviewer head=abc1234 round=1 -->" {
 		t.Fatalf("unexpected self-authored publish body/event: %+v", ev)
 	}
+
+	// Publishing as approve fails when pending draft has inline comments, and fails closed if listing comments errors.
+	if _, err := PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
+		PRNum: 18, ReviewID: 88, Mode: "draft", Verdict: "approve", Body: "Looks great!", RepoOwner: "neonstalwart",
+	}); err == nil || !strings.Contains(err.Error(), "inline comment") {
+		t.Fatalf("expected approve-with-comments publish refusal, got %v", err)
+	}
+	gh.listCommentsErr = errors.New("boom")
+	if _, err := PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
+		PRNum: 18, ReviewID: 88, Mode: "draft", Verdict: "approve", Body: "Looks great!", RepoOwner: "neonstalwart",
+	}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected fail-closed comment check error on approve, got %v", err)
+	}
+	gh.listCommentsErr = nil
+	gh.reviewComments = nil
 
 	// Self-authored approve downgrades to COMMENT and appends DefaultAgentMarker.
 	pubRes, err = PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{

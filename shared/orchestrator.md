@@ -65,7 +65,7 @@ Spawn the 3 independent reviewer personas in parallel:
 
 **Degraded-panel failure policy:**
 - If a reviewer subagent fails, times out, or returns malformed output, retry it once.
-- If still unavailable, **never emit `Approve`** (cap verdict at `Approve with reservations` or `Incomplete`) and prominently flag the missing persona in the summary/verdict banner and `Coverage & Scope Notes`.
+- If still unavailable, **never emit `Approve`** (cap verdict at `Comment` or `Incomplete`) and prominently flag the missing persona in the summary/verdict banner and `Coverage & Scope Notes`.
 
 **Host execution mapping:**
 - **Antigravity:** Invoke 3 `research` subagents via `invoke_subagent` (`TypeName: "research"`, distinct `Role` per persona, `Model: "inherit"` or `"flash"` if fast mode requested). Do **not** use `swarm`. Wait for all 3 replies without polling.
@@ -92,15 +92,14 @@ Before accepting any finding into synthesis:
    3. `confidence` descending (`high` > `medium` > `low`)
    4. `diff_scope` priority (`in-diff` / `systemic` before `adjacent` / `local` before `pre-existing`)
 5. **Compute summary assessment:**
-   - **Action queue vs. unresolved risk set:** On `iterate` or `publish`, drive checklists and active counts from the **action queue** (`Open`, `Approved to publish`), and compute verdict/risk (or `Health Scorecard` / `Overall Health`) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve`, `Low` risk, or `Healthy` while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred` — cap at `Approve with reservations` / `Needs attention` and cite the `F#` IDs alongside the verdict/health summary.
-   - **Approval standard:** Approve when a change is a net code-health improvement even if imperfect; do not block on personal style preferences.
+   - **Action queue vs. unresolved risk set:** On `iterate` or `publish`, drive checklists and active counts from the **action queue** (`Open`, `Approved to publish`), and compute verdict/risk (or `Health Scorecard` / `Overall Health`) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve` while any unresolved finding remains (`Open`, `Approved to publish`, `Published`, `Deferred`), and never emit `Low` risk or `Healthy` while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred` — cap at `Comment` / `Needs attention` and cite the `F#` IDs alongside the verdict/health summary.
+   - **Approval standard:** Do not manufacture style-preference nits on a net code-health improvement — either omit non-actionable preferences and `Approve`, or keep genuine findings and emit `Comment` / `Request changes`. Never combine `Approve` with unresolved findings or inline comments.
    - **Change reviews (`diff`, `range`, `pr`, targeted `files`):**
      - Verdict (exhaustive):
        - Any `blocker` **or** `2+` high-confidence `in-diff` `high` findings → `Request changes`
-       - No `blocker`, `1` `high` finding (or `high` findings only in `adjacent`/`pre-existing` scope) → `Approve with reservations`
-       - Only `medium` / `low` / `question` → `Approve with nits`
-       - No findings → `Approve`
-     - Overall Risk: `Critical` (active security/data-loss blocker) | `High` (`blocker` or `2+` `high`) | `Medium` (`1` `high` or multiple `medium`) | `Low` (`low`/none)
+       - Any remaining unresolved findings (`1` `high`, `high` only in `adjacent`/`pre-existing` scope, `medium`, `low`, or `question`) → `Comment`
+       - No unresolved findings → `Approve`
+     - Overall Risk: `Critical` (active security/data-loss blocker) | `High` (`blocker` or `2+` `high`) | `Medium` (`1` `high` or multiple `medium`) | `Low` (`low`/`question`/none)
    - **Retrospective sweeps (`sweep`, `suite`):**
      - **Health Scorecard** across the 3 dimensions (`Architecture & Security`, `Correctness & Testing`, `Readability & Maintainability`), each rated `At risk` (any `blocker` or systemic `high`) | `Needs attention` (localized `high` or multiple `medium`) | `Healthy` (only `low`/none) with a 1-line rationale.
      - **Overall Health:** Worst rating across the 3 dimensions (`At risk` > `Needs attention` > `Healthy`), capped at `Needs attention` or `Incomplete` when a persona failed (or while any `blocker`/`high` finding is `Published` or `Deferred`).

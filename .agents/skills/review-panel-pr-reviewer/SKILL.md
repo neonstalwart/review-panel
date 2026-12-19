@@ -68,6 +68,7 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   - `--json` returns `review_id`, `html_url`, and `comments[]` (each with `path`, `line`/`original_line`, and `html_url` `#discussion_r...`). In **`draft`** mode, update `review-pr-<N>.md` to link the draft review `html_url` and attach each finding's draft comment `html_url` (note any `comments_warning` if fetching comment URLs failed).
   - Always preserves `<!-- review-panel-reviewer head=<headRefOid> round=<k> -->` (stripping duplicates) and anchors `commit_id: <headRefOid>`.
   - Strips `<!-- review-panel-agent -->` (including nested reconstructions) from both `body` and inline `comments` when verdict is `request-changes`/`comment` (so `review-panel-pr-watcher` wakes `review-panel-issue-worker`), and appends `<!-- review-panel-agent -->` only when verdict is `approve`.
+  - Rejects `--verdict approve` when inline comments are present; use `approve` only with zero inline comments, or `comment` / `request-changes` when posting findings/nits.
   - **Existing `PENDING` draft deferral (unattended runs):** Never pass `--replace-draft` during unattended runs. If `pr-review-submit` reports `posted: false` / `deferred_pending_id`, note that warning (and its `html_url` if present) in `review-pr-<N>.md` and **do NOT call `pr-review-register`** (otherwise the round counter would advance without the new review ever reaching GitHub).
 
 ### Interactive Iteration & Publishing (User-Triggered Only)
@@ -77,7 +78,7 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   ```bash
   <AUTOWORKER_BIN> pr-review-publish --repo <REPO_DIR> --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path>] --json
   ```
-  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`.
+  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`.
 
 ## 5. Register State & Always Clean Up (Unconditionally, Separate Steps)
 

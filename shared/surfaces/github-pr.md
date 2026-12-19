@@ -7,13 +7,14 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 2. **Mandatory dry-run confirmation:** Always display the exact payload preview (PR URL, `headRefOid`, review event, inline comments, and top-level body) and wait for **explicit user confirmation** before executing `gh api ... POST`.
 3. **Never publish dismissed or resolved findings:** Only include findings explicitly named by the user or marked `Approved to publish` in the current review.
 4. **Mandatory secret redaction:** Never include unredacted API keys, tokens, private keys, or real secret/calendar IDs in inline comments or `body`.
+5. **Never combine `APPROVE` with findings or inline comments:** Either publish `APPROVE` cleanly with zero inline `comments[]` and no unresolved findings in `body`, or publish `COMMENT` / `REQUEST_CHANGES` with the findings/nits.
 
 ## Step 1: Resolve Parameters & Preflight PR State
 
 1. Preflight `command -v gh` and `gh auth status`.
 2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
    - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload). Note: GitHub allows only **one `PENDING` review per authenticated user per PR** and rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` (or `PENDING` draft) and note it in the dry-run preview.
-   - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker` and the PR is not self-authored) only when proposing the dry-run preview; let the user override before confirmation.
+   - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker` and the PR is not self-authored) only when proposing the dry-run preview; `APPROVE` is only valid when zero findings/inline comments are attached. Let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
    - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
    - `gh api user --jq .login` *(to detect self-authored PRs before selecting `event`)*

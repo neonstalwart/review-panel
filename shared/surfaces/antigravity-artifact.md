@@ -21,9 +21,9 @@ On initial artifact creation (`Rev 1`) and every subsequent `iterate` or `publis
 ### Verdict / Health Alert Banner
 Place **one** GFM alert immediately below the compact metadata strip (and mirror its tier icon as the conversation title prefix per **Conversation Title Indicator**). Evaluate rules top-to-bottom from the **unresolved risk set** and use the **first** match:
 1. `> [!CAUTION]` (title prefix `🔴`) — `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (wins even when degraded; include a `⚠️ Degraded panel: <missing persona>` line inside the banner).
-2. `> [!IMPORTANT]` (title prefix `⚠️`) — Degraded panel (`Incomplete` / missing persona; forbids `🟢 Tip` banner, `🟢` title prefix, `Approve`, `Approve with nits`, and `🟢 Healthy`).
-3. `> [!WARNING]` (title prefix `🟡`) — `Approve with reservations`, `Medium` risk (including `Approve with nits` at `Medium` risk), `🟡 Needs attention` sweep, or any unresolved `Published`/`Deferred` `blocker` or `high` finding.
-4. `> [!TIP]` (title prefix `🟢`) — `Approve`, `Approve with nits` (`Low` risk), or `🟢 Healthy` sweep (only when the panel is complete and no unresolved `blocker`/`high` finding remains).
+2. `> [!IMPORTANT]` (title prefix `⚠️`) — Degraded panel (`Incomplete` / missing persona; forbids `🟢 Tip` banner, `🟢` title prefix, `Approve`, and `🟢 Healthy`).
+3. `> [!WARNING]` (title prefix `🟡`) — `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or any unresolved `Published`/`Deferred` `blocker` or `high` finding.
+4. `> [!TIP]` (title prefix `🟢`) — `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (only when the panel is complete and no unresolved finding blocks approval).
 
 Use readable line breaks inside the banner:
 - Put `Verdict` and `Risk` on separate lines using a Markdown hard break (`  ` two trailing spaces) or separate `>` lines.
@@ -222,7 +222,7 @@ flowchart LR
 1. **Stable IDs:** Never renumber existing `F#` IDs. Append genuinely new findings with the next sequential ID.
 2. **Recompute action queue vs. unresolved risk:**
    - Refresh summary prose, `Action Checklist` (or `Prioritized Roadmap`), `Triage Overview`, `Active Findings`, active count chips, and (for sweeps) `Drift & Cohesion` from the **action queue** (`Open`, `Approved to publish`).
-   - Compute the Verdict/Risk banner (or `Overall Health` banner + **Health Scorecard**) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve`, `Low` risk, `🟢 Healthy`, or a `🟢 Tip` banner while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred` — cap at `Approve with reservations` / `🟡 Needs attention` (`🟡 Warning` banner) and cite the `F#` IDs inside the banner.
+   - Compute the Verdict/Risk banner (or `Overall Health` banner + **Health Scorecard**) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve` or a `🟢 Tip` banner while any unresolved finding remains; while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred`, never emit `Low` risk or `🟢 Healthy` — cap at `Comment` / `🟡 Needs attention` (`🟡 Warning` banner) and cite the `F#` IDs inside the banner.
 3. **Move non-active items to the ledger:** Remove `Resolved`, `Published`, `Deferred`, and user-`Dismissed` findings from `Active Findings` and `Triage Overview` and record them under `Audit Trail → Closed & Deferred Findings (<N>)` (assigned `F#` items only; pre-synthesis dropped claims and conflicts stay in `Disagreements & Dismissed`).
    - For `Published` items, include the GitHub PR review/comment URL as the durable record.
    - Per [orchestrator.md](../orchestrator.md), when marking a `blocker` or `high` finding `Deferred`, always record a brief rationale or tracking reference.

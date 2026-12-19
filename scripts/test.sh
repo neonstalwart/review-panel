@@ -321,6 +321,20 @@ for bad in ("🚀", ""):
     assert rc != 0 and calls == [], (bad, rc, calls)
 
 print("PASS: conversation title indicator contract and snippet tests valid")
+
+# 3c. Verdict taxonomy contract: 3-way verdicts (Approve / Comment / Request changes), no "Approve with ..."
+for md_dir in ("shared", "skills"):
+    for md in (root / md_dir).rglob("*.md"):
+        low = md.read_text().lower()
+        for banned in ("approve with nits", "approve with reservations"):
+            assert banned not in low, f"{md.relative_to(root)} contains deprecated verdict {banned!r}"
+for tok in ("`Request changes`", "`Comment`", "`Approve`"):
+    assert tok in orch, f"shared/orchestrator.md missing verdict {tok}"
+gh_pr = (root / "shared/surfaces/github-pr.md").read_text()
+assert "Never combine `APPROVE` with findings or inline comments" in gh_pr, (
+    "shared/surfaces/github-pr.md missing no-comments-on-APPROVE rule"
+)
+print("PASS: 3-way verdict taxonomy contract valid")
 PY
 
 echo "PASS: all install.sh checks passed"
