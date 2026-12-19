@@ -31,13 +31,15 @@ review-panel/
 
 ## Installation
 
-Symlink into Antigravity's global plugins directory:
+Copy `plugin.json`, `skills/`, and `shared/` as real files into Antigravity's global plugins directory (`~/.gemini/config/plugins/review-panel`). Copy-installing avoids Antigravity's symlink path-boundary restriction in sandboxed workspaces and scheduled automations, and automatically migrates legacy symlinks created by older versions:
 
 ```bash
 ./install.sh
 ```
 
-Uninstall the symlink:
+Re-run `./install.sh` after pulling or editing `review-panel` to refresh the installed copy.
+
+Uninstall the installed plugin copy:
 
 ```bash
 ./install.sh --uninstall
@@ -58,5 +60,5 @@ Uninstall the symlink:
 
 ## Cross-Tool Portability
 
-- **Antigravity / `agy`:** `./install.sh` symlinks this repository into `~/.gemini/config/plugins/review-panel`.
+- **Antigravity / `agy`:** `./install.sh` copies runtime files (`plugin.json`, `skills/`, `shared/`) into `~/.gemini/config/plugins/review-panel`. Re-run `./install.sh` to deploy updates.
 - **Per-workspace registration:** Reference this directory in `.agents/plugins.json` (`entries`) or point another agent's skill loader at `skills/code-review/SKILL.md` and `skills/doc-review/SKILL.md` — all personas, orchestrator rules, and surface renderers live in self-contained Markdown under `shared/`.
