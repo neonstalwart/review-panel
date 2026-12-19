@@ -23,7 +23,7 @@ var validGitHubSlugSegmentRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 const (
 	DefaultMinQuota5H      = 0.25
 	DefaultMinQuotaWeekly  = 0.20
-	DefaultMaxReviewRounds = 2
+	DefaultMaxReviewRounds = 5
 	DefaultReviewMode      = "artifact"
 	DefaultGHBin           = "/opt/homebrew/bin/gh"
 	DefaultModel           = "gemini-pro-orchestrator-neon"

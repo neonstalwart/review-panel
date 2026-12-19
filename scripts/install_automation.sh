@@ -104,7 +104,7 @@ render_template "$REVIEWER_TEMPLATE" "$TMP_REVIEWER" "$REPO_DIR" "$CRON_TZ" "$RE
 
 chmod 600 "$TMP_FILE" "$TMP_WATCHER" "$TMP_REVIEWER"
 
-python3 - "$TMP_REVIEWER_CONFIG" "$REPO_DIR" "${PR_REVIEW_MODE:-draft}" "${MAX_REVIEW_ROUNDS:-2}" "${MAX_REVIEW_ATTEMPTS:-2}" "${GH_BIN:-/opt/homebrew/bin/gh}" "${REVIEWS_FILE:-}" "${PR_REVIEW_SCRATCH_DIR:-}" "${PR_REVIEW_ALLOWED_AUTHORS:-}" "${GITHUB_REPOSITORY:-}" <<'PY'
+python3 - "$TMP_REVIEWER_CONFIG" "$REPO_DIR" "${PR_REVIEW_MODE:-draft}" "${MAX_REVIEW_ROUNDS:-5}" "${MAX_REVIEW_ATTEMPTS:-2}" "${GH_BIN:-/opt/homebrew/bin/gh}" "${REVIEWS_FILE:-}" "${PR_REVIEW_SCRATCH_DIR:-}" "${PR_REVIEW_ALLOWED_AUTHORS:-}" "${GITHUB_REPOSITORY:-}" <<'PY'
 import sys
 
 out_path, repo_dir, mode, max_rounds, max_attempts, gh_bin, reviews_file, scratch_dir, allowed_authors, gh_repo = sys.argv[1:11]

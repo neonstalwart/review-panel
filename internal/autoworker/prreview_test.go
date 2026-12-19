@@ -627,7 +627,7 @@ func TestRunPRReviewGateLaunchTrackingCooldownAndAttemptCap(t *testing.T) {
 		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
 		CmdArgs:           []string{"agentapi", "new-conversation", "--", "Prompt"},
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(launchArgs[4], "round=1/2") {
+	if err != nil || !shouldLaunch || !strings.Contains(launchArgs[4], "round=1/5") {
 		t.Fatalf("tick 3 retry = (shouldLaunch=%v, args=%#v, err=%v)", shouldLaunch, launchArgs, err)
 	}
 
@@ -1272,7 +1272,7 @@ func TestRunPRReviewGateBlackoutFlushIdentityAndArchiveExhaustion(t *testing.T) 
 		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
 		CmdArgs:           []string{"agentapi", "new-conversation", "--", "Prompt"},
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(args[4], "round=1/2") || len(gh.addedLabels[60]) != 0 {
+	if err != nil || !shouldLaunch || !strings.Contains(args[4], "round=1/5") || len(gh.addedLabels[60]) != 0 {
 		t.Fatalf("after blackout = (shouldLaunch=%v args=%#v labels=%v err=%v)", shouldLaunch, args, gh.addedLabels[60], err)
 	}
 

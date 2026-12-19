@@ -22,7 +22,7 @@ Create these repository labels once if they do not exist yet:
 
 *Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<AUTOWORKER_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/autoworker`) for all mutations.*
 
-1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `2`), and `PR_REVIEW_MODE` (`artifact` default | `draft` | `auto`) from the prompt.
+1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `5`), and `PR_REVIEW_MODE` (`artifact` default | `draft` | `auto`) from the prompt.
 2. Inspect the live PR state before claiming:
    ```bash
    /opt/homebrew/bin/gh pr view <N> --json number,title,state,isDraft,headRefOid,author,labels,files,url
