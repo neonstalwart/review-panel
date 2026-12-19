@@ -139,14 +139,14 @@ func TestArchiveConversationRequest(t *testing.T) {
 	}
 }
 
-func TestMissingArchiveEnvVarsAndArchiveConversationErrors(t *testing.T) {
-	if got := MissingArchiveEnvVars("", ""); len(got) != 2 || got[0] != "ANTIGRAVITY_LS_ADDRESS" || got[1] != "ANTIGRAVITY_CSRF_TOKEN" {
+func TestMissingLSEnvVarsAndArchiveConversationErrors(t *testing.T) {
+	if got := MissingLSEnvVars("", ""); len(got) != 2 || got[0] != "ANTIGRAVITY_LS_ADDRESS" || got[1] != "ANTIGRAVITY_CSRF_TOKEN" {
 		t.Fatalf("both missing = %v", got)
 	}
-	if got := MissingArchiveEnvVars("127.0.0.1:9999", " "); len(got) != 1 || got[0] != "ANTIGRAVITY_CSRF_TOKEN" {
+	if got := MissingLSEnvVars("127.0.0.1:9999", " "); len(got) != 1 || got[0] != "ANTIGRAVITY_CSRF_TOKEN" {
 		t.Fatalf("csrf missing = %v", got)
 	}
-	if got := MissingArchiveEnvVars("127.0.0.1:9999", "secret"); len(got) != 0 {
+	if got := MissingLSEnvVars("127.0.0.1:9999", "secret"); len(got) != 0 {
 		t.Fatalf("none missing = %v", got)
 	}
 
@@ -197,7 +197,7 @@ func TestPollWatchesMergedClosedFilteringAndDryRun(t *testing.T) {
 			13: {Number: 13, State: "open", HTMLURL: "https://github.com/o/r/pull/13", Head: PullRequestHead{SHA: "sha13abcdef"}},
 		},
 		issueComments: map[int][]Comment{
-			12: {{ID: 6, Body: "Bot update\n\n<!-- review-panel-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+			12: {{ID: 6, Body: "Bot update\n\n<!-- autoworker-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
 			13: {{ID: 20, Body: "Please fix lint", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
 		},
 		reviews: map[int][]Review{
@@ -205,7 +205,7 @@ func TestPollWatchesMergedClosedFilteringAndDryRun(t *testing.T) {
 			13: {{ID: 30, State: "CHANGES_REQUESTED", Body: "", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
 		},
 		reviewComments: map[int][]Comment{
-			12: {{ID: 8, Body: "Self reply <!-- review-panel-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+			12: {{ID: 8, Body: "Self reply <!-- autoworker-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
 			13: {{ID: 40, Body: "Rename variable", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
 		},
 		failedChecks: map[string][]string{
@@ -302,6 +302,13 @@ func TestPollWatchesMergedClosedFilteringAndDryRun(t *testing.T) {
 	}
 	if sentConv != "conv-13" || !strings.Contains(sentPrompt, "1 review(s) (CHANGES_REQUESTED); 1 PR comment(s); 1 inline review comment(s); failing checks on sha13ab: go-test, go-vet") {
 		t.Fatalf("unexpected wakeup conv=%q prompt=%q", sentConv, sentPrompt)
+	}
+	// Empty WorkerSkill/VerifyCmd omit review-panel-specific fallbacks.
+	if strings.Contains(sentPrompt, "review-panel-issue-worker") || strings.Contains(sentPrompt, "./scripts/test.sh") {
+		t.Fatalf("unexpected hardcoded review-panel fallback in wakeup prompt: %q", sentPrompt)
+	}
+	if !strings.Contains(sentPrompt, "run the project's test suite") || !strings.Contains(sentPrompt, DefaultAgentMarker) {
+		t.Fatalf("expected generic wakeup prompt, got %q", sentPrompt)
 	}
 
 	wfAfter, _, err := LoadWatches(watchesPath)
@@ -585,7 +592,7 @@ func TestPollWatchesReloadMergePreservesConcurrentRegisterWatch(t *testing.T) {
 		onGetPR: func(int) {
 			if !registered {
 				registered = true
-				if _, err := RegisterWatch(watchesPath, dir, 99, 99, ".review-panel/worktrees/issue-99", "", "conv-99"); err != nil {
+				if _, err := RegisterWatch(watchesPath, dir, ".review-panel", 99, 99, ".review-panel/worktrees/issue-99", "", DefaultBranchPrefix, "conv-99"); err != nil {
 					t.Errorf("concurrent RegisterWatch: %v", err)
 				}
 			}
@@ -626,12 +633,22 @@ func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	CleanupWorktree(context.Background(), repoDir, outside, &stderr)
+	CleanupWorktree(context.Background(), repoDir, ".custom", outside, &stderr)
 	if !strings.Contains(stderr.String(), "refusing to remove worktree") {
 		t.Fatalf("expected refusal warning on stderr, got %q", stderr.String())
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("outside directory marker missing: %v", err)
+	}
+
+	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
+	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "custom-worker", "make test", "<!-- custom-agent -->")
+	if !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") {
+		t.Fatalf("unexpected custom wakeup prompt: %q", prompt)
+	}
+	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
+	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") {
+		t.Fatalf("unexpected generic wakeup prompt: %q", generic)
 	}
 }
 

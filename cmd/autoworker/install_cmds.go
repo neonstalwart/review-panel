@@ -1,0 +1,283 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"review-panel/internal/autoworker"
+)
+
+func resolveInstallBinary(binFlag string) (string, error) {
+	if s := strings.TrimSpace(binFlag); s != "" {
+		return filepath.Abs(s)
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable path: %w", err)
+	}
+	return exePath, nil
+}
+
+func runInstallCmd(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	projectFlag := fs.String("project", "", "Project name in registry")
+	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/autoworker/projects.json)")
+	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars destination root (defaults to ~/.gemini/config/sidecars)")
+	binFlag := fs.String("bin", "", "Path to autoworker binary to install (defaults to current executable)")
+	dryRun := fs.Bool("dry-run", false, "Preview sidecars without writing files")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	projectName := strings.TrimSpace(*projectFlag)
+	if projectName == "" {
+		return errors.New("usage: autoworker install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]")
+	}
+	homeDir, err := resolveHomeDir()
+	if err != nil {
+		return err
+	}
+	regPath, err := resolveRegistryPath(*registryFlag)
+	if err != nil {
+		return err
+	}
+	sidecarsDir, err := resolveSidecarsDir(*sidecarsFlag)
+	if err != nil {
+		return err
+	}
+	binPath, err := resolveInstallBinary(*binFlag)
+	if err != nil {
+		return err
+	}
+	reg, err := autoworker.LoadProjectRegistry(regPath)
+	if err != nil {
+		return err
+	}
+	proj, err := autoworker.ResolveProject(reg, projectName, homeDir)
+	if err != nil {
+		return err
+	}
+	_, err = autoworker.InstallProject(autoworker.InstallOptions{
+		Project:     proj,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binPath,
+		DryRun:      *dryRun,
+		Stdout:      os.Stdout,
+	})
+	return err
+}
+
+func runInstallAllCmd(args []string) error {
+	fs := flag.NewFlagSet("install-all", flag.ContinueOnError)
+	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/autoworker/projects.json)")
+	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars destination root (defaults to ~/.gemini/config/sidecars)")
+	binFlag := fs.String("bin", "", "Path to autoworker binary to install (defaults to current executable)")
+	dryRun := fs.Bool("dry-run", false, "Preview sidecars without writing files")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	homeDir, err := resolveHomeDir()
+	if err != nil {
+		return err
+	}
+	regPath, err := resolveRegistryPath(*registryFlag)
+	if err != nil {
+		return err
+	}
+	sidecarsDir, err := resolveSidecarsDir(*sidecarsFlag)
+	if err != nil {
+		return err
+	}
+	binPath, err := resolveInstallBinary(*binFlag)
+	if err != nil {
+		return err
+	}
+	reg, err := autoworker.LoadProjectRegistry(regPath)
+	if err != nil {
+		return err
+	}
+	_, err = autoworker.InstallAllProjects(autoworker.InstallAllOptions{
+		Registry:    reg,
+		HomeDir:     homeDir,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binPath,
+		DryRun:      *dryRun,
+		Stdout:      os.Stdout,
+	})
+	return err
+}
+
+func runUninstallCmd(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	projectFlag := fs.String("project", "", "Project name to uninstall")
+	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars root (defaults to ~/.gemini/config/sidecars)")
+	dryRun := fs.Bool("dry-run", false, "Preview removals without deleting directories")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	projectName := strings.TrimSpace(*projectFlag)
+	if projectName == "" {
+		return errors.New("usage: autoworker uninstall --project <name> [--sidecars-dir <dir>] [--dry-run]")
+	}
+	sidecarsDir, err := resolveSidecarsDir(*sidecarsFlag)
+	if err != nil {
+		return err
+	}
+	removed, err := autoworker.UninstallProject(sidecarsDir, projectName, *dryRun, os.Stdout)
+	if err != nil {
+		return err
+	}
+	if len(removed) == 0 {
+		fmt.Printf("No managed sidecars found for %s in %s\n", projectName, sidecarsDir)
+	}
+	return nil
+}
+
+func runProjectCmd(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: autoworker project <list|validate> [options]")
+	}
+	switch args[0] {
+	case "list":
+		return runProjectListCmd(args[1:])
+	case "validate":
+		return runProjectValidateCmd(args[1:])
+	default:
+		return fmt.Errorf("unknown project subcommand %q (expected list or validate)", args[0])
+	}
+}
+
+func runProjectListCmd(args []string) error {
+	fs := flag.NewFlagSet("project list", flag.ContinueOnError)
+	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/autoworker/projects.json)")
+	jsonOut := fs.Bool("json", false, "Emit JSON list")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	homeDir, err := resolveHomeDir()
+	if err != nil {
+		return err
+	}
+	regPath, err := resolveRegistryPath(*registryFlag)
+	if err != nil {
+		return err
+	}
+	reg, err := autoworker.LoadProjectRegistry(regPath)
+	if err != nil {
+		return err
+	}
+	names := autoworker.SortedProjectNames(reg)
+	type item struct {
+		Name       string   `json:"name"`
+		RepoDir    string   `json:"repo_dir"`
+		Mode       string   `json:"pr_review_mode"`
+		StateDir   string   `json:"state_dir"`
+		Roles      []string `json:"roles"`
+		Blackout   bool     `json:"blackout_enabled"`
+		MaxPending int      `json:"max_pending_reviews"`
+		MaxOpen    int      `json:"max_open_agent_prs"`
+	}
+	var items []item
+	for _, n := range names {
+		p, err := autoworker.ResolveProject(reg, n, homeDir)
+		if err != nil {
+			return err
+		}
+		var roles []string
+		if p.IssueWorker.Enabled {
+			roles = append(roles, autoworker.RoleIssueWorker)
+		}
+		if p.PRWatcher.Enabled {
+			roles = append(roles, autoworker.RolePRWatcher)
+		}
+		if p.PRReviewer.Enabled {
+			roles = append(roles, autoworker.RolePRReviewer)
+		}
+		items = append(items, item{
+			Name:       p.Name,
+			RepoDir:    p.RepoDir,
+			Mode:       p.PRReviewMode,
+			StateDir:   p.StateDir,
+			Roles:      roles,
+			Blackout:   p.Blackout.Enabled,
+			MaxPending: p.MaxPendingReviews,
+			MaxOpen:    p.MaxOpenAgentPRs,
+		})
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(items)
+	}
+	for _, it := range items {
+		fmt.Printf("%-16s repo=%s mode=%s state=%s roles=%s blackout=%t caps=%d/%d\n",
+			it.Name, it.RepoDir, it.Mode, it.StateDir, strings.Join(it.Roles, ","), it.Blackout, it.MaxPending, it.MaxOpen)
+	}
+	return nil
+}
+
+func runProjectValidateCmd(args []string) error {
+	fs := flag.NewFlagSet("project validate", flag.ContinueOnError)
+	projectFlag := fs.String("project", "", "Optional single project name to validate")
+	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/autoworker/projects.json)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	homeDir, err := resolveHomeDir()
+	if err != nil {
+		return err
+	}
+	regPath, err := resolveRegistryPath(*registryFlag)
+	if err != nil {
+		return err
+	}
+	reg, err := autoworker.LoadProjectRegistry(regPath)
+	if err != nil {
+		return err
+	}
+	names := autoworker.SortedProjectNames(reg)
+	if p := strings.TrimSpace(*projectFlag); p != "" {
+		names = []string{p}
+	}
+	for _, n := range names {
+		if _, err := autoworker.ResolveProject(reg, n, homeDir); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("ok: validated %d project(s) from %s\n", len(names), regPath)
+	return nil
+}

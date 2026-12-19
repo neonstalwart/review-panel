@@ -7,10 +7,10 @@ description: Autonomous GitHub Issue builder for review-panel. Checks live quota
 
 Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` queue-drain runs. Pre-approved `agent:approved` issues do not require interactive plan confirmation, but **must never push directly to `main`**.
 
-*(Schedule, gate, and permissions live in `scripts/automations/review-panel-issue-worker.sidecar.json.tmpl` and `cmd/autoworker`; deploy changes only from `main` via `./scripts/install_automation.sh`.)*
+*(Schedule, gate, and permissions are rendered from `cmd/autoworker` and `~/.config/autoworker/projects.json` (non-privileged defaults in `.autoworker.json`); deploy changes only from `main` via `autoworker install --project review-panel` or `./scripts/install_automation.sh`.)*
 
 ## 1. Quota Low-Water-Mark Check
-- Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `autoworker gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, overridable in `local/automation.env`).
+- Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `autoworker gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, pinned in sidecar `config.env` from `~/.config/autoworker/projects.json` / `.autoworker.json`; `local/automation.env` applies only during local dev with `AUTOWORKER_ALLOW_UNPINNED=1`).
 - For manual `/goal` runs, check `/Users/neonstalwart/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
 
 ## 2. Poll Approved GitHub Issues

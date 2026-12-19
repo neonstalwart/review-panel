@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestParseEnvFileAndLoadAutomationEnv(t *testing.T) {
+func TestParseEnvFileAndApplyEnvDefaults(t *testing.T) {
 	dir := t.TempDir()
 	envDir := filepath.Join(dir, "local")
 	if err := os.MkdirAll(envDir, 0o755); err != nil {
@@ -45,29 +45,34 @@ EMPTY_VAL=
 	}
 
 	// Preserve caller-set MIN_QUOTA_5H while populating unset MIN_QUOTA_WEEKLY.
-	t.Setenv("ENV_FILE", "")
-	t.Setenv("MIN_QUOTA_5H", "0.55")
-	t.Setenv("MIN_QUOTA_WEEKLY", "")
-	t.Setenv("SHOW_CALENDAR_ID", "")
-
-	if err := LoadAutomationEnv(dir); err != nil {
-		t.Fatalf("LoadAutomationEnv: %v", err)
+	env := map[string]string{"MIN_QUOTA_5H": "0.55", "MIN_QUOTA_WEEKLY": ""}
+	if err := ApplyEnvDefaults(
+		parsed,
+		func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		},
+		func(k, v string) error {
+			env[k] = v
+			return nil
+		},
+	); err != nil {
+		t.Fatalf("ApplyEnvDefaults: %v", err)
 	}
-	if got := os.Getenv("MIN_QUOTA_5H"); got != "0.55" {
+	if got := env["MIN_QUOTA_5H"]; got != "0.55" {
 		t.Fatalf("caller MIN_QUOTA_5H overwritten: got %q, want 0.55", got)
 	}
-	if got := os.Getenv("MIN_QUOTA_WEEKLY"); got != "0.30" {
+	if got := env["MIN_QUOTA_WEEKLY"]; got != "0.30" {
 		t.Fatalf("MIN_QUOTA_WEEKLY = %q, want 0.30", got)
 	}
-	if got := os.Getenv("SHOW_CALENDAR_ID"); got != "cal@example.com" {
+	if got := env["SHOW_CALENDAR_ID"]; got != "cal@example.com" {
 		t.Fatalf("SHOW_CALENDAR_ID = %q, want cal@example.com", got)
 	}
 }
 
-func TestParseEnvFileMissingIsIgnored(t *testing.T) {
+func TestLoadNonPrivilegedAutomationEnvMissingIsIgnored(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("ENV_FILE", filepath.Join(dir, "does-not-exist.env"))
-	if err := LoadAutomationEnv(dir); err != nil {
+	if err := LoadNonPrivilegedAutomationEnv(dir, []string{"MIN_QUOTA_5H"}); err != nil {
 		t.Fatalf("expected nil on missing env file, got %v", err)
 	}
 }
@@ -144,6 +149,73 @@ func TestParsePositiveIntEnv(t *testing.T) {
 		if _, err := ParsePositiveIntEnv("TEST_POS_INT", 2); err == nil {
 			t.Errorf("ParsePositiveIntEnv(%q) expected error, got nil", invalid)
 		}
+	}
+}
+
+func TestParseNonNegativeIntEnvAndValidators(t *testing.T) {
+	t.Setenv("TEST_NONNEG_INT", "")
+	if got, err := ParseNonNegativeIntEnv("TEST_NONNEG_INT", 5); err != nil || got != 5 {
+		t.Fatalf("empty = (%d, %v), want (5, nil)", got, err)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"0", 0},
+		{" 8 ", 8},
+	} {
+		t.Setenv("TEST_NONNEG_INT", tc.raw)
+		if got, err := ParseNonNegativeIntEnv("TEST_NONNEG_INT", 5); err != nil || got != tc.want {
+			t.Fatalf("ParseNonNegativeIntEnv(%q) = (%d, %v), want (%d, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, invalid := range []string{"-1", "2.5", "nope"} {
+		t.Setenv("TEST_NONNEG_INT", invalid)
+		if _, err := ParseNonNegativeIntEnv("TEST_NONNEG_INT", 5); err == nil {
+			t.Errorf("ParseNonNegativeIntEnv(%q) expected error", invalid)
+		}
+	}
+
+	if got, err := NormalizeStateDirName("", ".review-panel"); err != nil || got != ".review-panel" {
+		t.Fatalf("NormalizeStateDirName fallback = (%q, %v)", got, err)
+	}
+	if got, err := NormalizeStateDirName(".monitaur", ""); err != nil || got != ".monitaur" {
+		t.Fatalf("NormalizeStateDirName = (%q, %v)", got, err)
+	}
+	for _, bad := range []string{".", "..", "a/b", `a\b`, "bad dir"} {
+		if _, err := NormalizeStateDirName(bad, ""); err == nil {
+			t.Errorf("NormalizeStateDirName(%q) expected error", bad)
+		}
+	}
+
+	if got, err := ValidateBranchPrefix("bot/work"); err != nil || got != "bot/work/" {
+		t.Fatalf("ValidateBranchPrefix = (%q, %v), want bot/work/", got, err)
+	}
+	for _, bad := range []string{"/abs", "a/../b", `a\b`, "bad prefix", "-bad/", ".hidden/", "auto//x/", "a/.b/", "a./b/"} {
+		if _, err := ValidateBranchPrefix(bad); err == nil {
+			t.Errorf("ValidateBranchPrefix(%q) expected error", bad)
+		}
+	}
+
+	if got, err := ValidateReviewerMarkerPrefix("monitaur-reviewer"); err != nil || got != "monitaur-reviewer" {
+		t.Fatalf("ValidateReviewerMarkerPrefix = (%q, %v)", got, err)
+	}
+	for _, bad := range []string{"bad prefix", "a/b", "a<!--"} {
+		if _, err := ValidateReviewerMarkerPrefix(bad); err == nil {
+			t.Errorf("ValidateReviewerMarkerPrefix(%q) expected error", bad)
+		}
+	}
+
+	if got, err := ValidateAgentMarker("<!-- custom -->"); err != nil || got != "<!-- custom -->" {
+		t.Fatalf("ValidateAgentMarker = (%q, %v)", got, err)
+	}
+	if _, err := ValidateAgentMarker("line1\nline2"); err == nil {
+		t.Fatal("expected multiline agent marker error")
+	}
+
+	lbls := (LabelsConfig{Approved: "ready"}).WithDefaults()
+	if lbls.Approved != "ready" || lbls.InProgress != DefaultLabelInProgress || lbls.NeedsHumanReview != DefaultLabelNeedsHumanReview {
+		t.Fatalf("unexpected LabelsConfig.WithDefaults: %+v", lbls)
 	}
 }
 
@@ -252,6 +324,20 @@ func TestValidateGitHubRepoSlugAndPinnedConfig(t *testing.T) {
 	}
 	if _, err := LoadPinnedConfigNearExecutable(filepath.Join(symDir, "autoworker")); err == nil {
 		t.Fatal("expected symlinked config.env to be rejected")
+	}
+
+	// Oversized config.env must be rejected.
+	bigDir := t.TempDir()
+	bigCfg := filepath.Join(bigDir, PinnedConfigFilename)
+	bigContent := make([]byte, maxPinnedConfigBytes+1)
+	for i := range bigContent {
+		bigContent[i] = '#'
+	}
+	if err := os.WriteFile(bigCfg, bigContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPinnedConfigNearExecutable(filepath.Join(bigDir, "autoworker")); err == nil {
+		t.Fatal("expected oversized config.env to be rejected")
 	}
 
 	// LoadNonPrivilegedAutomationEnv ignores ENV_FILE and loads only allowlisted keys.

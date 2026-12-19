@@ -13,22 +13,33 @@ import (
 	"time"
 )
 
-var reviewerMarkerRE = regexp.MustCompile(`<!--\s*review-panel-reviewer\s+head=([A-Za-z0-9._-]+)\s+round=(\d+)\s*-->`)
-
-// ReviewerMarker represents a parsed <!-- review-panel-reviewer head=<sha> round=<k> --> comment marker.
+// ReviewerMarker represents a parsed <!-- <prefix> head=<sha> round=<k> --> comment marker.
 type ReviewerMarker struct {
 	HeadSHA string
 	Round   int
 }
 
-// FormatReviewerMarker emits the canonical reviewer deduplication marker.
-func FormatReviewerMarker(headSHA string, round int) string {
-	return fmt.Sprintf("<!-- review-panel-reviewer head=%s round=%d -->", strings.TrimSpace(headSHA), round)
+func reviewerMarkerRegexForPrefix(prefix string) *regexp.Regexp {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = DefaultReviewerMarkerPrefix
+	}
+	return regexp.MustCompile(`<!--\s*` + regexp.QuoteMeta(p) + `\s+head=([A-Za-z0-9._-]+)\s+round=(\d+)\s*-->`)
 }
 
-// ParseReviewerMarkers extracts all valid reviewer markers from a GitHub review or comment body.
-func ParseReviewerMarkers(body string) []ReviewerMarker {
-	matches := reviewerMarkerRE.FindAllStringSubmatch(body, -1)
+// FormatReviewerMarker emits a reviewer deduplication marker using prefix (or DefaultReviewerMarkerPrefix).
+func FormatReviewerMarker(prefix, headSHA string, round int) string {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = DefaultReviewerMarkerPrefix
+	}
+	return fmt.Sprintf("<!-- %s head=%s round=%d -->", p, strings.TrimSpace(headSHA), round)
+}
+
+// ParseReviewerMarkers extracts all valid reviewer markers matching prefix (or DefaultReviewerMarkerPrefix) from body.
+func ParseReviewerMarkers(prefix, body string) []ReviewerMarker {
+	re := reviewerMarkerRegexForPrefix(prefix)
+	matches := re.FindAllStringSubmatch(body, -1)
 	if len(matches) == 0 {
 		return nil
 	}
@@ -173,25 +184,61 @@ func sortPRsOldestFirst(prs []PullRequestInfo) {
 
 // PRReviewGateOptions configures RunPRReviewGate execution.
 type PRReviewGateOptions struct {
-	ReviewsPath        string
-	RepoDir            string
-	RepoOwner          string
-	AllowedAuthors     []string
-	MaxRounds          int
-	Mode               string
-	DryRun             bool
-	LaunchCooldown     time.Duration
-	MaxLaunchAttempts  int
-	MaxArchiveAttempts int
-	Now                func() time.Time
-	GitHubFactory      func(context.Context) (PRReviewGitHubClient, error)
-	CheckQuota         func(context.Context) (*QuotaResult, error)
-	Archive             func(ctx context.Context, convID string) error
-	InspectConversation func(ctx context.Context, convID string) (*ConversationInfo, error)
-	CleanupWT           func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
-	CmdArgs            []string
-	Stdout             io.Writer
-	Stderr             io.Writer
+	ReviewsPath          string
+	RepoDir              string
+	StateDir             string
+	RepoOwner            string
+	AllowedAuthors       []string
+	Labels               LabelsConfig
+	ReviewerMarkerPrefix string
+	MaxRounds            int
+	MaxPendingReviews    int
+	Mode                 string
+	DryRun               bool
+	LaunchCooldown       time.Duration
+	MaxLaunchAttempts    int
+	MaxArchiveAttempts   int
+	Now                  func() time.Time
+	GitHubFactory        func(context.Context) (PRReviewGitHubClient, error)
+	CheckQuota           func(context.Context) (*QuotaResult, error)
+	Archive              func(ctx context.Context, convID string) error
+	InspectConversation  func(ctx context.Context, convID string) (*ConversationInfo, error)
+	CleanupWT            func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
+	CmdArgs              []string
+	Stdout               io.Writer
+	Stderr               io.Writer
+}
+
+// CountPendingHumanReviews counts open non-draft PRs waiting on human action:
+// either labeled needsHumanLabel or having a completed review entry matching
+// the PR's current head SHA (without double-counting).
+func CountPendingHumanReviews(openPRs []PullRequestInfo, rf *ReviewsFile, needsHumanLabel string) int {
+	label := strings.TrimSpace(needsHumanLabel)
+	if label == "" {
+		label = DefaultLabelNeedsHumanReview
+	}
+	count := 0
+	for _, pr := range openPRs {
+		if pr.Draft {
+			continue
+		}
+		if pr.HasLabel(label) {
+			count++
+			continue
+		}
+		if rf == nil {
+			continue
+		}
+		headSHA := strings.TrimSpace(pr.Head.SHA)
+		if headSHA == "" {
+			continue
+		}
+		entry := rf.Reviews[strconv.Itoa(pr.Number)]
+		if entry != nil && entry.IsCompleted() && strings.EqualFold(strings.TrimSpace(entry.HeadSHA), headSHA) {
+			count++
+		}
+	}
+	return count
 }
 
 type reviewEntryIdentity struct {
@@ -219,20 +266,22 @@ type archiveUpdate struct {
 }
 
 type prReviewGateState struct {
-	opts               PRReviewGateOptions
-	gh                 PRReviewGitHubClient
-	allowedAuthors     map[string]struct{}
-	maxRounds          int
-	mode               string
-	launchCooldown     time.Duration
-	maxLaunchAttempts  int
-	maxArchiveAttempts int
-	now                time.Time
-	cleanupFn          func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
-	stdout             io.Writer
-	stderr             io.Writer
-	removedKeys        map[string]reviewEntryIdentity
-	archiveUpdates     map[string]archiveUpdate
+	opts                 PRReviewGateOptions
+	gh                   PRReviewGitHubClient
+	allowedAuthors       map[string]struct{}
+	labels               LabelsConfig
+	reviewerMarkerPrefix string
+	maxRounds            int
+	mode                 string
+	launchCooldown       time.Duration
+	maxLaunchAttempts    int
+	maxArchiveAttempts   int
+	now                  time.Time
+	cleanupFn            func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
+	stdout               io.Writer
+	stderr               io.Writer
+	removedKeys          map[string]reviewEntryIdentity
+	archiveUpdates       map[string]archiveUpdate
 }
 
 func (s *prReviewGateState) handleError(pr int, action string, err error) bool {
@@ -397,7 +446,7 @@ func (s *prReviewGateState) inspectPRReviewMarkers(ctx context.Context, pr PullR
 		if !isTrustedRepoActor(login, assoc, s.opts.RepoOwner, s.allowedAuthors) {
 			return
 		}
-		for _, m := range ParseReviewerMarkers(body) {
+		for _, m := range ParseReviewerMarkers(s.reviewerMarkerPrefix, body) {
 			if m.Round > st.completedRounds {
 				st.completedRounds = m.Round
 			}
@@ -422,16 +471,16 @@ func (s *prReviewGateState) inspectPRReviewMarkers(ctx context.Context, pr PullR
 
 func (s *prReviewGateState) labelNeedsHuman(ctx context.Context, prNum int, reason string) error {
 	if s.opts.DryRun {
-		fmt.Fprintf(s.stdout, "DRY_RUN: PR #%d %s; would add %s label.\n", prNum, reason, LabelNeedsHumanReview)
+		fmt.Fprintf(s.stdout, "DRY_RUN: PR #%d %s; would add %s label.\n", prNum, reason, s.labels.NeedsHumanReview)
 		return nil
 	}
-	if err := s.gh.AddLabels(ctx, prNum, []string{LabelNeedsHumanReview}); err != nil {
-		if s.handleError(prNum, "add "+LabelNeedsHumanReview+" label", err) {
-			return fmt.Errorf("add %s label for PR #%d: %w", LabelNeedsHumanReview, prNum, err)
+	if err := s.gh.AddLabels(ctx, prNum, []string{s.labels.NeedsHumanReview}); err != nil {
+		if s.handleError(prNum, "add "+s.labels.NeedsHumanReview+" label", err) {
+			return fmt.Errorf("add %s label for PR #%d: %w", s.labels.NeedsHumanReview, prNum, err)
 		}
 		return nil
 	}
-	fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d %s; added %s label.\n", prNum, reason, LabelNeedsHumanReview)
+	fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d %s; added %s label.\n", prNum, reason, s.labels.NeedsHumanReview)
 	return nil
 }
 
@@ -447,7 +496,7 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 		if !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, s.opts.RepoOwner, s.allowedAuthors) {
 			continue
 		}
-		if pr.HasLabel(LabelReviewInProgress) || pr.HasLabel(LabelNeedsHumanReview) {
+		if pr.HasLabel(s.labels.ReviewInProgress) || pr.HasLabel(s.labels.NeedsHumanReview) {
 			continue
 		}
 
@@ -574,9 +623,20 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+	if err != nil {
+		return nil, false, err
+	}
+	labels := opts.Labels.WithDefaults()
+	markerPrefix := strings.TrimSpace(opts.ReviewerMarkerPrefix)
+	if markerPrefix == "" {
+		markerPrefix = DefaultReviewerMarkerPrefix
+	}
 	cleanupFn := opts.CleanupWT
 	if cleanupFn == nil {
-		cleanupFn = CleanupReviewWorktree
+		cleanupFn = func(ctx context.Context, repoDir string, prNum int, stderr io.Writer) {
+			CleanupReviewWorktree(ctx, repoDir, stateDir, prNum, stderr)
+		}
 	}
 
 	rf, _, err := LoadReviews(opts.ReviewsPath)
@@ -599,20 +659,22 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	}
 
 	st := &prReviewGateState{
-		opts:               opts,
-		gh:                 gh,
-		allowedAuthors:     buildAllowedAuthorSet(opts.AllowedAuthors),
-		maxRounds:          maxRounds,
-		mode:               mode,
-		launchCooldown:     launchCooldown,
-		maxLaunchAttempts:  maxLaunchAttempts,
-		maxArchiveAttempts: maxArchiveAttempts,
-		now:                nowFn(),
-		cleanupFn:          cleanupFn,
-		stdout:             stdout,
-		stderr:             stderr,
-		removedKeys:        make(map[string]reviewEntryIdentity),
-		archiveUpdates:     make(map[string]archiveUpdate),
+		opts:                 opts,
+		gh:                   gh,
+		allowedAuthors:       buildAllowedAuthorSet(opts.AllowedAuthors),
+		labels:               labels,
+		reviewerMarkerPrefix: markerPrefix,
+		maxRounds:            maxRounds,
+		mode:                 mode,
+		launchCooldown:       launchCooldown,
+		maxLaunchAttempts:    maxLaunchAttempts,
+		maxArchiveAttempts:   maxArchiveAttempts,
+		now:                  nowFn(),
+		cleanupFn:            cleanupFn,
+		stdout:               stdout,
+		stderr:               stderr,
+		removedKeys:          make(map[string]reviewEntryIdentity),
+		archiveUpdates:       make(map[string]archiveUpdate),
 	}
 	defer func() {
 		if err := st.flush(opts.ReviewsPath); err != nil {
@@ -628,6 +690,14 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	if untilStr := strings.TrimSpace(rf.BlackoutUntil); untilStr != "" {
 		if until, parseErr := time.Parse(time.RFC3339, untilStr); parseErr == nil && st.now.Before(until) {
 			fmt.Fprintf(stdout, "pr-review-gate: show-day blackout active until %s; skipping.\n", until.UTC().Format(time.RFC3339))
+			return nil, false, nil
+		}
+	}
+
+	if opts.MaxPendingReviews > 0 {
+		pending := CountPendingHumanReviews(openPRs, rf, labels.NeedsHumanReview)
+		if pending >= opts.MaxPendingReviews {
+			fmt.Fprintf(stdout, "pr-review-gate: %d/%d pending reviews waiting on human; skipping.\n", pending, opts.MaxPendingReviews)
 			return nil, false, nil
 		}
 	}

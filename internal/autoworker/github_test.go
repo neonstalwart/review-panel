@@ -342,23 +342,23 @@ func TestGitHubClientListOpenPullRequestsAndAddLabels(t *testing.T) {
 	if len(prs) != 2 {
 		t.Fatalf("got %d PRs, want 2", len(prs))
 	}
-	if !prs[0].Draft || prs[0].User.Login != "alice" || prs[0].AuthorAssociation != "OWNER" || !prs[0].HasLabel(LabelReviewInProgress) || prs[0].CreatedAt != "2026-12-18T10:00:00Z" {
+	if !prs[0].Draft || prs[0].User.Login != "alice" || prs[0].AuthorAssociation != "OWNER" || !prs[0].HasLabel(DefaultLabelReviewInProgress) || prs[0].CreatedAt != "2026-12-18T10:00:00Z" {
 		t.Fatalf("unexpected PR[0]: %+v", prs[0])
 	}
-	if prs[1].Draft || prs[1].HasLabel(LabelNeedsHumanReview) || prs[1].Head.SHA != "bbb222" {
+	if prs[1].Draft || prs[1].HasLabel(DefaultLabelNeedsHumanReview) || prs[1].Head.SHA != "bbb222" {
 		t.Fatalf("unexpected PR[1]: %+v", prs[1])
 	}
 
 	if err := client.AddLabels(ctx, 11, nil); err != nil {
 		t.Fatalf("AddLabels empty: %v", err)
 	}
-	if err := client.AddLabels(ctx, 11, []string{LabelNeedsHumanReview}); err != nil {
+	if err := client.AddLabels(ctx, 11, []string{DefaultLabelNeedsHumanReview}); err != nil {
 		t.Fatalf("AddLabels 11: %v", err)
 	}
-	if gotContentType != "application/json" || !reflect.DeepEqual(gotLabelsBody["labels"], []string{LabelNeedsHumanReview}) {
+	if gotContentType != "application/json" || !reflect.DeepEqual(gotLabelsBody["labels"], []string{DefaultLabelNeedsHumanReview}) {
 		t.Fatalf("unexpected AddLabels request: ct=%q body=%+v", gotContentType, gotLabelsBody)
 	}
-	err = client.AddLabels(ctx, 12, []string{LabelNeedsHumanReview})
+	err = client.AddLabels(ctx, 12, []string{DefaultLabelNeedsHumanReview})
 	if err == nil || !strings.Contains(err.Error(), "POST") || !strings.Contains(err.Error(), "422") {
 		t.Fatalf("expected POST 422 error, got %v", err)
 	}
@@ -413,13 +413,13 @@ func TestGitHubClientReviewActionEndpoints(t *testing.T) {
 	if !IsGitHubNotFoundError(&GitHubHTTPError{StatusCode: http.StatusNotFound}) || IsGitHubNotFoundError(&GitHubHTTPError{StatusCode: http.StatusInternalServerError}) {
 		t.Fatal("IsGitHubNotFoundError classification mismatch")
 	}
-	if err := client.RemoveLabel(ctx, 36, LabelReviewInProgress); err != nil {
+	if err := client.RemoveLabel(ctx, 36, DefaultLabelReviewInProgress); err != nil {
 		t.Fatalf("RemoveLabel 36: %v", err)
 	}
 	if gotDeletedPath != "/repos/o/r/issues/36/labels/agent:review-in-progress" {
 		t.Fatalf("unexpected delete path: %q", gotDeletedPath)
 	}
-	if err := client.RemoveLabel(ctx, 37, LabelReviewInProgress); err != nil {
+	if err := client.RemoveLabel(ctx, 37, DefaultLabelReviewInProgress); err != nil {
 		t.Fatalf("RemoveLabel 404 should be idempotent, got %v", err)
 	}
 	login, err := client.GetAuthenticatedUser(ctx)

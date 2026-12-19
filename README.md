@@ -62,3 +62,7 @@ Uninstall the installed plugin copy:
 
 - **Antigravity / `agy`:** `./install.sh` copies runtime files (`plugin.json`, `skills/`, `shared/`) into `~/.gemini/config/plugins/review-panel`. Re-run `./install.sh` to deploy updates.
 - **Per-workspace registration:** Reference this directory in `.agents/plugins.json` (`entries`) or point another agent's skill loader at `skills/code-review/SKILL.md` and `skills/doc-review/SKILL.md` — all personas, orchestrator rules, and surface renderers live in self-contained Markdown under `shared/`.
+
+## Multi-Project Automation (Optional)
+
+Standalone `review-panel` plugin users do **not** need Go or sidecars. For opted-in repositories that want scheduled autonomous issue building, PR feedback watching, and read-only `review-panel` PR reviewing, see [docs/autoworker.md](docs/autoworker.md).

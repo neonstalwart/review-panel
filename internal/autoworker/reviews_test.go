@@ -183,7 +183,7 @@ func TestValidateAndCleanupReviewWorktreeRealGit(t *testing.T) {
 	runGit(t, repoDir, "commit", "-m", "Initial commit")
 	headSHA := runGit(t, repoDir, "rev-parse", "HEAD")
 
-	workerWT := filepath.Join(repoDir, ".review-panel", "worktrees", "issue-42")
+	workerWT := filepath.Join(repoDir, ".custom", "worktrees", "issue-42")
 	if err := os.MkdirAll(workerWT, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -192,8 +192,21 @@ func TestValidateAndCleanupReviewWorktreeRealGit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expected := ReviewWorktreePath(repoDir, 42)
-	got, err := ValidateReviewWorktreePath(repoDir, 42, expected)
+	if _, err := ReviewWorktreeBaseDir(repoDir, "../escape"); err == nil {
+		t.Fatal("expected invalid stateDir error from ReviewWorktreeBaseDir")
+	}
+	if _, err := ReviewWorktreePath(repoDir, "../escape", 42); err == nil {
+		t.Fatal("expected invalid stateDir error from ReviewWorktreePath")
+	}
+	baseDir, err := ReviewWorktreeBaseDir(repoDir, ".custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := ReviewWorktreePath(repoDir, ".custom", 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ValidateReviewWorktreePath(repoDir, ".custom", 42, expected)
 	if err != nil || got != expected {
 		t.Fatalf("ValidateReviewWorktreePath valid = (%q, %v), want %q", got, err, expected)
 	}
@@ -202,30 +215,30 @@ func TestValidateAndCleanupReviewWorktreeRealGit(t *testing.T) {
 	bad := []string{
 		"",
 		repoDir,
-		ReviewWorktreeBaseDir(repoDir),
-		filepath.Join(ReviewWorktreeBaseDir(repoDir), "pr-43"),
+		baseDir,
+		filepath.Join(baseDir, "pr-43"),
 		filepath.Join(expected, "sub"),
 		outside,
 		workerWT,
 	}
 	for _, candidate := range bad {
-		if _, err := ValidateReviewWorktreePath(repoDir, 42, candidate); err == nil {
+		if _, err := ValidateReviewWorktreePath(repoDir, ".custom", 42, candidate); err == nil {
 			t.Errorf("ValidateReviewWorktreePath(%q) expected error, got nil", candidate)
 		}
 	}
 
 	// Symlink at exact expected path must be refused.
-	if err := os.MkdirAll(ReviewWorktreeBaseDir(repoDir), 0o700); err != nil {
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, expected); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ValidateReviewWorktreePath(repoDir, 42, expected); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if _, err := ValidateReviewWorktreePath(repoDir, ".custom", 42, expected); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("expected symlink error, got %v", err)
 	}
 	var stderr bytes.Buffer
-	CleanupReviewWorktree(context.Background(), repoDir, 42, &stderr)
+	CleanupReviewWorktree(context.Background(), repoDir, ".custom", 42, &stderr)
 	if !strings.Contains(stderr.String(), "refusing to remove review worktree") {
 		t.Fatalf("expected refusal warning for symlink, got %q", stderr.String())
 	}
@@ -242,7 +255,7 @@ func TestValidateAndCleanupReviewWorktreeRealGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	CleanupReviewWorktree(context.Background(), repoDir, 42, &stderr)
+	CleanupReviewWorktree(context.Background(), repoDir, ".custom", 42, &stderr)
 	if !strings.Contains(stderr.String(), "refusing fallback deletion of unlinked directory") {
 		t.Fatalf("expected unlinked refusal warning, got %q", stderr.String())
 	}
@@ -259,7 +272,7 @@ func TestValidateAndCleanupReviewWorktreeRealGit(t *testing.T) {
 		t.Fatal("expected real detached worktree to pass isLinkedReviewWorktree")
 	}
 	stderr.Reset()
-	CleanupReviewWorktree(context.Background(), repoDir, 42, &stderr)
+	CleanupReviewWorktree(context.Background(), repoDir, ".custom", 42, &stderr)
 	if stderr.Len() != 0 {
 		t.Fatalf("unexpected stderr on real worktree removal: %q", stderr.String())
 	}
@@ -302,36 +315,40 @@ func TestCheckoutReviewWorktreeAndParentSymlinkGuard(t *testing.T) {
 	repoDir := t.TempDir()
 	runGit(t, repoDir, "clone", remoteDir, repoDir)
 
-	if _, err := CheckoutReviewWorktree(context.Background(), repoDir, 42, "not-a-sha!", nil); err == nil {
+	if _, err := CheckoutReviewWorktree(context.Background(), repoDir, ".custom", 42, "not-a-sha!", nil); err == nil {
 		t.Fatal("expected invalid headSHA error")
 	}
 
 	var stderr bytes.Buffer
-	wtPath, err := CheckoutReviewWorktree(context.Background(), repoDir, 42, prSHA, &stderr)
+	wtPath, err := CheckoutReviewWorktree(context.Background(), repoDir, ".custom", 42, prSHA, &stderr)
 	if err != nil {
 		t.Fatalf("CheckoutReviewWorktree: %v (stderr=%q)", err, stderr.String())
 	}
 	if got := runGit(t, wtPath, "rev-parse", "HEAD"); got != prSHA {
 		t.Fatalf("checked out HEAD = %s, want %s", got, prSHA)
 	}
-	info, err := os.Stat(ReviewWorktreeBaseDir(repoDir))
+	baseDir, err := ReviewWorktreeBaseDir(repoDir, ".custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(baseDir)
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("review-worktrees dir perm = %v err=%v, want 0700", info.Mode().Perm(), err)
 	}
 
 	// Re-checkout clears prior worktree cleanly.
-	if _, err := CheckoutReviewWorktree(context.Background(), repoDir, 42, prSHA, &stderr); err != nil {
+	if _, err := CheckoutReviewWorktree(context.Background(), repoDir, ".custom", 42, prSHA, &stderr); err != nil {
 		t.Fatalf("re-checkout failed: %v", err)
 	}
-	CleanupReviewWorktree(context.Background(), repoDir, 42, &stderr)
+	CleanupReviewWorktree(context.Background(), repoDir, ".custom", 42, &stderr)
 
 	// Symlinked parent directory must be refused before chmod.
 	symlinkRepo := t.TempDir()
 	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(symlinkRepo, ".review-panel")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(symlinkRepo, ".custom")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CheckoutReviewWorktree(context.Background(), symlinkRepo, 42, prSHA, &stderr); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if _, err := CheckoutReviewWorktree(context.Background(), symlinkRepo, ".custom", 42, prSHA, &stderr); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("expected symlink parent refusal, got %v", err)
 	}
 }

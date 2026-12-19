@@ -2,6 +2,7 @@ package autoworker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,20 +19,67 @@ import (
 	"time"
 )
 
-var validGitHubSlugSegmentRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var (
+	validGitHubSlugSegmentRE   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	validStateDirNameRE        = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	validBranchPrefixRE        = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	validReviewerMarkerPrefixRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
 
 const (
-	DefaultMinQuota5H      = 0.25
-	DefaultMinQuotaWeekly  = 0.20
-	DefaultMaxReviewRounds = 5
-	DefaultReviewMode      = "artifact"
-	DefaultGHBin           = "/opt/homebrew/bin/gh"
-	DefaultModel           = "gemini-pro-orchestrator-neon"
-	AgentMarker            = "<!-- review-panel-agent -->"
-	LabelReviewInProgress  = "agent:review-in-progress"
-	LabelNeedsHumanReview  = "needs-human-review"
-	PinnedConfigFilename   = "config.env"
+	DefaultMinQuota5H            = 0.25
+	DefaultMinQuotaWeekly        = 0.20
+	DefaultMaxReviewRounds       = 5
+	DefaultMaxPendingReviews     = 5
+	DefaultMaxOpenAgentPRs       = 8
+	DefaultReviewMode            = "artifact"
+	DefaultGHBin                 = "/opt/homebrew/bin/gh"
+	DefaultModel                 = "gemini-pro-orchestrator-neon"
+	DefaultStateDir              = ".autoworker"
+	DefaultBranchPrefix          = "auto/"
+	DefaultCronTZ                = "America/Denver"
+	DefaultCronSchedule          = "*/15 * * * *"
+	DefaultBlackoutWindowHours   = 12
+	DefaultLabelApproved         = "agent:approved"
+	DefaultLabelInProgress       = "agent:in-progress"
+	DefaultLabelPRReady          = "agent:pr-ready"
+	DefaultLabelReviewInProgress = "agent:review-in-progress"
+	DefaultLabelNeedsHumanReview = "needs-human-review"
+	DefaultAgentMarker           = "<!-- autoworker-agent -->"
+	DefaultReviewerMarkerPrefix  = "autoworker-reviewer"
+	PinnedConfigFilename         = "config.env"
+	maxPinnedConfigBytes         = 256 * 1024
 )
+
+// LabelsConfig holds the configurable GitHub label names used across roles.
+type LabelsConfig struct {
+	Approved         string `json:"approved,omitempty"`
+	InProgress       string `json:"in_progress,omitempty"`
+	PRReady          string `json:"pr_ready,omitempty"`
+	ReviewInProgress string `json:"review_in_progress,omitempty"`
+	NeedsHumanReview string `json:"needs_human_review,omitempty"`
+}
+
+// WithDefaults returns a copy of c with any empty label fields filled from defaults.
+func (c LabelsConfig) WithDefaults() LabelsConfig {
+	out := c
+	if strings.TrimSpace(out.Approved) == "" {
+		out.Approved = DefaultLabelApproved
+	}
+	if strings.TrimSpace(out.InProgress) == "" {
+		out.InProgress = DefaultLabelInProgress
+	}
+	if strings.TrimSpace(out.PRReady) == "" {
+		out.PRReady = DefaultLabelPRReady
+	}
+	if strings.TrimSpace(out.ReviewInProgress) == "" {
+		out.ReviewInProgress = DefaultLabelReviewInProgress
+	}
+	if strings.TrimSpace(out.NeedsHumanReview) == "" {
+		out.NeedsHumanReview = DefaultLabelNeedsHumanReview
+	}
+	return out
+}
 
 // PinnedConfig represents an optional sidecar-local config.env installed next
 // to the autoworker binary, outside agent-writable repository paths.
@@ -41,18 +89,14 @@ type PinnedConfig struct {
 	Vars   map[string]string
 }
 
-// LoadPinnedConfigNearExecutable loads <dir(exePath)>/config.env when present,
-// opening with O_NOFOLLOW and rejecting symlinks, non-regular files, wrong UID
-// ownership, and group/world-writable modes.
-func LoadPinnedConfigNearExecutable(exePath string) (*PinnedConfig, error) {
-	cfgPath := filepath.Join(filepath.Dir(exePath), PinnedConfigFilename)
-	f, err := os.OpenFile(cfgPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+// readNoFollowOwnerFile opens path with O_NOFOLLOW, rejects symlinks and non-regular
+// files, optionally checks current-UID ownership, rejects any permission bit in
+// forbiddenPermMask, and reads at most maxBytes.
+func readNoFollowOwnerFile(path string, maxBytes int64, forbiddenPermMask os.FileMode, requireOwner bool) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &PinnedConfig{Path: cfgPath, Exists: false, Vars: map[string]string{}}, nil
-		}
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("refusing symlink pinned config %q", cfgPath)
+			return nil, fmt.Errorf("refusing symlink file %q", path)
 		}
 		return nil, err
 	}
@@ -63,15 +107,39 @@ func LoadPinnedConfigNearExecutable(exePath string) (*PinnedConfig, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular pinned config %q", cfgPath)
+		return nil, fmt.Errorf("refusing non-regular file %q", path)
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Getuid()) {
-		return nil, fmt.Errorf("pinned config %q is not owned by current user", cfgPath)
+	if requireOwner {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Getuid()) {
+			return nil, fmt.Errorf("file %q is not owned by current user", path)
+		}
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("pinned config %q must not be group- or world-writable (mode %04o)", cfgPath, info.Mode().Perm())
+	if forbiddenPermMask != 0 && info.Mode().Perm()&forbiddenPermMask != 0 {
+		return nil, fmt.Errorf("file %q has insecure permissions (mode %04o)", path, info.Mode().Perm())
 	}
-	vars, err := parseEnvReader(cfgPath, f)
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds max size of %d bytes", path, maxBytes)
+	}
+	return data, nil
+}
+
+// LoadPinnedConfigNearExecutable loads <dir(exePath)>/config.env when present,
+// opening with O_NOFOLLOW and rejecting symlinks, non-regular files, wrong UID
+// ownership, group/world-writable modes, and oversized payloads.
+func LoadPinnedConfigNearExecutable(exePath string) (*PinnedConfig, error) {
+	cfgPath := filepath.Join(filepath.Dir(exePath), PinnedConfigFilename)
+	raw, err := readNoFollowOwnerFile(cfgPath, maxPinnedConfigBytes, 0o022, true)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &PinnedConfig{Path: cfgPath, Exists: false, Vars: map[string]string{}}, nil
+		}
+		return nil, fmt.Errorf("pinned config: %w", err)
+	}
+	vars, err := parseEnvReader(cfgPath, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -272,20 +340,6 @@ func ApplyEnvDefaults(values map[string]string, lookup func(string) (string, boo
 	return nil
 }
 
-// LoadAutomationEnv loads optional ENV_FILE or <repoDir>/local/automation.env
-// without overwriting non-empty caller-supplied environment variables.
-func LoadAutomationEnv(repoDir string) error {
-	envFile := os.Getenv("ENV_FILE")
-	if envFile == "" {
-		envFile = filepath.Join(repoDir, "local", "automation.env")
-	}
-	values, err := ParseEnvFile(envFile)
-	if err != nil {
-		return err
-	}
-	return ApplyEnvDefaults(values, os.LookupEnv, os.Setenv)
-}
-
 // AugmentedPath prepends Antigravity, Homebrew, and local bin directories to PATH.
 func AugmentedPath(homeDir, currentPath string) string {
 	var dirs []string
@@ -342,6 +396,79 @@ func ParsePositiveIntEnv(key string, defaultVal int) (int, error) {
 	}
 	if val <= 0 {
 		return 0, fmt.Errorf("invalid %s=%q: must be greater than 0", key, raw)
+	}
+	return val, nil
+}
+
+// ParseNonNegativeIntEnv parses a non-negative integer env var (0 disables) or returns defaultVal if empty.
+func ParseNonNegativeIntEnv(key string, defaultVal int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s=%q: %w", key, raw, err)
+	}
+	if val < 0 {
+		return 0, fmt.Errorf("invalid %s=%q: must be >= 0", key, raw)
+	}
+	return val, nil
+}
+
+// NormalizeStateDirName validates name (or fallback when empty) as a single safe directory segment.
+func NormalizeStateDirName(name, fallback string) (string, error) {
+	val := strings.TrimSpace(name)
+	if val == "" {
+		val = strings.TrimSpace(fallback)
+	}
+	if val == "" {
+		val = DefaultStateDir
+	}
+	if val == "." || val == ".." || strings.ContainsAny(val, `/\`) || !validStateDirNameRE.MatchString(val) {
+		return "", fmt.Errorf("invalid state_dir %q: must be a single safe directory name", val)
+	}
+	return val, nil
+}
+
+// ValidateBranchPrefix validates a git branch prefix and guarantees a trailing slash.
+func ValidateBranchPrefix(prefix string) (string, error) {
+	val := strings.TrimSpace(prefix)
+	if val == "" {
+		return DefaultBranchPrefix, nil
+	}
+	if strings.HasPrefix(val, "/") || strings.HasPrefix(val, "-") || strings.HasPrefix(val, ".") ||
+		strings.Contains(val, "..") || strings.Contains(val, "//") ||
+		strings.Contains(val, "/.") || strings.Contains(val, "./") ||
+		strings.Contains(val, `\`) || !validBranchPrefixRE.MatchString(val) {
+		return "", fmt.Errorf("invalid branch_prefix %q", prefix)
+	}
+	if !strings.HasSuffix(val, "/") {
+		val += "/"
+	}
+	return val, nil
+}
+
+// ValidateReviewerMarkerPrefix validates the HTML comment prefix used for reviewer deduplication markers.
+func ValidateReviewerMarkerPrefix(prefix string) (string, error) {
+	val := strings.TrimSpace(prefix)
+	if val == "" {
+		return DefaultReviewerMarkerPrefix, nil
+	}
+	if !validReviewerMarkerPrefixRE.MatchString(val) {
+		return "", fmt.Errorf("invalid reviewer_marker_prefix %q", prefix)
+	}
+	return val, nil
+}
+
+// ValidateAgentMarker validates a non-empty single-line HTML marker string.
+func ValidateAgentMarker(marker string) (string, error) {
+	val := strings.TrimSpace(marker)
+	if val == "" {
+		return DefaultAgentMarker, nil
+	}
+	if strings.ContainsAny(val, "\r\n") {
+		return "", fmt.Errorf("invalid agent_marker %q: must be a single line", marker)
 	}
 	return val, nil
 }
