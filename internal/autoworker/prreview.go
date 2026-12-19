@@ -57,18 +57,32 @@ type PRReviewGitHubClient interface {
 
 // SelectedPR describes the single pull request chosen for review on this gate tick.
 type SelectedPR struct {
-	Number         int
-	FormattedTitle string
-	HTMLURL        string
-	HeadSHA        string
-	Author         string
-	Round          int
-	MaxRounds      int
-	Mode           string
+	Number                 int
+	FormattedTitle         string
+	HTMLURL                string
+	HeadSHA                string
+	Author                 string
+	Round                  int
+	MaxRounds              int
+	Mode                   string
+	ExistingConversationID string
 }
 
-// InjectReviewLaunchArgs inserts --title=Review PR #<N>: <title> directly after
-// `agentapi new-conversation` and appends target metadata to the prompt after `--`.
+func formatReviewTargetSuffix(sel *SelectedPR) string {
+	target := fmt.Sprintf(
+		"\n\nGate-selected target: PR #%d (head=%s, author=%s, round=%d/%d, mode=%s",
+		sel.Number, sel.HeadSHA, sel.Author, sel.Round, sel.MaxRounds, sel.Mode,
+	)
+	if sel.HTMLURL != "" {
+		target += ", url=" + sel.HTMLURL
+	}
+	target += ")."
+	return target
+}
+
+// InjectReviewLaunchArgs rewrites `agentapi new-conversation` into either:
+//   - `agentapi send-message --as-user [--model=<m>] -- <convID> <prompt>` when sel.ExistingConversationID is set
+//   - `agentapi new-conversation --title=Review PR #<N>[: <title>] ...` otherwise.
 func InjectReviewLaunchArgs(args []string, sel *SelectedPR) []string {
 	out := make([]string, len(args))
 	copy(out, args)
@@ -77,6 +91,42 @@ func InjectReviewLaunchArgs(args []string, sel *SelectedPR) []string {
 	}
 	if filepath.Base(args[0]) != "agentapi" || args[1] != "new-conversation" {
 		return out
+	}
+
+	if convID := strings.TrimSpace(sel.ExistingConversationID); convID != "" && validateConversationID(convID) == nil {
+		model := ""
+		sepIdx := -1
+		for i := 2; i < len(args); i++ {
+			if args[i] == "--" {
+				sepIdx = i
+				break
+			}
+			if strings.HasPrefix(args[i], "--model=") {
+				model = strings.TrimSpace(strings.TrimPrefix(args[i], "--model="))
+			} else if args[i] == "--model" && i+1 < len(args) && args[i+1] != "--" {
+				model = strings.TrimSpace(args[i+1])
+				i++
+			}
+		}
+
+		basePrompt := ""
+		if sepIdx >= 2 && sepIdx+1 < len(args) {
+			basePrompt = args[sepIdx+1]
+		}
+		reuseNote := fmt.Sprintf(
+			"\nRe-reviewing in the existing PR conversation: update the existing review-pr-%d.md artifact in place (bump Rev, verify prior findings against the new head, and move resolved items to the Audit Trail ledger).",
+			sel.Number,
+		)
+		fullPrompt := basePrompt + formatReviewTargetSuffix(sel) + reuseNote
+		if basePrompt == "" {
+			fullPrompt = strings.TrimLeft(fullPrompt, "\n")
+		}
+
+		result := []string{args[0], "send-message", "--as-user"}
+		if model != "" {
+			result = append(result, "--model="+model)
+		}
+		return append(result, "--", convID, fullPrompt)
 	}
 
 	titleArg := fmt.Sprintf("--title=Review PR #%d", sel.Number)
@@ -91,15 +141,7 @@ func InjectReviewLaunchArgs(args []string, sel *SelectedPR) []string {
 	for i := 3; i < len(result); i++ {
 		if result[i] == "--" {
 			if i+1 < len(result) {
-				target := fmt.Sprintf(
-					"\n\nGate-selected target: PR #%d (head=%s, author=%s, round=%d/%d, mode=%s",
-					sel.Number, sel.HeadSHA, sel.Author, sel.Round, sel.MaxRounds, sel.Mode,
-				)
-				if sel.HTMLURL != "" {
-					target += ", url=" + sel.HTMLURL
-				}
-				target += ")."
-				result[i+1] += target
+				result[i+1] += formatReviewTargetSuffix(sel)
 			}
 			break
 		}
@@ -144,8 +186,9 @@ type PRReviewGateOptions struct {
 	Now                func() time.Time
 	GitHubFactory      func(context.Context) (PRReviewGitHubClient, error)
 	CheckQuota         func(context.Context) (*QuotaResult, error)
-	Archive            func(ctx context.Context, convID string) error
-	CleanupWT          func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
+	Archive             func(ctx context.Context, convID string) error
+	InspectConversation func(ctx context.Context, convID string) (*ConversationInfo, error)
+	CleanupWT           func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
 	CmdArgs            []string
 	Stdout             io.Writer
 	Stderr             io.Writer
@@ -453,15 +496,42 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			continue
 		}
 
+		existingConvID := ""
+		if cand := entry.LatestConversationID(); cand != "" && validateConversationID(cand) == nil {
+			existingConvID = cand
+		}
+		if existingConvID != "" && s.opts.InspectConversation != nil {
+			info, err := s.opts.InspectConversation(ctx, existingConvID)
+			if err == nil && info != nil {
+				runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
+				if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
+					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping.\n", pr.Number, existingConvID, runState)
+					continue
+				}
+				if info.Annotations.Archived {
+					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; starting a fresh conversation.\n", pr.Number, existingConvID)
+					existingConvID = ""
+				}
+			} else if err != nil {
+				if IsConversationNotFoundError(err) {
+					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s not found; starting a fresh conversation.\n", pr.Number, existingConvID)
+					existingConvID = ""
+				} else {
+					fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d: %v (reusing via send-message)\n", existingConvID, pr.Number, err)
+				}
+			}
+		}
+
 		return &SelectedPR{
-			Number:         pr.Number,
-			FormattedTitle: FormatIssueTitle(pr.Title),
-			HTMLURL:        pr.HTMLURL,
-			HeadSHA:        headSHA,
-			Author:         pr.User.Login,
-			Round:          round,
-			MaxRounds:      s.maxRounds,
-			Mode:           s.mode,
+			Number:                 pr.Number,
+			FormattedTitle:         FormatIssueTitle(pr.Title),
+			HTMLURL:                pr.HTMLURL,
+			HeadSHA:                headSHA,
+			Author:                 pr.User.Login,
+			Round:                  round,
+			MaxRounds:              s.maxRounds,
+			Mode:                   s.mode,
+			ExistingConversationID: existingConvID,
 		}, nil
 	}
 	return nil, nil
@@ -587,11 +657,15 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	}
 
 	if opts.DryRun {
-		fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would launch reviewer for PR #%d.\n", quota.Summary, selected.Number)
+		if selected.ExistingConversationID != "" {
+			fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would wake existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
+		} else {
+			fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would launch reviewer for PR #%d.\n", quota.Summary, selected.Number)
+		}
 		return nil, false, nil
 	}
 
-	_, alreadyCompleted, err := RecordReviewLaunch(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.Round, st.now)
+	_, alreadyCompleted, err := RecordReviewLaunchWithConversation(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.Round, selected.ExistingConversationID, st.now)
 	if err != nil {
 		return nil, false, fmt.Errorf("record review launch for PR #%d: %w", selected.Number, err)
 	}
@@ -600,6 +674,10 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 		return nil, false, nil
 	}
 
-	fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); launching reviewer for PR #%d.\n", quota.Summary, selected.Number)
+	if selected.ExistingConversationID != "" {
+		fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); waking existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
+	} else {
+		fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); launching reviewer for PR #%d.\n", quota.Summary, selected.Number)
+	}
 	return InjectReviewLaunchArgs(opts.CmdArgs, selected), true, nil
 }

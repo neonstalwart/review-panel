@@ -470,6 +470,13 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		return err
 	}
 
+	var inspectConv func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error)
+	if lsAddr != "" && csrfToken != "" {
+		inspectConv = func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error) {
+			return autoworker.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
+		}
+	}
+
 	launchArgs, shouldLaunch, err := autoworker.RunPRReviewGate(gateCtx, autoworker.PRReviewGateOptions{
 		ReviewsPath:       reviewsPath,
 		RepoDir:           repoDir,
@@ -496,9 +503,10 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		Archive: func(ctx context.Context, convID string) error {
 			return autoworker.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
 		},
-		CmdArgs: cmdArgs,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
+		InspectConversation: inspectConv,
+		CmdArgs:             cmdArgs,
+		Stdout:              os.Stdout,
+		Stderr:              os.Stderr,
 	})
 	cancel()
 	if err != nil && !shouldLaunch {
@@ -620,6 +628,12 @@ func runPRReviewLabelCmd(ctx context.Context, name string, args []string, claim 
 		allowed := autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS"))
 		if err := autoworker.ClaimPRReview(opCtx, gh, *prNum, gh.Owner, allowed); err != nil {
 			return err
+		}
+		if convID := envOrDefault("CONVERSATION_ID", os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); convID != "" {
+			reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, ".review-panel", "pr-reviews.json"))
+			if attachErr := autoworker.AttachReviewConversation(reviewsPath, *prNum, convID); attachErr != nil {
+				fmt.Fprintf(os.Stderr, "warn: pr-review-claim: attach conversation ID for PR #%d: %v\n", *prNum, attachErr)
+			}
 		}
 		fmt.Printf("pr-review: claimed PR #%d (%s)\n", *prNum, autoworker.LabelReviewInProgress)
 		return nil

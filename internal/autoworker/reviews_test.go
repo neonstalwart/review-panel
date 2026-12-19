@@ -368,3 +368,81 @@ func TestDeferReviewBlackoutInterleavedWithRelaunchAndResetOnRegister(t *testing
 		t.Fatalf("expected count reset after RegisterReview, got count=%d err=%v", count, err)
 	}
 }
+
+func TestLatestConversationIDAndLaunchWithConversation(t *testing.T) {
+	var nilEntry *ReviewEntry
+	if got := nilEntry.LatestConversationID(); got != "" {
+		t.Fatalf("nil LatestConversationID = %q, want empty", got)
+	}
+	if got := (&ReviewEntry{PriorConversationIDs: []string{"old-1", " ", "old-2", "  "}}).LatestConversationID(); got != "old-2" {
+		t.Fatalf("fallback LatestConversationID = %q, want old-2", got)
+	}
+	if got := (&ReviewEntry{ConversationID: "cur", PriorConversationIDs: []string{"old-1"}}).LatestConversationID(); got != "cur" {
+		t.Fatalf("active LatestConversationID = %q, want cur", got)
+	}
+
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	t0 := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+
+	if _, _, err := RecordReviewLaunchWithConversation(reviewsPath, 77, "sha77-r1", 1, "bad/id", t0); err == nil {
+		t.Fatal("expected invalid conversation ID error")
+	}
+	if _, err := RegisterReview(reviewsPath, 77, "sha77-r1", 1, "conv-old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RegisterReview(reviewsPath, 77, "sha77-r2", 2, "conv-cur"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reusing conv-cur preserves it in ConversationID and keeps conv-old without duplicating conv-cur.
+	launched, completed, err := RecordReviewLaunchWithConversation(reviewsPath, 77, "sha77-r3", 3, "conv-cur", t0.Add(time.Hour))
+	if err != nil || completed {
+		t.Fatalf("RecordReviewLaunchWithConversation = (%+v, %v, %v)", launched, completed, err)
+	}
+	if launched.ConversationID != "conv-cur" {
+		t.Fatalf("ConversationID = %q, want conv-cur", launched.ConversationID)
+	}
+	if !reflect.DeepEqual(launched.PriorConversationIDs, []string{"conv-old"}) {
+		t.Fatalf("PriorConversationIDs = %v, want [conv-old]", launched.PriorConversationIDs)
+	}
+
+	// Registering the same conv-cur keeps AllConversationIDs deduplicated.
+	reg, err := RegisterReview(reviewsPath, 77, "sha77-r3", 3, "conv-cur")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reg.PriorConversationIDs, []string{"conv-old"}) || !reflect.DeepEqual(reg.AllConversationIDs(), []string{"conv-old", "conv-cur"}) {
+		t.Fatalf("unexpected IDs after register: cur=%q prior=%v", reg.ConversationID, reg.PriorConversationIDs)
+	}
+
+	// AttachReviewConversation fills empty ConversationID on launched entries only.
+	if _, _, err := RecordReviewLaunch(reviewsPath, 78, "sha78-r1", 1, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachReviewConversation(reviewsPath, 78, "conv-78"); err != nil {
+		t.Fatalf("AttachReviewConversation: %v", err)
+	}
+	// Second attach does not overwrite an existing ConversationID.
+	if err := AttachReviewConversation(reviewsPath, 78, "conv-other"); err != nil {
+		t.Fatalf("AttachReviewConversation second: %v", err)
+	}
+	rf, _, err := LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf.Reviews["78"].ConversationID != "conv-78" {
+		t.Fatalf("expected conv-78 preserved, got %q", rf.Reviews["78"].ConversationID)
+	}
+	// Does not overwrite completed entry.
+	if err := AttachReviewConversation(reviewsPath, 77, "conv-new"); err != nil {
+		t.Fatalf("AttachReviewConversation completed: %v", err)
+	}
+	rf, _, err = LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf.Reviews["77"].ConversationID != "conv-cur" {
+		t.Fatalf("expected completed conv-cur untouched, got %q", rf.Reviews["77"].ConversationID)
+	}
+}

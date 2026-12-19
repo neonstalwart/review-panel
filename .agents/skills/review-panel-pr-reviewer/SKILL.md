@@ -49,6 +49,7 @@ Create these repository labels once if they do not exist yet:
 2. Inspect the PR diff (`/opt/homebrew/bin/gh pr diff <N>`), check statuses (`/opt/homebrew/bin/gh pr checks <N>`), and inspect files inside `<REPO_DIR>/.review-panel/review-worktrees/pr-<N>`.
 3. Run the selected `review-panel` workflow in **fast mode** with **`flash` subagents**, strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`).
 4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings.
+   - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and draft review links).
 
 ## 4. Publish According to `PR_REVIEW_MODE`
 

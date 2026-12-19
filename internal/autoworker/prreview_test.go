@@ -201,6 +201,38 @@ func TestInjectReviewLaunchArgs(t *testing.T) {
 	if gotOther := InjectReviewLaunchArgs(other, sel); !reflect.DeepEqual(gotOther, other) {
 		t.Fatalf("non-agentapi modified: %#v", gotOther)
 	}
+
+	// Reusing an existing PR conversation rewrites to agentapi send-message and preserves --model.
+	reuseSel := *sel
+	reuseSel.Round = 2
+	reuseSel.ExistingConversationID = "conv-35"
+
+	gotEq := InjectReviewLaunchArgs(orig, &reuseSel)
+	wantPrefixEq := []string{"/bin/agentapi", "send-message", "--as-user", "--model=gemini-pro-orchestrator-neon", "--", "conv-35"}
+	if len(gotEq) != 7 || !reflect.DeepEqual(gotEq[:6], wantPrefixEq) {
+		t.Fatalf("unexpected send-message args (--model=): %#v", gotEq)
+	}
+	if !strings.Contains(gotEq[6], "PR #35 (head=abc1234, author=neonstalwart, round=2/2, mode=artifact, url=https://github.com/o/r/pull/35)") ||
+		!strings.Contains(gotEq[6], "update the existing review-pr-35.md artifact in place") {
+		t.Fatalf("unexpected reuse prompt: %q", gotEq[6])
+	}
+	if orig[1] != "new-conversation" || orig[4] != "Review prompt" {
+		t.Fatalf("original slice mutated on reuse: %#v", orig)
+	}
+
+	splitModel := []string{"agentapi", "new-conversation", "--model", "flash", "--", "Review prompt"}
+	gotSplit := InjectReviewLaunchArgs(splitModel, &reuseSel)
+	wantPrefixSplit := []string{"agentapi", "send-message", "--as-user", "--model=flash", "--", "conv-35"}
+	if len(gotSplit) != 7 || !reflect.DeepEqual(gotSplit[:6], wantPrefixSplit) {
+		t.Fatalf("unexpected send-message args (--model val): %#v", gotSplit)
+	}
+
+	noModel := []string{"agentapi", "new-conversation", "--", "Review prompt"}
+	gotNoModel := InjectReviewLaunchArgs(noModel, &reuseSel)
+	wantPrefixNoModel := []string{"agentapi", "send-message", "--as-user", "--", "conv-35"}
+	if len(gotNoModel) != 6 || !reflect.DeepEqual(gotNoModel[:5], wantPrefixNoModel) {
+		t.Fatalf("unexpected send-message args (no model): %#v", gotNoModel)
+	}
 }
 
 func TestRunPRReviewGateAuthorAllowlistDraftAndLabelSkipping(t *testing.T) {
@@ -291,7 +323,7 @@ func TestRunPRReviewGateHeadSHADedupIssueCommentsAndForgedMarkers(t *testing.T) 
 		t.Fatalf("unexpected launchArgs: %#v (shouldLaunch=%v)", launchArgs, shouldLaunch)
 	}
 
-	// New head SHA on PR #10 advances to round 2.
+	// New head SHA on PR #10 advances to round 2 and reuses conv-10 via send-message.
 	gh.openPRs = []PullRequestInfo{
 		{Number: 10, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Updated head", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha10-new"}},
 	}
@@ -304,9 +336,234 @@ func TestRunPRReviewGateHeadSHADedupIssueCommentsAndForgedMarkers(t *testing.T) 
 		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
 		CmdArgs:       []string{"agentapi", "new-conversation", "--", "Prompt"},
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(launchArgs[4], "round=2/2") {
-		t.Fatalf("expected round 2/2 for new head SHA, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, launchArgs, err)
+	if err != nil || !shouldLaunch ||
+		len(launchArgs) != 6 ||
+		launchArgs[1] != "send-message" ||
+		launchArgs[4] != "conv-10" ||
+		!strings.Contains(launchArgs[5], "round=2/2") {
+		t.Fatalf("expected round 2/2 reusing conv-10 via send-message, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, launchArgs, err)
 	}
+}
+
+func TestRunPRReviewGateReusesExistingConversationAndHandlesLSStates(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+	quotaOK := func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil }
+	baseCmd := []string{"agentapi", "new-conversation", "--model=gemini-pro-orchestrator-neon", "--", "Review"}
+
+	t.Run("idle conversation reused and preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-1"); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Idle reuse", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+			},
+		}
+		var stdout bytes.Buffer
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			Now:           func() time.Time { return t0 },
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			InspectConversation: func(_ context.Context, convID string) (*ConversationInfo, error) {
+				if convID != "conv-1" {
+					t.Fatalf("unexpected inspect convID %q", convID)
+				}
+				return &ConversationInfo{ID: convID, State: ConversationState{RunState: "RUN_STATE_IDLE"}}, nil
+			},
+			CmdArgs: baseCmd,
+			Stdout:  &stdout,
+		})
+		if err != nil || !shouldLaunch {
+			t.Fatalf("RunPRReviewGate = (shouldLaunch=%v, err=%v)", shouldLaunch, err)
+		}
+		wantPrefix := []string{"agentapi", "send-message", "--as-user", "--model=gemini-pro-orchestrator-neon", "--", "conv-1"}
+		if len(args) != 7 || !reflect.DeepEqual(args[:6], wantPrefix) {
+			t.Fatalf("unexpected args: %#v", args)
+		}
+		if !strings.Contains(stdout.String(), "waking existing reviewer conversation conv-1 for PR #1") {
+			t.Fatalf("expected wake log, got %q", stdout.String())
+		}
+		rf, _, err := LoadReviews(reviewsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := rf.Reviews["1"]
+		if e == nil || e.ConversationID != "conv-1" || len(e.PriorConversationIDs) != 0 || e.Status != ReviewStatusLaunched {
+			t.Fatalf("unexpected persisted entry: %+v", e)
+		}
+	})
+
+	t.Run("busy conversation skipped for next PR", func(t *testing.T) {
+		for _, state := range []string{"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"} {
+			dir := t.TempDir()
+			reviewsPath := filepath.Join(dir, "pr-reviews.json")
+			if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-1"); err != nil {
+				t.Fatal(err)
+			}
+			gh := &fakePRReviewGH{
+				openPRs: []PullRequestInfo{
+					{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Busy PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+					{Number: 2, State: "open", CreatedAt: "2026-12-18T02:00:00Z", Title: "Next PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha2-r1"}},
+				},
+			}
+			var stdout bytes.Buffer
+			args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+				ReviewsPath:   reviewsPath,
+				RepoDir:       dir,
+				RepoOwner:     "owner",
+				MaxRounds:     2,
+				GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+				CheckQuota:    quotaOK,
+				InspectConversation: func(_ context.Context, _ string) (*ConversationInfo, error) {
+					return &ConversationInfo{State: ConversationState{RunState: state}}, nil
+				},
+				CmdArgs: baseCmd,
+				Stdout:  &stdout,
+			})
+			if err != nil || !shouldLaunch {
+				t.Fatalf("state=%s: RunPRReviewGate = (shouldLaunch=%v, err=%v)", state, shouldLaunch, err)
+			}
+			if args[1] != "new-conversation" || args[2] != "--title=Review PR #2: Next PR" {
+				t.Fatalf("state=%s: expected fallback to PR #2, got %#v", state, args)
+			}
+			if !strings.Contains(stdout.String(), "is "+state+"; skipping") {
+				t.Fatalf("state=%s: expected busy skip log, got %q", state, stdout.String())
+			}
+		}
+	})
+
+	t.Run("archived conversation falls back to new-conversation", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-archived"); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Archived PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+			},
+		}
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			InspectConversation: func(_ context.Context, _ string) (*ConversationInfo, error) {
+				return &ConversationInfo{Annotations: ConversationAnnotations{Archived: true}, State: ConversationState{RunState: "RUN_STATE_IDLE"}}, nil
+			},
+			CmdArgs: baseCmd,
+		})
+		if err != nil || !shouldLaunch || args[1] != "new-conversation" {
+			t.Fatalf("expected new-conversation for archived conv, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, args, err)
+		}
+		rf, _, err := LoadReviews(reviewsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := rf.Reviews["1"]
+		if e == nil || e.ConversationID != "" || !reflect.DeepEqual(e.PriorConversationIDs, []string{"conv-archived"}) {
+			t.Fatalf("expected old conv moved to priors, got %+v", e)
+		}
+	})
+
+	t.Run("not found conversation falls back to new-conversation", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-gone"); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Missing conv PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+			},
+		}
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			InspectConversation: func(_ context.Context, _ string) (*ConversationInfo, error) {
+				return nil, &lsHTTPError{StatusCode: 404, Body: "not_found"}
+			},
+			CmdArgs: baseCmd,
+		})
+		if err != nil || !shouldLaunch || args[1] != "new-conversation" {
+			t.Fatalf("expected new-conversation for 404 conv, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, args, err)
+		}
+	})
+
+	t.Run("transient LS error still reuses conversation", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-1"); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Transient error PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+			},
+		}
+		var stderr bytes.Buffer
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			InspectConversation: func(_ context.Context, _ string) (*ConversationInfo, error) {
+				return nil, errors.New("connection refused")
+			},
+			CmdArgs: baseCmd,
+			Stderr:  &stderr,
+		})
+		if err != nil || !shouldLaunch || args[1] != "send-message" || args[5] != "conv-1" {
+			t.Fatalf("expected send-message reuse on transient error, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, args, err)
+		}
+		if !strings.Contains(stderr.String(), "reusing via send-message") {
+			t.Fatalf("expected warning on stderr, got %q", stderr.String())
+		}
+	})
+
+	t.Run("reuses latest prior conversation when active ID empty", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-prior"); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate an earlier launch that cleared ConversationID and moved conv-prior into PriorConversationIDs.
+		if _, _, err := RecordReviewLaunch(reviewsPath, 1, "sha1-r2", 2, t0.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Prior reuse PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+			},
+		}
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			Now:           func() time.Time { return t0 },
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			CmdArgs:       baseCmd,
+		})
+		if err != nil || !shouldLaunch || args[1] != "send-message" || args[5] != "conv-prior" {
+			t.Fatalf("expected send-message reuse of conv-prior, got shouldLaunch=%v args=%#v err=%v", shouldLaunch, args, err)
+		}
+	})
 }
 
 func TestRunPRReviewGateLaunchTrackingCooldownAndAttemptCap(t *testing.T) {

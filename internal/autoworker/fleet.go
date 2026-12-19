@@ -1,13 +1,10 @@
 package autoworker
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -200,73 +197,6 @@ type ConversationInfo struct {
 	Metadata    ConversationMetadata    `json:"metadata"`
 	Annotations ConversationAnnotations `json:"annotations"`
 	State       ConversationState       `json:"state"`
-}
-
-// GetConversation queries ConversationService/GetConversation on the local Antigravity LS.
-func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) (*ConversationInfo, error) {
-	convID = strings.TrimSpace(convID)
-	if convID == "" {
-		return nil, errors.New("empty conversation ID")
-	}
-	if missing := MissingArchiveEnvVars(lsAddr, csrfToken); len(missing) > 0 {
-		return nil, fmt.Errorf("LS unavailable: missing %s", strings.Join(missing, ", "))
-	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
-	}
-
-	bodyBytes, err := json.Marshal(struct {
-		ConversationID string `json:"conversationId"`
-	}{ConversationID: convID})
-	if err != nil {
-		return nil, err
-	}
-
-	base := strings.TrimRight(strings.TrimSpace(lsAddr), "/")
-	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-		base = "http://" + base
-	}
-	endpoint := base + "/product.v1.ConversationService/GetConversation"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	req.Header.Set("x-antigravity-csrf-token", csrfToken)
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		snippet := strings.TrimSpace(string(respBody))
-		if len(snippet) > 512 {
-			snippet = snippet[:512] + "..."
-		}
-		if snippet != "" {
-			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
-		}
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	var wrapped struct {
-		Conversation *ConversationInfo `json:"conversation"`
-	}
-	if err := json.Unmarshal(respBody, &wrapped); err == nil && wrapped.Conversation != nil {
-		return wrapped.Conversation, nil
-	}
-	var direct ConversationInfo
-	if err := json.Unmarshal(respBody, &direct); err != nil {
-		return nil, fmt.Errorf("decode GetConversation response: %w", err)
-	}
-	return &direct, nil
 }
 
 // FleetMember represents one tracked reviewer or worker conversation.

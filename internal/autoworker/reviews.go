@@ -85,6 +85,23 @@ func (e *ReviewEntry) AllConversationIDs() []string {
 	return ids
 }
 
+// LatestConversationID returns the most recent non-empty conversation ID for this PR,
+// preferring ConversationID and falling back to the last entry in PriorConversationIDs.
+func (e *ReviewEntry) LatestConversationID() string {
+	if e == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(e.ConversationID); id != "" {
+		return id
+	}
+	for i := len(e.PriorConversationIDs) - 1; i >= 0; i-- {
+		if id := strings.TrimSpace(e.PriorConversationIDs[i]); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // LoadReviews reads reviewsPath. When the file is missing, it returns an empty
 // ReviewsFile, exists=false, and a nil error.
 func LoadReviews(reviewsPath string) (*ReviewsFile, bool, error) {
@@ -137,6 +154,12 @@ func collectPriorConversationIDs(existing *ReviewEntry, currentConvID string) []
 // When the same headSHA was already completed concurrently, it leaves the completed entry
 // intact and returns alreadyCompleted=true.
 func RecordReviewLaunch(reviewsPath string, pr int, headSHA string, round int, now time.Time) (*ReviewEntry, bool, error) {
+	return RecordReviewLaunchWithConversation(reviewsPath, pr, headSHA, round, "", now)
+}
+
+// RecordReviewLaunchWithConversation records an in-flight review launch attempt atomically
+// under lock while preserving an active conversation ID when reusing an existing PR thread.
+func RecordReviewLaunchWithConversation(reviewsPath string, pr int, headSHA string, round int, convID string, now time.Time) (*ReviewEntry, bool, error) {
 	if pr <= 0 {
 		return nil, false, fmt.Errorf("invalid pr number: %d", pr)
 	}
@@ -146,6 +169,12 @@ func RecordReviewLaunch(reviewsPath string, pr int, headSHA string, round int, n
 	}
 	if round < 1 {
 		return nil, false, fmt.Errorf("invalid review round: %d (must be >= 1)", round)
+	}
+	convID = strings.TrimSpace(convID)
+	if convID != "" {
+		if err := validateConversationID(convID); err != nil {
+			return nil, false, err
+		}
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -175,7 +204,8 @@ func RecordReviewLaunch(reviewsPath string, pr int, headSHA string, round int, n
 		entry = &ReviewEntry{
 			PR:                   pr,
 			HeadSHA:              headSHA,
-			PriorConversationIDs: collectPriorConversationIDs(existing, ""),
+			ConversationID:       convID,
+			PriorConversationIDs: collectPriorConversationIDs(existing, convID),
 			Round:                round,
 			Status:               ReviewStatusLaunched,
 			StartedAt:            now.UTC().Format(time.RFC3339),
@@ -291,6 +321,35 @@ func RegisterReview(reviewsPath string, pr int, headSHA string, round int, convI
 		return nil, err
 	}
 	return entry, nil
+}
+
+// AttachReviewConversation records convID on an in-flight launched review entry
+// when its ConversationID is still empty (e.g., during pr-review-claim) so
+// fleet status/broadcast can reach active reviewers before pr-review-register runs.
+func AttachReviewConversation(reviewsPath string, pr int, convID string) error {
+	if pr <= 0 {
+		return fmt.Errorf("invalid pr number: %d", pr)
+	}
+	convID = strings.TrimSpace(convID)
+	if err := validateConversationID(convID); err != nil {
+		return err
+	}
+	return WithReviewsLock(reviewsPath, func() error {
+		rf, exists, err := LoadReviews(reviewsPath)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		key := strconv.Itoa(pr)
+		entry := rf.Reviews[key]
+		if entry == nil || entry.Status != ReviewStatusLaunched || strings.TrimSpace(entry.ConversationID) != "" {
+			return nil
+		}
+		entry.ConversationID = convID
+		return SaveReviewsAtomic(reviewsPath, rf)
+	})
 }
 
 // ReviewWorktreeBaseDir returns the user-private directory holding detached PR review worktrees.
