@@ -507,11 +507,12 @@ func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, worke
 		b.WriteString("Address the PR feedback:\n")
 	}
 	fmt.Fprintf(&b, "1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n", worktree)
+	b.WriteString("2. Rebase onto `origin/main` (`git fetch origin main && git rebase origin/main`). If conflicts cannot be resolved cleanly, run `git rebase --abort` and post a blocker comment on the PR.\n")
 	if verifyCmd != "" {
-		fmt.Fprintf(&b, "2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push.\n", verifyCmd)
+		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push with `git push --force-with-lease`.\n", verifyCmd)
 	} else {
-		b.WriteString("2. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push.\n")
+		b.WriteString("3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push with `git push --force-with-lease`.\n")
 	}
-	fmt.Fprintf(&b, "3. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.", pr, agentMarker)
+	fmt.Fprintf(&b, "4. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.", pr, agentMarker)
 	return b.String()
 }

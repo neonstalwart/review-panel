@@ -77,9 +77,10 @@ When woken by `review-panel-pr-watcher` for new review comments or failing CI ch
    git fetch origin auto/issue-<N>
    git worktree add .review-panel/worktrees/issue-<N> auto/issue-<N>
    ```
-2. Inspect the new reviews/comments (`/opt/homebrew/bin/gh pr view <PR_NUM> --comments` and `/opt/homebrew/bin/gh api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`/opt/homebrew/bin/gh pr checks <PR_NUM>`).
-3. Make targeted fixes inside `.review-panel/worktrees/issue-<N>`, verify `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push `auto/issue-<N>`.
-4. Post a concise summary reply on the PR ending with `<!-- review-panel-agent -->` so the watcher ignores your own comment:
+2. Rebase onto `origin/main` before applying fixes (`git -C .review-panel/worktrees/issue-<N> fetch origin main && git -C .review-panel/worktrees/issue-<N> rebase origin/main`). If conflicts cannot be resolved cleanly, run `git -C .review-panel/worktrees/issue-<N> rebase --abort` and post a blocker comment on PR `#<PR_NUM>`.
+3. Inspect the new reviews/comments (`/opt/homebrew/bin/gh pr view <PR_NUM> --comments` and `/opt/homebrew/bin/gh api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`/opt/homebrew/bin/gh pr checks <PR_NUM>`).
+4. Make targeted fixes inside `.review-panel/worktrees/issue-<N>`, verify `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push with `git -C .review-panel/worktrees/issue-<N> push --force-with-lease`.
+5. Post a concise summary reply on the PR ending with `<!-- review-panel-agent -->` so the watcher ignores your own comment:
    ```bash
    /opt/homebrew/bin/gh pr comment <PR_NUM> --body "...\n\n<!-- review-panel-agent -->"
    ```

@@ -179,6 +179,7 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 			"command(git diff)",
 			"command(git add)",
 			"command(git commit)",
+			"command(git rebase)",
 			"command(git push)",
 		}
 		grants = append(grants, p.VerifyAccessGrants...)

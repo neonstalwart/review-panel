@@ -643,7 +643,7 @@ func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
 
 	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
 	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "custom-worker", "make test", "<!-- custom-agent -->")
-	if !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") {
+	if !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") || !strings.Contains(prompt, "git rebase origin/main") || !strings.Contains(prompt, "--force-with-lease") {
 		t.Fatalf("unexpected custom wakeup prompt: %q", prompt)
 	}
 	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
