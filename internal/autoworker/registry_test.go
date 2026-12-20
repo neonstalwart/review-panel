@@ -210,11 +210,22 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	if len(reg.Projects) < 2 {
 		t.Fatalf("expected example registry to include at least 2 projects, got %v", SortedProjectNames(&reg))
 	}
-	// Every project in projects.example.json must pass ResolveProject (including identity validation).
+	// Every project in projects.example.json must pass ResolveProject (including identity validation)
+	// and default-disable max_pending_reviews.
 	for _, name := range SortedProjectNames(&reg) {
-		if _, err := ResolveProject(&reg, name, t.TempDir()); err != nil {
+		proj, err := ResolveProject(&reg, name, t.TempDir())
+		if err != nil {
 			t.Fatalf("example project %q failed ResolveProject: %v", name, err)
 		}
+		if proj.MaxPendingReviews != 0 {
+			t.Fatalf("example project %q MaxPendingReviews = %d, want 0", name, proj.MaxPendingReviews)
+		}
+	}
+
+	// Repo-local .autoworker.json default-disables max_pending_reviews.
+	rd, err := LoadRepoDefaults(filepath.Join("..", ".."))
+	if err != nil || rd == nil || rd.MaxPendingReviews == nil || *rd.MaxPendingReviews != 0 {
+		t.Fatalf("repo .autoworker.json MaxPendingReviews = (%+v, %v), want 0", rd, err)
 	}
 
 	// Invalid project config cases.
@@ -257,7 +268,7 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveProject safe: %v", err)
 	}
-	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 5 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir {
+	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || DefaultMaxPendingReviews != 0 || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 5 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir {
 		t.Fatalf("unexpected safe defaults: %+v", proj)
 	}
 }

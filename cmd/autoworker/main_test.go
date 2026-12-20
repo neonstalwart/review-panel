@@ -107,7 +107,7 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	if out, err := run("project", "validate", "--registry", regPath); err != nil || !strings.Contains(out, "validated 2 project") {
 		t.Fatalf("project validate = (%q, %v)", out, err)
 	}
-	if out, err := run("project", "list", "--registry", regPath, "--json"); err != nil || !strings.Contains(out, `"pr_review_mode": "artifact"`) {
+	if out, err := run("project", "list", "--registry", regPath, "--json"); err != nil || !strings.Contains(out, `"pr_review_mode": "artifact"`) || !strings.Contains(out, `"max_pending_reviews": 0`) || !strings.Contains(out, `"max_open_agent_prs": 8`) {
 		t.Fatalf("project list = (%q, %v)", out, err)
 	}
 

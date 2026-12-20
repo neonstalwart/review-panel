@@ -1007,12 +1007,41 @@ func TestRunPRReviewGateBlackoutFlushIdentityAndArchiveExhaustion(t *testing.T) 
 
 
 func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
+	// 1. Default (DefaultMaxPendingReviews == 0) does not throttle even with pending human reviews.
+	defaultDir := t.TempDir()
+	defaultReviews := filepath.Join(defaultDir, ".autoworker", "pr-reviews.json")
+	if _, err := RegisterReview(defaultReviews, 10, "aaa1111", 1, "conv-10"); err != nil {
+		t.Fatal(err)
+	}
+	defaultGH := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 10, State: "open", CreatedAt: "2026-12-19T01:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 14, State: "open", CreatedAt: "2026-12-19T02:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 16, State: "open", CreatedAt: "2026-12-19T03:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "rrr1616"}},
+		},
+	}
+	var stdout bytes.Buffer
+	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:       defaultReviews,
+		RepoDir:           defaultDir,
+		StateDir:          ".autoworker",
+		RepoOwner:         "owner",
+		MaxPendingReviews: DefaultMaxPendingReviews,
+		Mode:              "artifact",
+		GitHubFactory:     func(context.Context) (PRReviewGitHubClient, error) { return defaultGH, nil },
+		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		CleanupWT:         func(context.Context, string, int, io.Writer) {},
+		CmdArgs:           []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:            &stdout,
+	})
+	if err != nil || !shouldLaunch || !strings.Contains(stdout.String(), "selected PR #16 (round 1/5") {
+		t.Fatalf("default cap = (shouldLaunch=%v, stdout=%q, err=%v)", shouldLaunch, stdout.String(), err)
+	}
+
+	// 2. Opt-in MaxPendingReviews=2 with only round 1 eligible archives merged #12 and skips #16 with 0 quota calls.
 	dir := t.TempDir()
 	reviewsPath := filepath.Join(dir, ".autoworker", "pr-reviews.json")
 	if _, err := RegisterReview(reviewsPath, 10, "aaa1111", 1, "conv-10"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RegisterReview(reviewsPath, 11, "old1111", 1, "conv-11"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RegisterReview(reviewsPath, 12, "merged12", 1, "conv-12"); err != nil {
@@ -1025,11 +1054,11 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 
 	gh := &fakePRReviewGH{
 		openPRs: []PullRequestInfo{
-			{Number: 10, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
-			{Number: 11, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new1111"}}, // updated SHA -> not waiting on human
-			{Number: 13, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "lan1313"}}, // non-completed
-			{Number: 14, State: "open", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
-			{Number: 15, State: "open", Draft: true, User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "drf1515"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 10, State: "open", CreatedAt: "2026-12-19T01:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 13, State: "open", CreatedAt: "2026-12-19T02:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "lan1313"}}, // non-completed, in cooldown
+			{Number: 14, State: "open", CreatedAt: "2026-12-19T03:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 15, State: "open", CreatedAt: "2026-12-19T04:00:00Z", Draft: true, User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "drf1515"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 16, State: "open", CreatedAt: "2026-12-19T05:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "rrr1616"}},
 		},
 		prsByNum: map[int]*PullRequestInfo{
 			12: {Number: 12, State: "closed", Merged: true, MergedAt: "2026-12-19T00:00:00Z"},
@@ -1039,8 +1068,8 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 	// CountPendingHumanReviews should be 2: PR #10 (completed same SHA) and PR #14 (needs-human-review).
 	var archived []string
 	quotaCalls := 0
-	var stdout bytes.Buffer
-	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+	stdout.Reset()
+	_, shouldLaunch, err = RunPRReviewGate(context.Background(), PRReviewGateOptions{
 		ReviewsPath:       reviewsPath,
 		RepoDir:           dir,
 		StateDir:          ".autoworker",
@@ -1069,21 +1098,20 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 	if !reflect.DeepEqual(archived, []string{"conv-12"}) {
 		t.Fatalf("expected merged PR #12 archived even while throttled, got %v", archived)
 	}
-	if !strings.Contains(stdout.String(), "pr-review-gate: 2/2 pending reviews waiting on human; skipping.") {
+	if !strings.Contains(stdout.String(), "pr-review-gate: 2/2 pending reviews waiting on human; skipping new (round 1) reviews.") {
 		t.Fatalf("unexpected stdout: %q", stdout.String())
 	}
 
-	// Cap=3 allows launching PR #11 (updated SHA).
+	// 3. Cap=3 (below cap 2 < 3) allows launching round 1 PR #16.
 	stdout.Reset()
 	_, shouldLaunch, err = RunPRReviewGate(context.Background(), PRReviewGateOptions{
-		ReviewsPath:          reviewsPath,
-		RepoDir:              dir,
-		StateDir:             ".autoworker",
-		RepoOwner:            "owner",
-		ReviewerMarkerPrefix: "custom-reviewer",
-		MaxPendingReviews:    3,
-		Mode:                 "artifact",
-		GitHubFactory:        func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		ReviewsPath:       reviewsPath,
+		RepoDir:           dir,
+		StateDir:          ".autoworker",
+		RepoOwner:         "owner",
+		MaxPendingReviews: 3,
+		Mode:              "artifact",
+		GitHubFactory:     func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
 		CheckQuota: func(context.Context) (*QuotaResult, error) {
 			quotaCalls++
 			return &QuotaResult{OK: true, Summary: "ok"}, nil
@@ -1095,8 +1123,95 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 	if err != nil || !shouldLaunch || quotaCalls != 1 {
 		t.Fatalf("below cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
 	}
-	if !strings.Contains(stdout.String(), "selected PR #11") {
-		t.Fatalf("expected PR #11 selected, got %q", stdout.String())
+	if !strings.Contains(stdout.String(), "selected PR #16 (round 1/5") {
+		t.Fatalf("expected PR #16 selected, got %q", stdout.String())
+	}
+}
+
+func TestRunPRReviewGatePendingCapNeverGatesReReviews(t *testing.T) {
+	// Opt-in MaxPendingReviews=2 skips older round 1 PR #9 but still launches round 2 PR #11 (updated SHA).
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".autoworker", "pr-reviews.json")
+	if _, err := RegisterReview(reviewsPath, 10, "aaa1111", 1, "conv-10"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RegisterReview(reviewsPath, 11, "old1111", 1, "conv-11"); err != nil {
+		t.Fatal(err)
+	}
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 9, State: "open", CreatedAt: "2026-12-19T00:30:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "r1_9999"}},
+			{Number: 10, State: "open", CreatedAt: "2026-12-19T01:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 11, State: "open", CreatedAt: "2026-12-19T02:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new1111"}},
+			{Number: 14, State: "open", CreatedAt: "2026-12-19T03:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
+		},
+	}
+	quotaCalls := 0
+	var stdout bytes.Buffer
+	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:       reviewsPath,
+		RepoDir:           dir,
+		StateDir:          ".autoworker",
+		RepoOwner:         "owner",
+		MaxPendingReviews: 2,
+		Mode:              "artifact",
+		GitHubFactory:     func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+	})
+	if err != nil || !shouldLaunch || quotaCalls != 1 {
+		t.Fatalf("round 2 from state = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+	if !strings.Contains(stdout.String(), "selected PR #11 (round 2/5") {
+		t.Fatalf("expected PR #11 (round 2/5) selected over round 1 PR #9, got %q", stdout.String())
+	}
+
+	// Round 2 inferred purely from trusted GitHub reviewer markers (no local pr-reviews.json entry) is also never gated.
+	markerDir := t.TempDir()
+	markerReviews := filepath.Join(markerDir, ".autoworker", "pr-reviews.json")
+	if _, err := RegisterReview(markerReviews, 10, "aaa1111", 1, "conv-10"); err != nil {
+		t.Fatal(err)
+	}
+	markerGH := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 9, State: "open", CreatedAt: "2026-12-19T00:30:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "r1_9999"}},
+			{Number: 10, State: "open", CreatedAt: "2026-12-19T01:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 14, State: "open", CreatedAt: "2026-12-19T02:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "hhh1414"}, Labels: []Label{{Name: "needs-human-review"}}},
+			{Number: 17, State: "open", CreatedAt: "2026-12-19T03:00:00Z", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new1717"}},
+		},
+		comments: map[int][]Comment{
+			17: {{ID: 1, User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: FormatReviewerMarker("custom-reviewer", "old1717", 1)}},
+		},
+	}
+	quotaCalls = 0
+	stdout.Reset()
+	_, shouldLaunch, err = RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:          markerReviews,
+		RepoDir:              markerDir,
+		StateDir:             ".autoworker",
+		RepoOwner:            "owner",
+		ReviewerMarkerPrefix: "custom-reviewer",
+		MaxPendingReviews:    2,
+		Mode:                 "artifact",
+		GitHubFactory:        func(context.Context) (PRReviewGitHubClient, error) { return markerGH, nil },
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+	})
+	if err != nil || !shouldLaunch || quotaCalls != 1 {
+		t.Fatalf("round 2 from marker = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+	if !strings.Contains(stdout.String(), "selected PR #17 (round 2/5") {
+		t.Fatalf("expected PR #17 (round 2/5) selected over round 1 PR #9, got %q", stdout.String())
 	}
 }
 
