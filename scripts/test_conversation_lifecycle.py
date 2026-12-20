@@ -383,31 +383,37 @@ class LifecycleHelpersTest(unittest.TestCase):
                 lc.call_service("http://127.0.0.1:4242", "tok", "ListConversations", {}, max_bytes=64)
 
     def test_sync_conversation_bare_title_skips_auto_archive(self):
-        calls, proxy_args = [], []
-        fake_proxy, fake_opener = make_fake_opener(
-            calls,
-            proxy_args,
-            "tok",
-            get_resp={"metadata": {"tags": ["review-panel:auto"]}, "annotations": {"title": "🔴"}, "state": {"summary": "  "}},
-        )
-        result = {"updated": False, "archived": False, "errors": []}
-        with mock.patch.object(urllib.request, "ProxyHandler", fake_proxy), \
-             mock.patch.object(urllib.request, "build_opener", fake_opener):
-            ok = lc._sync_conversation(
-                "http://127.0.0.1:4242",
-                "tok",
-                "conv-1",
-                "clean",
-                "",
-                "auto",
-                False,
-                False,
-                result,
-            )
-        self.assertTrue(ok)
-        self.assertFalse(result["archived"])
-        # Only tags added (no title, no archived=True).
-        self.assertEqual(calls[1][1]["annotations"], {"tags": ["review-panel"]})
+        for raw_title, target_state in (("🔴", "clean"), ("🟢", "caution")):
+            with self.subTest(raw_title=raw_title, target_state=target_state):
+                calls, proxy_args = [], []
+                fake_proxy, fake_opener = make_fake_opener(
+                    calls,
+                    proxy_args,
+                    "tok",
+                    get_resp={
+                        "metadata": {"tags": ["review-panel:auto"]},
+                        "annotations": {"title": raw_title},
+                        "state": {"summary": "  "},
+                    },
+                )
+                result = {"updated": False, "archived": False, "errors": []}
+                with mock.patch.object(urllib.request, "ProxyHandler", fake_proxy), \
+                     mock.patch.object(urllib.request, "build_opener", fake_opener):
+                    ok = lc._sync_conversation(
+                        "http://127.0.0.1:4242",
+                        "tok",
+                        "conv-1",
+                        target_state,
+                        "",
+                        "auto",
+                        False,
+                        False,
+                        result,
+                    )
+                self.assertTrue(ok)
+                self.assertFalse(result["archived"])
+                # Only tags added (no title, no archived=True).
+                self.assertEqual(calls[1][1]["annotations"], {"tags": ["review-panel"]})
 
     def test_sync_conversation_catches_http_exception(self):
         calls, proxy_args = [], []

@@ -373,10 +373,14 @@ def _sync_conversation(
         }
         # Only auto-archive immediately when a non-empty updated title is available;
         # otherwise keep alignment with internal/autoworker/lifecycle.go.
-        should_archive = (not no_auto_archive) and is_auto_archive_eligible(
-            synthetic_conv,
-            effective_state=target_state if new_title else None,
-            check_run_state=False,
+        should_archive = (
+            bool(new_title)
+            and (not no_auto_archive)
+            and is_auto_archive_eligible(
+                synthetic_conv,
+                effective_state=target_state,
+                check_run_state=False,
+            )
         )
 
         patch: dict = {}
