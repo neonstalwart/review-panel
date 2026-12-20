@@ -195,3 +195,69 @@ func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfT
 	}
 	return &direct, nil
 }
+
+// ListConversationsRequest filters ConversationService/ListConversations requests.
+type ListConversationsRequest struct {
+	PageSize             int      `json:"pageSize,omitempty"`
+	PageToken            string   `json:"pageToken,omitempty"`
+	ProjectID            string   `json:"projectId,omitempty"`
+	ParentConversationID *string  `json:"parentConversationId,omitempty"`
+	Tags                 []string `json:"tags,omitempty"`
+	IncludeArchived      bool     `json:"includeArchived"`
+}
+
+// ListConversationsResponse captures ConversationService/ListConversations responses.
+type ListConversationsResponse struct {
+	Conversations []ConversationInfo `json:"conversations"`
+	NextPageToken string             `json:"nextPageToken,omitempty"`
+}
+
+// ConversationAnnotationsUpdate represents a partial update to Conversation.annotations.
+// Nil/empty fields are omitted so existing values are preserved.
+type ConversationAnnotationsUpdate struct {
+	Title    *string  `json:"title,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Archived *bool    `json:"archived,omitempty"`
+	Pinned   *bool    `json:"pinned,omitempty"`
+	Starred  *bool    `json:"starred,omitempty"`
+}
+
+// ListConversations queries ConversationService/ListConversations on the local Antigravity LS.
+func ListConversations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken string, req ListConversationsRequest) (*ListConversationsResponse, error) {
+	respBody, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "ListConversations", req)
+	if err != nil {
+		var missingErr *missingLSEnvError
+		if errors.As(err, &missingErr) {
+			return nil, fmt.Errorf("LS unavailable: %w", err)
+		}
+		return nil, err
+	}
+	var out ListConversationsResponse
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return nil, fmt.Errorf("decode ListConversations response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateConversationAnnotations partially updates annotations on convID via ConversationService/UpdateConversation.
+func UpdateConversationAnnotations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, annotations ConversationAnnotationsUpdate) error {
+	convID = strings.TrimSpace(convID)
+	if err := validateConversationID(convID); err != nil {
+		return err
+	}
+	payload := struct {
+		ConversationID string                        `json:"conversationId"`
+		Annotations    ConversationAnnotationsUpdate `json:"annotations"`
+	}{
+		ConversationID: convID,
+		Annotations:    annotations,
+	}
+	if _, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "UpdateConversation", payload); err != nil {
+		var missingErr *missingLSEnvError
+		if errors.As(err, &missingErr) {
+			return fmt.Errorf("LS unavailable: %w", err)
+		}
+		return err
+	}
+	return nil
+}

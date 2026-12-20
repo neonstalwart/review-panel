@@ -22,8 +22,15 @@ Determine:
    - `publish`: push confirmed findings to GitHub PR via [surfaces/github-pr.md](./surfaces/github-pr.md).
 4. **Speed preference:** If the user asks for a quick/fast/lightweight pass, use a faster model (`flash` in Antigravity) for subagents; otherwise inherit the active model.
 5. **Active surface:**
-   - **Antigravity IDE / App** (interactive UI with an artifact pane — not merely `<appDataDir>/brain/<conversation-id>` existing, since `agy` CLI/TUI also exposes that directory): use [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md).
+   - **Antigravity IDE / App** (interactive UI with an artifact pane — not merely `<appDataDir>/brain/<conversation-id>` existing, since `agy` CLI/TUI also exposes that directory): use [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) and set lifecycle state to `⏳` (`--state running`) via [conversation-lifecycle.md](./conversation-lifecycle.md) (non-fatal; no-op on `agy` TUI/CLI).
    - **`agy` TUI / CLI** (terminal or headless print/automation runs): use [surfaces/tui-cli.md](./surfaces/tui-cli.md).
+
+### Clarification-Pause Protocol (`❓`)
+
+In Step 1–2 only, if target, scope, or key trade-offs are genuinely ambiguous:
+- **Never** pause in headless/automated runs (such as `agy` CLI/TUI or `review-panel-pr-reviewer`), and **never** pause for code/doc `❓ Question` findings (which stay inside the review artifact).
+- On Antigravity: set the conversation prefix to `❓` (`--state clarify`) via [conversation-lifecycle.md](./conversation-lifecycle.md), ask via `ask_question` (2–4 options with a `(Recommended)` default, or plain text if open-ended), and end the turn. On user reply, flip prefix back to `⏳` (`--state running`) and resume.
+- `❓` is strictly for ambiguous scope/intent; `✋` (`--state approval`) is strictly for confirming side-effecting actions (e.g., GitHub PR `publish` dry-run).
 
 ## Step 2: Gather Context Packet (Read-Only)
 
@@ -108,12 +115,13 @@ Before accepting any finding into synthesis:
 ## Step 6: Render to Active Surface
 
 Format and deliver the synthesized review using the matching surface adapter:
-- Antigravity → [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) — write `review-<slug>.md`, then sync the current conversation title prefix with the artifact's recommendation tier (non-fatal if `ConversationService` is unavailable).
-- `agy` TUI/CLI → [surfaces/tui-cli.md](./surfaces/tui-cli.md) *(no conversation title mutation)*.
+- Antigravity → [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) — write `review-<slug>.md`, then sync the conversation lifecycle prefix (`🔴`/`⚠️`/`🟡`/`🟢`) and run `--archive-sweep` per [conversation-lifecycle.md](./conversation-lifecycle.md) (non-fatal if `ConversationService` is unavailable).
+- `agy` TUI/CLI → [surfaces/tui-cli.md](./surfaces/tui-cli.md) *(no conversation title or lifecycle mutation)*.
 
 ## Step 7: Iterate & Optional PR Publishing
 
 When the user follows up on an existing review:
+- On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](./conversation-lifecycle.md) when starting `iterate` or `publish` (non-fatal; no-op on `agy` TUI/CLI).
 - Update finding statuses (`Open`, `Approved to publish`, `Deferred`, `Dismissed`, `Resolved`, `Published`) in place without losing stable IDs. When marking a `blocker` or `high` finding `Deferred`, record a brief rationale or tracking reference rather than silently dropping it.
-- On living-artifact surfaces (Antigravity), move non-active findings (`Resolved`, `Published`, `Deferred`, `Dismissed`) out of the active triage view into the collapsed `Audit Trail → Closed & Deferred Findings` ledger, recompute checklists/active counts from the action queue and verdict/risk/health from the unresolved risk set, prepend a 1-line entry to `Revision Log`, and update the conversation title indicator prefix in place per [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) (non-fatal if unavailable).
-- Only invoke [surfaces/github-pr.md](./surfaces/github-pr.md) when the user explicitly asks to publish or draft a GitHub PR review. After publishing on Antigravity, apply the living-artifact and conversation title prefix update above.
+- On living-artifact surfaces (Antigravity), move non-active findings (`Resolved`, `Published`, `Deferred`, `Dismissed`) out of the active triage view into the collapsed `Audit Trail → Closed & Deferred Findings` ledger, recompute checklists/active counts from the action queue and verdict/risk/health from the unresolved risk set, prepend a 1-line entry to `Revision Log`, and sync the conversation lifecycle prefix (`✅` only when all findings are `Resolved`/`Dismissed` with 0 unresolved risk; reviews with remaining `Published` risk stay at `🔴`/`⚠️`/`🟡`) plus `--archive-sweep` per [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) and [conversation-lifecycle.md](./conversation-lifecycle.md) (non-fatal if unavailable).
+- Only invoke [surfaces/github-pr.md](./surfaces/github-pr.md) when the user explicitly asks to publish or draft a GitHub PR review. After publishing on Antigravity, apply the living-artifact and conversation lifecycle update above.

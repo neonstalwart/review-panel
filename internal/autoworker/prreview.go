@@ -202,6 +202,7 @@ type PRReviewGateOptions struct {
 	GitHubFactory        func(context.Context) (PRReviewGitHubClient, error)
 	CheckQuota           func(context.Context) (*QuotaResult, error)
 	Archive              func(ctx context.Context, convID string) error
+	ArchiveSweep         func(ctx context.Context) (*ArchiveSweepResult, error)
 	InspectConversation  func(ctx context.Context, convID string) (*ConversationInfo, error)
 	CleanupWT            func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
 	CmdArgs              []string
@@ -693,6 +694,24 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 
 	if err := st.archiveClosedReviews(ctx, rf, openByNum); err != nil {
 		return nil, false, err
+	}
+	if opts.ArchiveSweep != nil {
+		sweepRes, sweepErr := opts.ArchiveSweep(ctx)
+		if sweepErr != nil {
+			fmt.Fprintf(stderr, "warn: pr-review-gate: archive sweep failed: %v\n", sweepErr)
+		}
+		if sweepRes != nil {
+			for _, msg := range sweepRes.Errors {
+				fmt.Fprintf(stderr, "warn: pr-review-gate: archive sweep: %s\n", msg)
+			}
+			if len(sweepRes.Swept) > 0 {
+				if opts.DryRun {
+					fmt.Fprintf(stdout, "DRY_RUN: archive sweep would archive %d finished auto conversation(s): %s\n", len(sweepRes.Swept), strings.Join(sweepRes.Swept, ", "))
+				} else {
+					fmt.Fprintf(stdout, "pr-review-gate: archive sweep archived %d finished auto conversation(s).\n", len(sweepRes.Swept))
+				}
+			}
+		}
 	}
 
 	if untilStr := strings.TrimSpace(rf.BlackoutUntil); untilStr != "" {

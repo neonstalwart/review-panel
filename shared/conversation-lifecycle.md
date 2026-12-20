@@ -1,0 +1,74 @@
+# Antigravity Conversation Lifecycle
+
+Centralized protocol for tracking live `review-panel` workflow state, origin tagging, and safe auto-archiving on Antigravity IDE/App via `ConversationService` and the deployed helper [conversation-lifecycle.py](./scripts/conversation-lifecycle.py).
+
+## Scope & Failure Handling
+
+- **Antigravity surface only:** Strictly a no-op on `agy` TUI/CLI or whenever `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is unset or empty (and skips single-conversation updates when `ANTIGRAVITY_CONVERSATION_ID` is unset or empty).
+- **Non-fatal:** Run title/tag/archive hooks **after** primary artifacts or state writes so `ConversationService` errors can never block or abort a review.
+- **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `conversation-lifecycle.py` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
+
+## Single-Slot Prefix Precedence
+
+Every review conversation carries at most **one** leading lifecycle indicator prefix (updated in place without stacking or clobbering unrelated emojis or base titles). Precedence top-to-bottom:
+
+| Precedence | Canonical `--state` | Prefix | Meaning / Trigger | Auto-Archive Eligible? |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `running` | `⏳` | Panel, `iterate`, or `publish` actively running; no user action needed. | No |
+| 2 | `clarify` | `❓` | Paused in Step 1–2 for genuine scope/intent ambiguity via `ask_question`. | No |
+| 3 | `approval` | `✋` | Awaiting explicit user confirmation for a side-effecting action (e.g., PR `publish` dry-run). | No |
+| 4 | `caution` | `🔴` | `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unresolved `Published`/`Deferred` risk). | No |
+| 5 | `degraded` | `⚠️` | Degraded panel (`Incomplete` / missing persona; wins over `warning`/`clean`/`done`). | No |
+| 6 | `warning` | `🟡` | `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or unresolved `Published`/`Deferred` `blocker`/`high` finding. | No |
+| 7 | `clean` | `🟢` | `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (complete panel only). | Yes (`review-panel:auto` only) |
+| 8 | `done` | `✅` | All findings resolved/closed (`Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
+
+After `publish`, reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` waiting on the author) remain `🔴`, `⚠️`, or `🟡` rather than transitioning to `✅`. Transition to `✅` (`done`) only when zero unresolved risk remains.
+
+## Clarification-Pause Protocol (`❓`)
+
+- **When to pause:** Only in Step 1–2 when target, scope, or trade-offs are genuinely ambiguous.
+- **When NOT to pause:** Never in headless or automated runs (such as `agy` CLI/TUI or `review-panel-pr-reviewer`), and never for code/doc `❓ Question` findings (which stay inside the review artifact).
+- **Distinction from `✋`:** `❓` is strictly for ambiguous scope/intent; `✋` is strictly for confirming side-effecting actions (e.g., GitHub PR `publish` dry-run confirmation).
+- **Flow on Antigravity:**
+  1. Set prefix to `❓` (`--state clarify`).
+  2. Ask via `ask_question` (2–4 options with a `(Recommended)` default, or plain text if open-ended).
+  3. End the turn.
+  4. On user reply, flip prefix back to `⏳` (`--state running`) and resume.
+
+## Tag Taxonomy & Discovery
+
+- Every review conversation carries the root tag `"review-panel"` plus one origin tag:
+  - `"review-panel:manual"` — interactive user-started review conversations (added to `annotations.tags` on the first lifecycle hook, merging with and preserving all existing tags).
+  - `"review-panel:auto"` — automated review conversations (set via `CreateConversation` `tags` in `metadata.tags` and/or `annotations.tags`).
+- Existing `annotations.tags` are always preserved in order. `"review-panel:manual"` always wins over `"review-panel:auto"` and is never downgraded.
+- If the required tags are already present across `metadata.tags` and `annotations.tags`, `annotations.tags` is omitted from `UpdateConversation`.
+
+## Auto-Archive Rules
+
+- **Immediate archive (`0` delay):** When an eligible `review-panel:auto` conversation transitions to `clean` (`🟢`) or `done` (`✅`), archive it immediately by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update).
+- **Protected (never auto-archived):**
+  - `annotations.pinned: true` or `annotations.starred: true`
+  - Any state higher than `clean`/`done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
+  - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during `--archive-sweep`
+  - All `"review-panel:manual"` and untagged conversations (never match by emoji or title alone)
+- **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `🟢` or `✅`. Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `autoworker`.
+
+## Command Reference
+
+Invoke the deployed helper via one prefix-matchable command:
+
+```bash
+python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <state> [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--dry-run] [--json]
+```
+
+Common transitions:
+
+- Start / resume manual review: `--state running` (defaults origin to `manual` if untagged)
+- Start automated PR review: `--state running --origin auto`
+- Pause for ambiguous scope/intent (interactive only): `--state clarify`
+- Wait for PR publish confirmation: `--state approval`
+- Complete / sync artifact tier: `--state <caution|degraded|warning|clean|done> --archive-sweep`
+- Periodic sweep only: `--archive-sweep`
+
+Fallback title rule: `--fallback-title` is used only when both `annotations.title` and `state.summary` are empty. Restrict values to `[A-Za-z0-9 .:_/#-]+` (e.g., `Review: PR #42`, `Audit: review-panel`), omit it for untrusted PR text, and never write a bare emoji with no base title.

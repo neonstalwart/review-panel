@@ -14,12 +14,12 @@ Choose `<slug>` from the target and strictly sanitize to `[a-z0-9-]+` (strip `/`
 
 Maintain **one living artifact per target**: on `iterate` or `publish`, update the existing `review-<slug>.md` in place rather than creating duplicate files. Keep top-of-file triage sections synced to current actionable state; record historical outcomes and revision history inside the collapsed **Audit Trail** at the bottom.
 
-On initial artifact creation (`Rev 1`) and every subsequent `iterate` or `publish` update, sync the current Antigravity conversation title prefix to match the artifact's recommendation banner per **Conversation Title Indicator** below (Antigravity surface only; non-fatal if unavailable).
+On initial artifact creation (`Rev 1`) and every subsequent `iterate` or `publish` update, sync the current Antigravity conversation lifecycle state and title prefix per **Conversation Lifecycle Sync** below (Antigravity surface only; non-fatal if unavailable).
 
 ## Visual & Density Conventions
 
 ### Verdict / Health Alert Banner
-Place **one** GFM alert immediately below the compact metadata strip (and mirror its tier icon as the conversation title prefix per **Conversation Title Indicator**). Evaluate rules top-to-bottom from the **unresolved risk set** and use the **first** match:
+Place **one** GFM alert immediately below the compact metadata strip (and mirror its tier icon via **Conversation Lifecycle Sync**). Evaluate rules top-to-bottom from the **unresolved risk set** and use the **first** match:
 1. `> [!CAUTION]` (title prefix `🔴`) — `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (wins even when degraded; include a `⚠️ Degraded panel: <missing persona>` line inside the banner).
 2. `> [!IMPORTANT]` (title prefix `⚠️`) — Degraded panel (`Incomplete` / missing persona; forbids `🟢 Tip` banner, `🟢` title prefix, `Approve`, and `🟢 Healthy`).
 3. `> [!WARNING]` (title prefix `🟡`) — `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or any unresolved `Published`/`Deferred` `blocker` or `high` finding.
@@ -228,84 +228,28 @@ flowchart LR
    - Per [orchestrator.md](../orchestrator.md), when marking a `blocker` or `high` finding `Deferred`, always record a brief rationale or tracking reference.
    - Before publishing a compact `🔵 Low`/`❓ Question` item or reopening a ledgered finding, re-read and re-verify the cited source/diff rather than relying solely on the summary row.
 4. **Bump revision & metadata:** Increment `Rev <N>`, update the `Updated` timestamp, prepend a 1-line reverse-chronological entry to `Revision Log (Rev <N>)`, and refresh `ArtifactMetadata.Summary`.
-5. **Sync conversation title prefix:** After saving the updated artifact, refresh the Antigravity conversation title prefix in place per **Conversation Title Indicator** so any change in Verdict, Risk, Overall Health, or degraded status is reflected without stacking prefixes or clobbering the base title.
+5. **Sync conversation lifecycle state:** After saving the updated artifact, refresh the Antigravity conversation lifecycle prefix and run `--archive-sweep` per **Conversation Lifecycle Sync** so any change in Verdict, Risk, Overall Health, degraded status, or full resolution (`✅`) is reflected without stacking prefixes or clobbering the base title.
 
-## Conversation Title Indicator
+## Conversation Lifecycle Sync
 
-- **When & scope:** Run immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update so title-sync errors can never block or abort the artifact write. Strictly scoped to the Antigravity surface: no-op on `agy` TUI/CLI or whenever any of `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, or `ANTIGRAVITY_CONVERSATION_ID` is unset or empty.
-- **Indicator mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above — the single source of truth for unresolved-risk and degraded-panel evaluation precedence):
+All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and [conversation-lifecycle.py](../scripts/conversation-lifecycle.py).
 
-| Priority | Prefix | Banner Tier |
-| :--- | :--- | :--- |
-| 1 | `🔴` | `🔴 Caution banner` |
-| 2 | `⚠️` | `🟣 Important banner` |
-| 3 | `🟡` | `🟡 Warning banner` |
-| 4 | `🟢` | `🟢 Tip banner` |
+- **When to run:** Immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars).
+- **Banner-to-state mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above):
 
-- **In-place update rules (`ConversationService`, per the built-in `conversations` skill):**
-  - Query `GetConversation` for `ANTIGRAVITY_CONVERSATION_ID` (handling both direct `Conversation` and wrapped `{"conversation": ...}` responses) with headers `Content-Type: application/json`, `Connect-Protocol-Version: 1`, and `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`.
-  - Resolve the base title from `annotations.title`, falling back to `state.summary` when `annotations.title` is empty (or consists solely of a prior indicator), and only if both are empty to an optional short trusted target label restricted to `[A-Za-z0-9 .:_/#-]+` (e.g., `Review: PR #42`, `Audit: review-panel`). Pass `''` whenever the label contains quotes or shell metacharacters, and never interpolate raw untrusted PR text into shell/JSON. Never write a bare emoji with no base title.
-  - Strip any leading review-panel indicator prefix(es) (`🔴`, `🟡`, `🟢`, `⚠️`, or bare `⚠` without `\ufe0f`, plus surrounding whitespace) while preserving unrelated emojis and the rest of the title intact, then prepend `<indicator> `.
-  - Skip `UpdateConversation` if `annotations.title` already equals `<indicator> <base>`. Otherwise call `UpdateConversation` with only `{"conversationId": ..., "annotations": {"title": "<indicator> <base>"}}` so all other annotations (`pinned`, `starred`, `archived`, `tags`, `conversationGroupId`) are preserved.
-- **Sandbox & non-fatal failure handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the title-sync command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined unsandboxed prompt) as **non-fatal** and proceed to the chat reply.
+| Priority | Banner Tier | `--state` | Prefix |
+| :--- | :--- | :--- | :--- |
+| 1 | `🔴 Caution banner` | `caution` | `🔴` |
+| 2 | `🟣 Important banner` | `degraded` | `⚠️` |
+| 3 | `🟡 Warning banner` | `warning` | `🟡` |
+| 4 | `🟢 Tip banner` (0 unresolved findings, complete panel) | `clean` | `🟢` |
+| 5 | All findings `Resolved`/`Dismissed` after `iterate`/`publish` (0 unresolved risk) | `done` | `✅` |
+
+- Reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` awaiting author fixes) stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`) rather than transitioning to `done` (`✅`).
+- Invoke:
 
 ```bash
-python3 - '<🔴|⚠️|🟡|🟢>' '<optional [A-Za-z0-9 .:_/#-]+ fallback or empty>' <<'PY'
-import json, os, re, sys, urllib.request
-
-indicator = sys.argv[1] if len(sys.argv) > 1 else ""
-fallback = sys.argv[2] if len(sys.argv) > 2 else ""
-addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip().rstrip("/")
-csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-if not (addr and csrf and cid):
-    sys.exit(0)
-if indicator == "\u26a0":
-    indicator = "\u26a0\ufe0f"
-if indicator not in ("🔴", "\u26a0\ufe0f", "🟡", "🟢"):
-    raise SystemExit(f"invalid indicator: {indicator!r}")
-
-base_url = addr if addr.startswith(("http://", "https://")) else f"http://{addr}"
-headers = {
-    "Content-Type": "application/json",
-    "Connect-Protocol-Version": "1",
-    "x-antigravity-csrf-token": csrf,
-}
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-def call(method, payload):
-    req = urllib.request.Request(
-        f"{base_url}/product.v1.ConversationService/{method}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    with opener.open(req, timeout=5) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-data = call("GetConversation", {"conversationId": cid})
-conv = data.get("conversation") if isinstance(data.get("conversation"), dict) else data
-raw_cur = (conv.get("annotations") or {}).get("title")
-cur_title = raw_cur if isinstance(raw_cur, str) else ""
-raw_sum = (conv.get("state") or {}).get("summary")
-summary = raw_sum if isinstance(raw_sum, str) else ""
-
-prefix_re = re.compile(r"^(?:\s*(?:🔴|🟡|🟢|\u26a0\ufe0f?))+\s*")
-ctrl_re = re.compile(r"[\x00-\x1f\x7f]+")
-base = ""
-for candidate in (cur_title, summary, fallback):
-    cleaned = prefix_re.sub("", ctrl_re.sub(" ", candidate)).strip()
-    if cleaned:
-        base = cleaned
-        break
-if not base:
-    sys.exit(0)
-
-new_title = f"{indicator} {base}"
-if cur_title == new_title:
-    sys.exit(0)
-call("UpdateConversation", {"conversationId": cid, "annotations": {"title": new_title}})
-PY
+python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <caution|degraded|warning|clean|done> --fallback-title '<optional [A-Za-z0-9 .:_/#-]+ label>' --archive-sweep
 ```
 
 ## Chat Reply Rule

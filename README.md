@@ -12,8 +12,11 @@ review-panel/
 ├── scripts/
 │   └── test.sh
 ├── shared/
+│   ├── conversation-lifecycle.md
 │   ├── finding-schema.md
 │   ├── orchestrator.md
+│   ├── scripts/
+│   │   └── conversation-lifecycle.py
 │   ├── personas/
 │   │   ├── architecture-security.md
 │   │   ├── correctness-testing.md

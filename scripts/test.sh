@@ -54,6 +54,8 @@ TARGET="$FAKE_HOME/.gemini/config/plugins/review-panel"
 [ -f "$TARGET/skills/code-review/SKILL.md" ] || fail "missing skills/code-review/SKILL.md"
 [ -f "$TARGET/skills/doc-review/SKILL.md" ] || fail "missing skills/doc-review/SKILL.md"
 [ -f "$TARGET/shared/surfaces/antigravity-artifact.md" ] || fail "missing shared/surfaces/antigravity-artifact.md"
+[ -f "$TARGET/shared/conversation-lifecycle.md" ] || fail "missing shared/conversation-lifecycle.md"
+[ -x "$TARGET/shared/scripts/conversation-lifecycle.py" ] || fail "missing executable shared/scripts/conversation-lifecycle.py"
 [ "$(cat "$TARGET/.review-panel-installed-from")" = "$ROOT" ] || fail "ownership marker mismatch"
 [ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/evals" ] && [ ! -e "$TARGET/AGENTS.md" ] || fail "unexpected repo metadata copied"
 
@@ -114,8 +116,9 @@ assert_rc 1 "$rc" "uninstall --force refuses unmanaged directory"
 [ -d "$TARGET" ] || fail "unmanaged directory was removed"
 
 # 3. Validate plugin.json, SKILL.md frontmatter, relative Markdown links, and 4-backtick template fence
-python3 - "$ROOT" <<'PY'
-import json, pathlib, re, sys
+python3 -B - "$ROOT" <<'PY'
+import importlib.util, io, json, os, pathlib, re, sys, unittest.mock as mock, urllib.error, urllib.request
+sys.dont_write_bytecode = True
 
 root = pathlib.Path(sys.argv[1])
 pj = json.loads((root / "plugin.json").read_text())
@@ -156,44 +159,140 @@ for md in list(root.glob("README.md")) + list(root.glob("AGENTS.md")) + list((ro
 assert not broken, f"Broken relative links: {broken}"
 print("PASS: plugin.json, SKILL.md frontmatter, template fence, and relative links valid")
 
-# 3b. Conversation title indicator contract & extracted snippet tests (in-process mock, no network)
-import os, unittest.mock as mock, urllib.request
-
+# 3b. Conversation lifecycle contract & helper unit tests (in-process mock, no network)
 def extract_h2(doc, heading):
     m = re.search(rf"(?ms)^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", doc)
     assert m, f"Missing '## {heading}' section"
     return m.group(1)
 
-sec = extract_h2(art, "Conversation Title Indicator")
+lc_doc = (root / "shared/conversation-lifecycle.md").read_text()
 for tok in (
-    "GetConversation",
-    "UpdateConversation",
-    "ANTIGRAVITY_LS_ADDRESS",
-    "ANTIGRAVITY_CSRF_TOKEN",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "annotations.title",
-    "state.summary",
+    "conversation-lifecycle.py",
+    "⏳",
+    "❓",
+    "✋",
     "🔴",
     "⚠️",
     "🟡",
     "🟢",
+    "✅",
+    "review-panel",
+    "review-panel:manual",
+    "review-panel:auto",
+    "--archive-sweep",
+    "ask_question",
+    "Published",
+    "annotations.tags",
+    "metadata.tags",
 ):
-    assert tok in sec, f"Conversation Title Indicator missing {tok!r}"
+    assert tok in lc_doc, f"shared/conversation-lifecycle.md missing {tok!r}"
 for raw_alert in ("[!CAUTION]", "[!IMPORTANT]", "[!WARNING]", "[!TIP]"):
-    assert raw_alert not in sec, f"Raw GFM alert token {raw_alert} in Conversation Title Indicator"
+    assert raw_alert not in lc_doc, f"Raw GFM alert token {raw_alert} in shared/conversation-lifecycle.md"
+
+sec = extract_h2(art, "Conversation Lifecycle Sync")
+assert "conversation-lifecycle.md" in sec, "antigravity-artifact.md missing conversation-lifecycle.md link"
+assert "conversation-lifecycle.py" in sec, "antigravity-artifact.md missing conversation-lifecycle.py reference"
+assert "<<'PY'" not in art, "antigravity-artifact.md must not embed an inline python heredoc"
+for raw_alert in ("[!CAUTION]", "[!IMPORTANT]", "[!WARNING]", "[!TIP]"):
+    assert raw_alert not in sec, f"Raw GFM alert token {raw_alert} in Conversation Lifecycle Sync"
 
 orch = (root / "shared/orchestrator.md").read_text()
+step1 = extract_h2(orch, "Step 1: Parse Request & Detect Surface")
+assert "Clarification-Pause Protocol" in step1 and "ask_question" in step1 and "❓" in step1, "orchestrator.md Step 1 missing clarification-pause protocol"
+assert "conversation-lifecycle.md" in step1 and "--state running" in step1, "orchestrator.md Step 1 missing lifecycle running hook"
 step6 = extract_h2(orch, "Step 6: Render to Active Surface")
-assert "antigravity-artifact.md" in step6 and "tui-cli.md" in step6, "orchestrator.md Step 6 missing surface adapter links"
-assert re.search(r"conversation title", step6, re.I), "orchestrator.md Step 6 missing conversation title sync"
+assert "antigravity-artifact.md" in step6 and "tui-cli.md" in step6 and "conversation-lifecycle.md" in step6, "orchestrator.md Step 6 missing adapter/lifecycle links"
 assert re.search(r"no\b.*conversation title", step6, re.I), "orchestrator.md Step 6 missing TUI/CLI no-mutation scope note"
 step7 = extract_h2(orch, "Step 7: Iterate & Optional PR Publishing")
-assert "antigravity-artifact.md" in step7, "orchestrator.md Step 7 missing antigravity-artifact.md link"
-assert re.search(r"conversation title", step7, re.I), "orchestrator.md Step 7 missing conversation title sync"
+assert "antigravity-artifact.md" in step7 and "conversation-lifecycle.md" in step7, "orchestrator.md Step 7 missing antigravity-artifact.md/lifecycle links"
+assert "Published" in step7 and "✅" in step7, "orchestrator.md Step 7 missing Published-risk / done distinction"
 
-snip_m = re.search(r"<<'PY'\n(.*?)\nPY\n", sec, re.S)
-assert snip_m, "Conversation Title Indicator missing python3 <<'PY' snippet"
-code = compile(snip_m.group(1), "antigravity-artifact.md:title-sync", "exec")
+gh_pr_doc = (root / "shared/surfaces/github-pr.md").read_text()
+assert "✋" in extract_h2(gh_pr_doc, "Step 3: Present Mandatory Dry-Run Preview"), "github-pr.md Step 3 missing approval prefix"
+step4_pr = extract_h2(gh_pr_doc, "Step 4: Execute Only After Explicit Confirmation")
+assert "conversation-lifecycle.md" in step4_pr and "--archive-sweep" in step4_pr and "Published" in step4_pr, "github-pr.md Step 4 missing post-publish lifecycle sync"
+
+reviewer_skill = (root / ".agents/skills/review-panel-pr-reviewer/SKILL.md").read_text()
+for tok in ("conversation-lifecycle.py", "--origin auto", "--archive-sweep", "--no-auto-archive", "Never trigger `❓` clarification pauses"):
+    assert tok in reviewer_skill, f"review-panel-pr-reviewer SKILL.md missing {tok!r}"
+
+script_path = root / "shared/scripts/conversation-lifecycle.py"
+spec = importlib.util.spec_from_file_location("conversation_lifecycle", script_path)
+lc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lc)
+
+# 1. Precedence, aliases, variation selector, and leading extraction
+assert lc.STATE_ORDER == ("running", "clarify", "approval", "caution", "degraded", "warning", "clean", "done")
+assert lc.normalize_state("\u26a0") == "degraded"
+assert lc.normalize_state("request-changes") == "caution"
+assert lc.normalize_state("busy") == "running"
+assert lc.normalize_state("closed") == "done"
+assert lc.resolve_precedence(["done", "clean", "warning", "degraded", "caution", "approval", "clarify", "running"]) == "running"
+assert lc.resolve_precedence(["done", "warning", "degraded"]) == "degraded"
+assert lc.resolve_precedence(["done", "clean"]) == "clean"
+assert lc.extract_leading_state("🔴 🟢 Review PR #5") == "caution"
+assert lc.extract_leading_state(" \u26a0  Review PR #5") == "degraded"
+assert lc.extract_leading_state("🚀 Review PR #5 🔴") is None
+assert lc.resolve_base_title("🔴 🟡 \u26a0\ufe0f Review PR #5", "ignored") == "Review PR #5"
+assert lc.resolve_base_title("🔴", "Summary title") == "Summary title"
+assert lc.resolve_base_title("🔴", "  ", "Review: PR #5") == "Review: PR #5"
+assert lc.resolve_base_title("🔴", "  ", "") == ""
+
+# 2. Tag preservation, origin resolution, and manual protection
+tags, origin, changed = lc.merge_tags([], ["custom-tag"], "manual")
+assert (tags, origin, changed) == (["custom-tag", "review-panel", "review-panel:manual"], "manual", True)
+tags, origin, changed = lc.merge_tags(["review-panel", "review-panel:auto"], ["keep"], None)
+assert (tags, origin, changed) == (["keep"], "auto", False)
+tags, origin, changed = lc.merge_tags([], ["review-panel:manual", "keep"], "auto")
+assert (tags, origin, changed) == (["review-panel:manual", "keep", "review-panel"], "manual", True)
+tags, origin, changed = lc.merge_tags(["review-panel:manual"], ["keep"], "auto")
+assert origin == "manual" and "review-panel:auto" not in tags and "review-panel" in tags and changed is True
+tags, origin, changed = lc.merge_tags([], ["keep"], "auto")
+assert (tags, origin, changed) == (["keep", "review-panel", "review-panel:auto"], "auto", True)
+# Already tagged via annotations.tags -> no-op on subsequent auto hook
+tags, origin, changed = lc.merge_tags([], ["keep", "review-panel", "review-panel:auto"], None)
+assert (tags, origin, changed) == (["keep", "review-panel", "review-panel:auto"], "auto", False)
+
+# 3. Auto-archive eligibility protections
+def mk_conv(cid, title, meta_tags=(), ann_tags=(), pinned=False, starred=False, archived=False, run_state="RUN_STATE_IDLE"):
+    return {
+        "id": cid,
+        "metadata": {"tags": list(meta_tags)},
+        "annotations": {
+            "title": title,
+            "tags": list(ann_tags),
+            "pinned": pinned,
+            "starred": starred,
+            "archived": archived,
+        },
+        "state": {"runState": run_state},
+    }
+
+assert lc.is_auto_archive_eligible(mk_conv("c1", "🟢 Review PR #1", meta_tags=["review-panel:auto"]))
+assert lc.is_auto_archive_eligible(mk_conv("c2", "✅ Review PR #2", ann_tags=["review-panel:auto"]))
+assert not lc.is_auto_archive_eligible(mk_conv("c3", "🟢 Review PR #3", meta_tags=["review-panel:auto"], pinned=True))
+assert not lc.is_auto_archive_eligible(mk_conv("c4", "✅ Review PR #4", ann_tags=["review-panel:auto"], starred=True))
+assert not lc.is_auto_archive_eligible(mk_conv("c5", "🟢 Review PR #5", meta_tags=["review-panel:auto"], archived=True))
+assert not lc.is_auto_archive_eligible(mk_conv("c6", "🟢 Review PR #6", meta_tags=["review-panel:auto"], run_state="RUN_STATE_RUNNING"))
+assert not lc.is_auto_archive_eligible(mk_conv("c7", "🟢 Review PR #7", meta_tags=["review-panel:auto"], run_state="RUN_STATE_CANCELLING"))
+for blocked_prefix in ("⏳", "❓", "✋", "🔴", "⚠️", "🟡", "🔴 🟢", ""):
+    title = f"{blocked_prefix} Review PR #8".strip()
+    assert not lc.is_auto_archive_eligible(mk_conv("c8", title, meta_tags=["review-panel:auto"])), title
+assert not lc.is_auto_archive_eligible(mk_conv("c9", "🟢 Review PR #9", ann_tags=["review-panel:manual"]))
+assert not lc.is_auto_archive_eligible(mk_conv("c10", "🟢 Review PR #10", meta_tags=["review-panel:auto"], ann_tags=["review-panel:manual"]))
+assert not lc.is_auto_archive_eligible(mk_conv("c11", "🟢 Review PR #11", ann_tags=["review-panel"]))
+assert not lc.is_auto_archive_eligible(mk_conv("c12", "🟢 Review PR #12"))
+
+# 4. Loopback base URL validation
+assert lc.build_base_url("localhost:8080") == "http://localhost:8080"
+assert lc.build_base_url("https://127.0.0.1:4242/") == "https://127.0.0.1:4242"
+assert lc.build_base_url("[::1]:4242") == "http://[::1]:4242"
+for bad_addr in ("", "example.com:4242", "http://127.0.0.1:4242/extra", "ftp://127.0.0.1:4242", "http://127.0.0.1:4242?x=1"):
+    try:
+        lc.build_base_url(bad_addr)
+        raise AssertionError(f"expected ValueError for {bad_addr!r}")
+    except ValueError:
+        pass
 
 base_env = {
     "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:4242",
@@ -201,10 +300,12 @@ base_env = {
     "ANTIGRAVITY_CONVERSATION_ID": "conv-1",
 }
 
-def run_snippet(indicator, fallback="", get_resp=None, env=None):
+def run_cli(argv, get_resp=None, list_pages=None, env=None, fail_update_ids=()):
     calls = []
     proxy_args = []
     real_proxy_handler = urllib.request.ProxyHandler
+    page_idx = {"i": 0}
+    eff_env = base_env if env is None else env
 
     class FakeResp:
         def __init__(self, body):
@@ -219,15 +320,22 @@ def run_snippet(indicator, fallback="", get_resp=None, env=None):
     class FakeOpener:
         def open(self, req, timeout=None):
             assert req.get_method() == "POST", req.get_method()
-            assert timeout == 5, f"expected timeout=5, got {timeout}"
+            assert timeout == 5, timeout
             assert req.get_header("Content-type") == "application/json", req.headers
             assert req.get_header("Connect-protocol-version") == "1", req.headers
-            assert req.get_header("X-antigravity-csrf-token") == (env or base_env)["ANTIGRAVITY_CSRF_TOKEN"], req.headers
+            assert req.get_header("X-antigravity-csrf-token") == eff_env["ANTIGRAVITY_CSRF_TOKEN"], req.headers
             payload = json.loads(req.data.decode("utf-8"))
             calls.append((req.full_url, payload))
             if req.full_url.endswith("/GetConversation"):
                 return FakeResp(get_resp)
+            if req.full_url.endswith("/ListConversations"):
+                pages = list_pages or [{"conversations": []}]
+                idx = min(page_idx["i"], len(pages) - 1)
+                page_idx["i"] += 1
+                return FakeResp(pages[idx])
             if req.full_url.endswith("/UpdateConversation"):
+                if payload.get("conversationId") in fail_update_ids:
+                    raise urllib.error.URLError("transient failure")
                 return FakeResp({})
             raise AssertionError(f"unexpected URL: {req.full_url}")
 
@@ -236,91 +344,150 @@ def run_snippet(indicator, fallback="", get_resp=None, env=None):
         return real_proxy_handler(proxies)
 
     def fake_build_opener(*handlers):
-        assert proxy_args == [{}], f"expected empty ProxyHandler, got {proxy_args}"
+        assert proxy_args and all(p == {} for p in proxy_args), f"expected empty ProxyHandler, got {proxy_args}"
+        assert any(isinstance(h, lc._NoRedirectHandler) for h in handlers), handlers
         return FakeOpener()
 
-    rc = 0
-    with mock.patch.dict(os.environ, base_env if env is None else env, clear=True), \
-         mock.patch.object(sys, "argv", ["-", indicator, fallback]), \
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    with mock.patch.dict(os.environ, eff_env, clear=True), \
          mock.patch.object(urllib.request, "ProxyHandler", fake_proxy_handler), \
-         mock.patch.object(urllib.request, "build_opener", fake_build_opener):
-        try:
-            exec(code, {"__name__": "__main__"})
-        except SystemExit as exc:
-            rc = 0 if exc.code in (None, 0) else (exc.code if isinstance(exc.code, int) else 1)
-    return rc, calls
+         mock.patch.object(urllib.request, "build_opener", fake_build_opener), \
+         mock.patch.object(sys, "stdout", stdout_buf), \
+         mock.patch.object(sys, "stderr", stderr_buf):
+        rc = lc.main(argv)
+    return rc, calls, stdout_buf.getvalue(), stderr_buf.getvalue()
 
-def assert_updated(calls, expected_title, base_url="http://127.0.0.1:4242"):
-    assert len(calls) == 2, f"expected Get+Update, got {calls}"
-    assert calls[0] == (f"{base_url}/product.v1.ConversationService/GetConversation", {"conversationId": "conv-1"}), calls[0]
-    assert calls[1] == (f"{base_url}/product.v1.ConversationService/UpdateConversation", {"conversationId": "conv-1", "annotations": {"title": expected_title}}), calls[1]
-
-# 1. Rev 1: empty annotations falls back to state.summary
-rc, calls = run_snippet("🔴", get_resp={"annotations": {}, "state": {"summary": "Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "🔴 Review PR #42")
-
-# 2. Iterate in-place update
-rc, calls = run_snippet("🟡", get_resp={"annotations": {"title": "🔴 Review PR #42"}, "state": {"summary": "ignored"}})
-assert rc == 0, rc
-assert_updated(calls, "🟡 Review PR #42")
-
-# 3. Degraded / variation-selector handling
-rc, calls = run_snippet("🟢", get_resp={"annotations": {"title": "\u26a0 Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "🟢 Review PR #42")
-rc, calls = run_snippet("🟡", get_resp={"annotations": {"title": "\u26a0\ufe0f Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "🟡 Review PR #42")
-rc, calls = run_snippet("\u26a0", get_resp={"annotations": {"title": "Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "\u26a0\ufe0f Review PR #42")
-
-# 4. Stacked prefixes stripped
-rc, calls = run_snippet("🟢", get_resp={"annotations": {"title": "🔴 🟡 \u26a0\ufe0f Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "🟢 Review PR #42")
-
-# 5. Unrelated leading emoji and non-leading indicator preserved
-rc, calls = run_snippet("🟡", get_resp={"annotations": {"title": "🚀 Review PR #42 🔴"}})
-assert rc == 0, rc
-assert_updated(calls, "🟡 🚀 Review PR #42 🔴")
-
-# 6. Idempotent no-op skips UpdateConversation
-rc, calls = run_snippet("🟢", get_resp={"annotations": {"title": "🟢 Review PR #42"}})
-assert rc == 0 and len(calls) == 1 and calls[0][0].endswith("/GetConversation"), (rc, calls)
-
-# 7. Fallbacks: bare-indicator title -> summary; both empty -> CLI fallback; all empty -> skip update
-rc, calls = run_snippet("🟢", get_resp={"annotations": {"title": "🔴"}, "state": {"summary": "Review PR #42"}})
-assert rc == 0, rc
-assert_updated(calls, "🟢 Review PR #42")
-rc, calls = run_snippet("🟡", fallback="Review: PR #42", get_resp={"annotations": {}, "state": {}})
-assert rc == 0, rc
-assert_updated(calls, "🟡 Review: PR #42")
-rc, calls = run_snippet("🟡", fallback="", get_resp={"annotations": {"title": "🔴"}, "state": {"summary": "  "}})
-assert rc == 0 and len(calls) == 1, (rc, calls)
-
-# 8. Wrapped conversation object, https URL normalization, control-char/quote sanitization
-rc, calls = run_snippet(
-    "🟡",
-    get_resp={"conversation": {"annotations": {"title": 'Fix "auth"\nflow'}, "state": {}}},
-    env={**base_env, "ANTIGRAVITY_LS_ADDRESS": "https://127.0.0.1:4242/"},
+# 5. Full manual transition sequence preserving tags & unrelated emoji
+rc, calls, _, _ = run_cli(
+    ["--state", "running", "--fallback-title", "Review: PR #42"],
+    get_resp={"conversation": {"metadata": {}, "annotations": {"title": "🚀 Review PR #42 🔴", "tags": ["user-tag"]}, "state": {}}},
 )
-assert rc == 0, rc
-assert_updated(calls, '🟡 Fix "auth" flow', base_url="https://127.0.0.1:4242")
+assert rc == 0 and len(calls) == 2
+assert calls[1][1] == {
+    "conversationId": "conv-1",
+    "annotations": {
+        "title": "⏳ 🚀 Review PR #42 🔴",
+        "tags": ["user-tag", "review-panel", "review-panel:manual"],
+    },
+}, calls[1]
 
-# 9. Missing env var gracefully no-ops with zero HTTP calls
-for missing_key in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_CONVERSATION_ID"):
+# Multi-state flag picks highest precedence; idempotent skips UpdateConversation
+rc, calls, _, _ = run_cli(
+    ["--state", "clean,degraded", "--state", "warning"],
+    get_resp={"metadata": {}, "annotations": {"title": "⏳ Review PR #42", "tags": ["review-panel", "review-panel:manual"]}, "state": {}},
+)
+assert rc == 0 and calls[1][1] == {"conversationId": "conv-1", "annotations": {"title": "\u26a0\ufe0f Review PR #42"}}, calls[1]
+
+rc, calls, _, _ = run_cli(
+    ["--state", "done"],
+    get_resp={"metadata": {}, "annotations": {"title": "✅ Review PR #42", "tags": ["review-panel", "review-panel:manual"]}, "state": {}},
+)
+assert rc == 0 and len(calls) == 1, calls
+
+# Immediate auto-archive on review-panel:auto reaching clean/done (even while RUN_STATE_RUNNING)
+rc, calls, _, _ = run_cli(
+    ["--state", "clean", "--origin", "auto"],
+    get_resp={"metadata": {"tags": ["review-panel", "review-panel:auto"]}, "annotations": {"title": "⏳ Review PR #42"}, "state": {"runState": "RUN_STATE_RUNNING"}},
+)
+assert rc == 0 and calls[1][1] == {"conversationId": "conv-1", "annotations": {"title": "🟢 Review PR #42", "archived": True}}, calls[1]
+
+# --no-auto-archive blocks immediate archiving
+rc, calls, _, _ = run_cli(
+    ["--state", "done", "--origin", "auto", "--no-auto-archive"],
+    get_resp={"metadata": {"tags": ["review-panel", "review-panel:auto"]}, "annotations": {"title": "⏳ Review PR #42"}, "state": {"runState": "RUN_STATE_RUNNING"}},
+)
+assert rc == 0 and calls[1][1] == {"conversationId": "conv-1", "annotations": {"title": "✅ Review PR #42"}}, calls[1]
+
+# Pinned / starred / manual never auto-archived even on clean/done
+for extra in ({"pinned": True}, {"starred": True}):
+    rc, calls, _, _ = run_cli(
+        ["--state", "clean", "--origin", "auto"],
+        get_resp={"metadata": {"tags": ["review-panel:auto"]}, "annotations": {"title": "⏳ PR", **extra}, "state": {}},
+    )
+    assert rc == 0 and "archived" not in calls[1][1]["annotations"], calls[1]
+
+# Bare-indicator title -> summary -> empty skips title update
+rc, calls, _, _ = run_cli(
+    ["--state", "approval"],
+    get_resp={"metadata": {}, "annotations": {"title": "🔴", "tags": ["review-panel", "review-panel:manual"]}, "state": {"summary": "  "}},
+)
+assert rc == 0 and len(calls) == 1, calls
+
+# 6. --archive-sweep pagination, repeated-token guard, no server-side tags filter, combined --state no double-archive, error tolerance
+pages = [
+    {
+        "conversations": [
+            mk_conv("conv-1", "✅ Current", ann_tags=["review-panel", "review-panel:auto"]),
+            mk_conv("auto-ok-meta", "🟢 PR 1", meta_tags=["review-panel:auto"]),
+            mk_conv("auto-fail", "✅ PR 2", ann_tags=["review-panel:auto"]),
+            mk_conv("auto-pinned", "🟢 PR 3", meta_tags=["review-panel:auto"], pinned=True),
+            mk_conv("manual-ok", "🟢 PR 4", ann_tags=["review-panel:manual"]),
+            mk_conv("auto-running", "🟢 PR 5", meta_tags=["review-panel:auto"], run_state="RUN_STATE_RUNNING"),
+            mk_conv("auto-caution", "🔴 🟢 PR 6", meta_tags=["review-panel:auto"]),
+        ],
+        "nextPageToken": "tok-2",
+    },
+    {
+        "conversations": [
+            mk_conv("auto-ok-ann", "✅ PR 7", ann_tags=["review-panel:auto"]),
+            mk_conv("untagged", "🟢 PR 8"),
+        ],
+        "nextPageToken": "tok-2",  # repeated token terminates loop
+    },
+]
+rc, calls, out, err = run_cli(
+    ["--state", "done", "--origin", "auto", "--archive-sweep", "--json"],
+    get_resp={"metadata": {}, "annotations": {"title": "⏳ Current", "tags": ["review-panel", "review-panel:auto"]}, "state": {"runState": "RUN_STATE_RUNNING"}},
+    list_pages=pages,
+    fail_update_ids=("auto-fail",),
+)
+assert rc == 0, (rc, err)
+payload = json.loads(out)
+assert payload["archived"] is True
+assert payload["swept"] == ["auto-ok-meta", "auto-ok-ann"], payload
+assert len(payload["errors"]) == 1 and "auto-fail" in payload["errors"][0], payload
+list_calls = [c[1] for c in calls if c[0].endswith("/ListConversations")]
+assert len(list_calls) == 2 and all("tags" not in req and req["includeArchived"] is False for req in list_calls), list_calls
+archived_ids = [c[1]["conversationId"] for c in calls if c[0].endswith("/UpdateConversation") and c[1]["annotations"].get("archived")]
+assert archived_ids == ["conv-1", "auto-ok-meta", "auto-fail", "auto-ok-ann"], archived_ids
+
+# --dry-run sends zero UpdateConversation calls
+rc, calls, out, _ = run_cli(["--archive-sweep", "--dry-run", "--json"], list_pages=pages)
+assert rc == 0 and not any(c[0].endswith("/UpdateConversation") for c in calls), calls
+assert json.loads(out)["swept"] == ["conv-1", "auto-ok-meta", "auto-fail", "auto-ok-ann"]
+
+# 7. Missing env vars no-op cleanly; missing conversation ID still allows --archive-sweep
+for missing_key in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"):
     partial = {k: v for k, v in base_env.items() if k != missing_key}
-    rc, calls = run_snippet("🔴", env=partial)
+    rc, calls, _, _ = run_cli(["--state", "running", "--archive-sweep"], env=partial)
     assert rc == 0 and calls == [], (missing_key, rc, calls)
+no_cid = {k: v for k, v in base_env.items() if k != "ANTIGRAVITY_CONVERSATION_ID"}
+rc, calls, _, _ = run_cli(["--state", "running"], env=no_cid)
+assert rc == 0 and calls == [], (rc, calls)
+rc, calls, out, _ = run_cli(["--state", "running", "--archive-sweep", "--json"], env=no_cid, list_pages=[{"conversations": [mk_conv("auto-only", "🟢 PR 9", ann_tags=["review-panel:auto"])]}])
+assert rc == 0 and json.loads(out)["swept"] == ["auto-only"]
+assert not any(c[0].endswith("/GetConversation") for c in calls), calls
 
-# 10. Invalid indicator fails non-zero before HTTP calls
-for bad in ("🚀", ""):
-    rc, calls = run_snippet(bad, get_resp={"annotations": {"title": "Review PR #42"}})
-    assert rc != 0 and calls == [], (bad, rc, calls)
+# 8. Invalid state / bad conversation ID fail non-zero before HTTP calls
+for bad_args in (["--state", "bogus"], ["--state", ""], ["--state", "running", "--conversation-id", "bad/id"], []):
+    try:
+        rc, calls, _, _ = run_cli(bad_args)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+        calls = []
+    assert rc != 0 and calls == [], (bad_args, rc, calls)
 
-print("PASS: conversation title indicator contract and snippet tests valid")
+# 9. Redirect refusal handler raises HTTPError
+handler = lc._NoRedirectHandler()
+req = urllib.request.Request("http://127.0.0.1:4242/test", method="POST")
+try:
+    handler.redirect_request(req, None, 302, "Found", {}, "http://evil.test/steal")
+    raise AssertionError("expected redirect refusal")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 302
+
+print("PASS: conversation lifecycle contract and helper tests valid")
 
 # 3c. Verdict taxonomy contract: 3-way verdicts (Approve / Comment / Request changes), no "Approve with ..."
 for md_dir in ("shared", "skills"):

@@ -16,7 +16,7 @@ Coordinates three independent, read-only staff-engineer personas (`mode: code`),
 
 ## Protocol & Components
 
-Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: code` and [finding-schema.md](../../shared/finding-schema.md).
+Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: code`, [finding-schema.md](../../shared/finding-schema.md), and [conversation-lifecycle.md](../../shared/conversation-lifecycle.md).
 
 - **Personas (blind parallel fan-out):**
   - [architecture-security.md](../../shared/personas/architecture-security.md)

@@ -115,6 +115,15 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	return b.String()
 }
 
+func lifecycleScriptPathForSidecar(binDest string) string {
+	sidecarDir := filepath.Dir(binDest)
+	sidecarsRoot := filepath.Dir(sidecarDir)
+	if filepath.Base(sidecarsRoot) != "sidecars" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(sidecarsRoot), "plugins", "review-panel", "shared", "scripts", "conversation-lifecycle.py")
+}
+
 func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 	var b strings.Builder
 	skillDesc := p.ReviewerSkill
@@ -125,11 +134,15 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 	if p.PRReviewMode != "artifact" {
 		allowedCmds = "pr-review-{claim,checkout,submit,publish,merge,register,cleanup,release}"
 	}
+	lifecycleNote := ""
+	if ls := lifecycleScriptPathForSidecar(binDest); ls != "" {
+		lifecycleNote = fmt.Sprintf(" and `LIFECYCLE_SCRIPT=%s`", ls)
+	}
 	if p.ReviewerSkillPath != "" {
-		fmt.Fprintf(&b, "Run the `%s` skill (`%s/%s`) in `%s` with `CRON_TZ=%s` and `AUTOWORKER_BIN=%s`.\n\n", skillDesc, p.RepoDir, p.ReviewerSkillPath, p.RepoDir, p.CronTZ, binDest)
+		fmt.Fprintf(&b, "Run the `%s` skill (`%s/%s`) in `%s` with `CRON_TZ=%s`, `AUTOWORKER_BIN=%s`%s.\n\n", skillDesc, p.RepoDir, p.ReviewerSkillPath, p.RepoDir, p.CronTZ, binDest, lifecycleNote)
 		fmt.Fprintf(&b, "1. Read and follow `%s/%s` end to end using only `%s` (read-only) and `%s %s` for all state/worktree/review mutations.", p.RepoDir, p.ReviewerSkillPath, p.GHBin, binDest, allowedCmds)
 	} else {
-		fmt.Fprintf(&b, "Execute the `%s` read-only PR review in `%s` with `CRON_TZ=%s` and `AUTOWORKER_BIN=%s`.\n\n", p.Name, p.RepoDir, p.CronTZ, binDest)
+		fmt.Fprintf(&b, "Execute the `%s` read-only PR review in `%s` with `CRON_TZ=%s`, `AUTOWORKER_BIN=%s`%s.\n\n", p.Name, p.RepoDir, p.CronTZ, binDest, lifecycleNote)
 		fmt.Fprintf(&b, "1. Use only `%s` (read-only) and `%s %s` for all state/worktree/review mutations.", p.GHBin, binDest, allowedCmds)
 	}
 	if p.PRReviewMode != "artifact" {
@@ -250,6 +263,12 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 		}
 		if p.Blackout.Enabled {
 			grants = append(grants, fmt.Sprintf("command(%s pr-review-defer-blackout)", binDest))
+		}
+		if ls := lifecycleScriptPathForSidecar(binDest); ls != "" {
+			grants = append(grants,
+				fmt.Sprintf("command(python3 %s)", ls),
+				fmt.Sprintf("command(%s)", ls),
+			)
 		}
 		grants = append(grants, rc.ExtraAccessGrants...)
 		cfg = sidecarConfig{

@@ -108,8 +108,9 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		}
 	}
 
-	// Reviewer must be strictly read-only and omit pr-review-defer-blackout when blackout disabled.
-	revBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/sidecars/demo-pr-reviewer/autoworker")
+	// Reviewer must be strictly read-only, omit pr-review-defer-blackout when blackout disabled,
+	// and grant narrow access to conversation-lifecycle.py when installed under .../sidecars/<id>/autoworker.
+	revBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/home/u/.gemini/config/sidecars/demo-pr-reviewer/autoworker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +123,13 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		if strings.Contains(revStr, forbidden) {
 			t.Errorf("artifact-mode reviewer sidecar unexpectedly contains %q", forbidden)
 		}
+	}
+	wantLifecycle := "/home/u/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py"
+	if !strings.Contains(revStr, "command(python3 "+wantLifecycle+")") || !strings.Contains(revStr, "LIFECYCLE_SCRIPT="+wantLifecycle) {
+		t.Fatalf("expected narrow conversation-lifecycle.py grant and prompt var in reviewer sidecar:\n%s", revStr)
+	}
+	if got := lifecycleScriptPathForSidecar("/tmp/custom/demo-pr-reviewer/autoworker"); got != "" {
+		t.Fatalf("expected empty lifecycle path for non-sidecars binDest, got %q", got)
 	}
 
 	// Draft mode includes pr-review-submit, pr-review-publish, and pr-review-merge grants.
