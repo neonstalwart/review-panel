@@ -531,3 +531,247 @@ func TestSubmitPRReviewWithBotActorLoginAndCustomMarkers(t *testing.T) {
 		t.Fatalf("expected custom agent marker stripped from inline comment: %q", req.Comments[0].Body)
 	}
 }
+
+type fakePRMergeGH struct {
+	pr            *PullRequestInfo
+	authLogin     string
+	reviews       []Review
+	checks        *CommitCheckSummary
+	files         []PullRequestFile
+	listFilesErr  error
+	mergeResp     *MergePullRequestResponse
+	mergeErr      error
+	deleteErr     error
+	mergeReqs     []MergePullRequestRequest
+	deletedBranch []string
+	removedLabels []string
+}
+
+func (f *fakePRMergeGH) GetPullRequest(context.Context, int) (*PullRequestInfo, error) {
+	return f.pr, nil
+}
+
+func (f *fakePRMergeGH) GetAuthenticatedUser(context.Context) (string, error) {
+	return f.authLogin, nil
+}
+
+func (f *fakePRMergeGH) ListPullReviews(context.Context, int) ([]Review, error) {
+	return f.reviews, nil
+}
+
+func (f *fakePRMergeGH) InspectCommitChecks(context.Context, string) (*CommitCheckSummary, error) {
+	if f.checks == nil {
+		return &CommitCheckSummary{}, nil
+	}
+	return f.checks, nil
+}
+
+func (f *fakePRMergeGH) ListPullFiles(context.Context, int) ([]PullRequestFile, error) {
+	if f.listFilesErr != nil {
+		return nil, f.listFilesErr
+	}
+	return f.files, nil
+}
+
+func (f *fakePRMergeGH) MergePullRequest(_ context.Context, _ int, req MergePullRequestRequest) (*MergePullRequestResponse, error) {
+	f.mergeReqs = append(f.mergeReqs, req)
+	if f.mergeErr != nil {
+		return nil, f.mergeErr
+	}
+	if f.mergeResp != nil {
+		return f.mergeResp, nil
+	}
+	return &MergePullRequestResponse{SHA: "deadbeef1234", Merged: true, Message: "Pull Request successfully merged"}, nil
+}
+
+func (f *fakePRMergeGH) DeleteBranch(_ context.Context, branch string) error {
+	f.deletedBranch = append(f.deletedBranch, branch)
+	return f.deleteErr
+}
+
+func (f *fakePRMergeGH) RemoveLabel(_ context.Context, _ int, label string) error {
+	f.removedLabels = append(f.removedLabels, label)
+	return nil
+}
+
+func TestMergePR(t *testing.T) {
+	ctx := context.Background()
+	mergeableTrue := true
+	mergeableFalse := false
+	basePR := func() *PullRequestInfo {
+		return &PullRequestInfo{
+			Number:            18,
+			State:             "open",
+			HTMLURL:           "https://github.com/neonstalwart/review-panel/pull/18",
+			User:              GitHubUser{Login: "neonstalwart"},
+			AuthorAssociation: "OWNER",
+			Head: PullRequestHead{
+				SHA:  "abc1234",
+				Ref:  "auto/issue-18",
+				Repo: &PullRequestRepo{FullName: "neonstalwart/review-panel"},
+			},
+			Base: PullRequestBase{
+				SHA:  "0001112",
+				Ref:  "main",
+				Repo: &PullRequestRepo{FullName: "neonstalwart/review-panel"},
+			},
+			Mergeable:      &mergeableTrue,
+			MergeableState: "clean",
+		}
+	}
+
+	// Input validation.
+	for _, tc := range []struct {
+		name string
+		opts MergePROptions
+	}{
+		{"invalid pr", MergePROptions{PRNum: 0, HeadSHA: "abc1234"}},
+		{"missing sha", MergePROptions{PRNum: 18}},
+		{"invalid sha", MergePROptions{PRNum: 18, HeadSHA: "not-a-sha"}},
+		{"invalid method", MergePROptions{PRNum: 18, HeadSHA: "abc1234", Method: "fast-forward"}},
+	} {
+		if _, err := MergePR(ctx, &fakePRMergeGH{pr: basePR(), authLogin: "neonstalwart"}, tc.opts); err == nil {
+			t.Errorf("MergePR(%s) expected error", tc.name)
+		}
+	}
+
+	// PR eligibility rejections.
+	closed := basePR()
+	closed.State = "closed"
+	merged := basePR()
+	merged.State = "closed"
+	merged.Merged = true
+	draft := basePR()
+	draft.Draft = true
+	untrusted := basePR()
+	untrusted.User.Login = "stranger"
+	untrusted.AuthorAssociation = "NONE"
+	conflictBool := basePR()
+	conflictBool.Mergeable = &mergeableFalse
+	conflictDirty := basePR()
+	conflictDirty.MergeableState = "dirty"
+	for _, tc := range []struct {
+		name string
+		pr   *PullRequestInfo
+		sha  string
+	}{
+		{"closed", closed, "abc1234"},
+		{"merged", merged, "abc1234"},
+		{"draft", draft, "abc1234"},
+		{"untrusted", untrusted, "abc1234"},
+		{"sha mismatch", basePR(), "def5678"},
+		{"mergeable false", conflictBool, "abc1234"},
+		{"mergeable dirty", conflictDirty, "abc1234"},
+	} {
+		gh := &fakePRMergeGH{pr: tc.pr, authLogin: "neonstalwart"}
+		if _, err := MergePR(ctx, gh, MergePROptions{PRNum: 18, HeadSHA: tc.sha, RepoOwner: "neonstalwart"}); err == nil {
+			t.Errorf("MergePR(%s) expected error", tc.name)
+		}
+		if len(gh.mergeReqs) != 0 {
+			t.Errorf("MergePR(%s) unexpectedly called MergePullRequest", tc.name)
+		}
+	}
+
+	// Unpublished owned PENDING draft review blocks merge; foreign PENDING draft does not.
+	ghOwnedDraft := &fakePRMergeGH{
+		pr:        basePR(),
+		authLogin: "neonstalwart",
+		reviews:   []Review{{ID: 91, State: "PENDING", User: GitHubUser{Login: "neonstalwart"}}},
+	}
+	if _, err := MergePR(ctx, ghOwnedDraft, MergePROptions{PRNum: 18, HeadSHA: "abc1234", RepoOwner: "neonstalwart"}); err == nil || !strings.Contains(err.Error(), "#91") {
+		t.Fatalf("expected owned PENDING draft rejection naming #91, got %v", err)
+	}
+	ghForeignDraft := &fakePRMergeGH{
+		pr:        basePR(),
+		authLogin: "neonstalwart",
+		reviews:   []Review{{ID: 92, State: "PENDING", User: GitHubUser{Login: "other"}}},
+	}
+	if res, err := MergePR(ctx, ghForeignDraft, MergePROptions{PRNum: 18, HeadSHA: "abc1234", RepoOwner: "neonstalwart"}); err != nil || !res.Merged {
+		t.Fatalf("expected foreign PENDING draft ignored, got (%+v, %v)", res, err)
+	}
+
+	// Failing checks block merge; pending checks block unless AllowPending=true.
+	ghFail := &fakePRMergeGH{pr: basePR(), authLogin: "neonstalwart", checks: &CommitCheckSummary{Failed: []string{"unit"}}}
+	if _, err := MergePR(ctx, ghFail, MergePROptions{PRNum: 18, HeadSHA: "abc1234", AllowPending: true, RepoOwner: "neonstalwart"}); err == nil || !strings.Contains(err.Error(), "unit") {
+		t.Fatalf("expected failing check rejection, got %v", err)
+	}
+	ghPending := &fakePRMergeGH{pr: basePR(), authLogin: "neonstalwart", checks: &CommitCheckSummary{Pending: []string{"ci/build"}}}
+	if _, err := MergePR(ctx, ghPending, MergePROptions{PRNum: 18, HeadSHA: "abc1234", RepoOwner: "neonstalwart"}); err == nil || !strings.Contains(err.Error(), "allow-pending") {
+		t.Fatalf("expected pending check rejection mentioning allow-pending, got %v", err)
+	}
+	if res, err := MergePR(ctx, ghPending, MergePROptions{PRNum: 18, HeadSHA: "abc1234", AllowPending: true, RepoOwner: "neonstalwart"}); err != nil || !res.Merged {
+		t.Fatalf("expected AllowPending=true to succeed, got (%+v, %v)", res, err)
+	}
+
+	// DefaultLabelNeedsHumanReview is permitted; defaults to squash, deletes same-repo branch, removes in-progress label, detects deploy commands.
+	prHuman := basePR()
+	prHuman.Labels = []Label{{Name: DefaultLabelNeedsHumanReview}, {Name: DefaultLabelReviewInProgress}}
+	ghOK := &fakePRMergeGH{
+		pr:        prHuman,
+		authLogin: "neonstalwart",
+		files: []PullRequestFile{
+			{Filename: "./shared/orchestrator.md"},
+			{Filename: "internal/autoworker/prreview_actions.go"},
+		},
+	}
+	res, err := MergePR(ctx, ghOK, MergePROptions{
+		PRNum:        18,
+		HeadSHA:      "ABC1234",
+		DeleteBranch: true,
+		RepoOwner:    "neonstalwart",
+	})
+	if err != nil {
+		t.Fatalf("MergePR happy path: %v", err)
+	}
+	if !res.Merged || res.Method != "squash" || res.MergeSHA != "deadbeef1234" || !res.BranchDeleted || res.DeletedBranch != "auto/issue-18" {
+		t.Fatalf("unexpected MergePR result: %+v", res)
+	}
+	if !reflect.DeepEqual(res.DeployCommands, []string{"./install.sh", "./scripts/install_automation.sh"}) {
+		t.Fatalf("unexpected DeployCommands: %v", res.DeployCommands)
+	}
+	if !reflect.DeepEqual(ghOK.deletedBranch, []string{"auto/issue-18"}) || !reflect.DeepEqual(ghOK.removedLabels, []string{DefaultLabelReviewInProgress}) {
+		t.Fatalf("expected branch delete + label remove, got branches=%v labels=%v", ghOK.deletedBranch, ghOK.removedLabels)
+	}
+	if len(ghOK.mergeReqs) != 1 || ghOK.mergeReqs[0].MergeMethod != "squash" || ghOK.mergeReqs[0].SHA != "abc1234" {
+		t.Fatalf("unexpected merge request: %+v", ghOK.mergeReqs)
+	}
+
+	// Skip branch deletion for fork PRs, missing repo metadata, or base/main head ref.
+	forkPR := basePR()
+	forkPR.Head.Repo = &PullRequestRepo{FullName: "forkuser/review-panel"}
+	noRepoPR := basePR()
+	noRepoPR.Head.Repo = nil
+	mainRefPR := basePR()
+	mainRefPR.Head.Ref = "main"
+	for _, tc := range []struct {
+		name string
+		pr   *PullRequestInfo
+	}{
+		{"fork", forkPR},
+		{"missing repo", noRepoPR},
+		{"main ref", mainRefPR},
+	} {
+		ghSkip := &fakePRMergeGH{pr: tc.pr, authLogin: "neonstalwart"}
+		res, err := MergePR(ctx, ghSkip, MergePROptions{PRNum: 18, HeadSHA: "abc1234", DeleteBranch: true, RepoOwner: "neonstalwart"})
+		if err != nil || !res.Merged || res.BranchDeleted || len(ghSkip.deletedBranch) != 0 {
+			t.Fatalf("MergePR(%s) expected skip delete, got res=%+v err=%v deleted=%v", tc.name, res, err, ghSkip.deletedBranch)
+		}
+	}
+
+	// Post-merge branch deletion failure becomes a warning, never an error.
+	ghDelWarn := &fakePRMergeGH{
+		pr:           basePR(),
+		authLogin:    "neonstalwart",
+		deleteErr:    errors.New("permission denied"),
+		listFilesErr: errors.New("files unavailable"),
+	}
+	res, err = MergePR(ctx, ghDelWarn, MergePROptions{PRNum: 18, HeadSHA: "abc1234", DeleteBranch: true, RepoOwner: "neonstalwart"})
+	if err != nil || !res.Merged || res.BranchDeleted || !strings.Contains(res.BranchDeleteWarning, "permission denied") || !strings.Contains(res.DeployCheckWarning, "files unavailable") {
+		t.Fatalf("expected warnings without error, got res=%+v err=%v", res, err)
+	}
+
+	// Unrelated go.mod/go.sum edits should not trigger automation deploy hints.
+	if cmds := DetectDeployCommands([]PullRequestFile{{Filename: "go.mod"}, {Filename: "go.sum"}}); len(cmds) != 0 {
+		t.Fatalf("expected no deploy commands for go.mod/go.sum, got %v", cmds)
+	}
+}

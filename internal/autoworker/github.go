@@ -57,6 +57,13 @@ type PullRequestHead struct {
 	Repo *PullRequestRepo `json:"repo,omitempty"`
 }
 
+// PullRequestBase holds the base branch metadata for a pull request.
+type PullRequestBase struct {
+	SHA  string           `json:"sha,omitempty"`
+	Ref  string           `json:"ref,omitempty"`
+	Repo *PullRequestRepo `json:"repo,omitempty"`
+}
+
 // PullRequestInfo represents a GitHub pull request from the REST API.
 type PullRequestInfo struct {
 	Number            int             `json:"number"`
@@ -71,6 +78,9 @@ type PullRequestInfo struct {
 	AuthorAssociation string          `json:"author_association"`
 	Labels            []Label         `json:"labels"`
 	Head              PullRequestHead `json:"head"`
+	Base              PullRequestBase `json:"base"`
+	Mergeable         *bool           `json:"mergeable,omitempty"`
+	MergeableState    string          `json:"mergeable_state,omitempty"`
 }
 
 // HasLabel reports whether the pull request has the given label name.
@@ -196,6 +206,33 @@ type CheckRun struct {
 type CommitStatus struct {
 	Context string `json:"context"`
 	State   string `json:"state"`
+}
+
+// CommitCheckSummary summarizes failing and pending checks/statuses for a commit.
+type CommitCheckSummary struct {
+	Failed  []string `json:"failed,omitempty"`
+	Pending []string `json:"pending,omitempty"`
+}
+
+// PullRequestFile represents a changed file returned by GET /pulls/{num}/files.
+type PullRequestFile struct {
+	Filename string `json:"filename"`
+	Status   string `json:"status,omitempty"`
+}
+
+// MergePullRequestRequest represents the body for PUT /pulls/{num}/merge.
+type MergePullRequestRequest struct {
+	SHA           string `json:"sha,omitempty"`
+	MergeMethod   string `json:"merge_method,omitempty"`
+	CommitTitle   string `json:"commit_title,omitempty"`
+	CommitMessage string `json:"commit_message,omitempty"`
+}
+
+// MergePullRequestResponse represents the response from PUT /pulls/{num}/merge.
+type MergePullRequestResponse struct {
+	SHA     string `json:"sha"`
+	Merged  bool   `json:"merged"`
+	Message string `json:"message"`
 }
 
 // ResolveGitHubTokenWithSource resolves a GitHub token from ambient env vars or
@@ -563,12 +600,72 @@ func (c *GitHubClient) ListPullReviewComments(ctx context.Context, prNum int) ([
 	return getPaginated[Comment](ctx, c, u)
 }
 
-// ListFailedChecks returns sorted, deduplicated failing check names and commit statuses for sha.
-func (c *GitHubClient) ListFailedChecks(ctx context.Context, sha string) ([]string, error) {
+// ListPullFiles returns all changed files on a pull request.
+func (c *GitHubClient) ListPullFiles(ctx context.Context, prNum int) ([]PullRequestFile, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/files?per_page=100", c.baseURL(), c.Owner, c.Repo, prNum)
+	return getPaginated[PullRequestFile](ctx, c, u)
+}
+
+// MergePullRequest merges a pull request via PUT /pulls/{num}/merge.
+func (c *GitHubClient) MergePullRequest(ctx context.Context, prNum int, req MergePullRequestRequest) (*MergePullRequestResponse, error) {
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/merge", c.baseURL(), c.Owner, c.Repo, prNum)
+	body, _, err := c.doRequest(ctx, http.MethodPut, u, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp MergePullRequestResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", u, err)
+	}
+	return &resp, nil
+}
+
+// DeleteBranch deletes a branch ref via DELETE /git/refs/heads/{branch}.
+// It refuses protected default branch names ("main", "master") and invalid path segments.
+// HTTP 404 and HTTP 422 "Reference does not exist" are treated as already deleted (nil).
+func (c *GitHubClient) DeleteBranch(ctx context.Context, branch string) error {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return errors.New("branch name is required")
+	}
+	if strings.EqualFold(branch, "main") || strings.EqualFold(branch, "master") {
+		return fmt.Errorf("refusing to delete protected branch %q", branch)
+	}
+	if strings.ContainsAny(branch, " \t\r\n") {
+		return fmt.Errorf("invalid branch name %q: contains whitespace", branch)
+	}
+	parts := strings.Split(branch, "/")
+	escaped := make([]string, len(parts))
+	for i, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("invalid branch name %q: invalid segment %q", branch, seg)
+		}
+		escaped[i] = url.PathEscape(seg)
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/git/refs/heads/%s", c.baseURL(), c.Owner, c.Repo, strings.Join(escaped, "/"))
+	_, _, err := c.doRequest(ctx, http.MethodDelete, u, nil)
+	if IsGitHubNotFoundError(err) {
+		return nil
+	}
+	var httpErr *GitHubHTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnprocessableEntity &&
+		strings.Contains(strings.ToLower(httpErr.Body), "reference does not exist") {
+		return nil
+	}
+	return err
+}
+
+// InspectCommitChecks returns sorted, deduplicated failing and pending check runs and commit statuses for sha.
+func (c *GitHubClient) InspectCommitChecks(ctx context.Context, sha string) (*CommitCheckSummary, error) {
 	if strings.TrimSpace(sha) == "" {
-		return nil, nil
+		return &CommitCheckSummary{}, nil
 	}
 	failed := make(map[string]struct{})
+	pending := make(map[string]struct{})
 
 	nextChecks := fmt.Sprintf("%s/repos/%s/%s/commits/%s/check-runs?per_page=100", c.baseURL(), c.Owner, c.Repo, sha)
 	visitedChecks := map[string]struct{}{nextChecks: {}}
@@ -584,12 +681,16 @@ func (c *GitHubClient) ListFailedChecks(ctx context.Context, sha string) ([]stri
 			return nil, fmt.Errorf("decode %s: %w", nextChecks, err)
 		}
 		for _, cr := range payload.CheckRuns {
-			if isFailedConclusion(cr.Conclusion) {
-				name := strings.TrimSpace(cr.Name)
-				if name == "" {
-					name = "check"
-				}
+			name := strings.TrimSpace(cr.Name)
+			if name == "" {
+				name = "check"
+			}
+			status := strings.ToUpper(strings.TrimSpace(cr.Status))
+			conclusion := strings.ToUpper(strings.TrimSpace(cr.Conclusion))
+			if isFailedConclusion(conclusion) {
 				failed[name] = struct{}{}
+			} else if (status != "" && status != "COMPLETED") || (status == "" && conclusion == "") {
+				pending[name] = struct{}{}
 			}
 		}
 		nextChecks, err = c.nextPageURL(next, pageCount, visitedChecks)
@@ -612,12 +713,14 @@ func (c *GitHubClient) ListFailedChecks(ctx context.Context, sha string) ([]stri
 			return nil, fmt.Errorf("decode %s: %w", nextStatus, err)
 		}
 		for _, st := range payload.Statuses {
+			name := strings.TrimSpace(st.Context)
+			if name == "" {
+				name = "check"
+			}
 			if isFailedStatusState(st.State) {
-				name := strings.TrimSpace(st.Context)
-				if name == "" {
-					name = "check"
-				}
 				failed[name] = struct{}{}
+			} else if strings.EqualFold(strings.TrimSpace(st.State), "pending") {
+				pending[name] = struct{}{}
 			}
 		}
 		nextStatus, err = c.nextPageURL(next, pageCount, visitedStatus)
@@ -626,12 +729,31 @@ func (c *GitHubClient) ListFailedChecks(ctx context.Context, sha string) ([]stri
 		}
 	}
 
-	names := make([]string, 0, len(failed))
-	for name := range failed {
-		names = append(names, name)
+	summary := &CommitCheckSummary{}
+	if len(failed) > 0 {
+		summary.Failed = make([]string, 0, len(failed))
+		for name := range failed {
+			summary.Failed = append(summary.Failed, name)
+		}
+		sort.Strings(summary.Failed)
 	}
-	sort.Strings(names)
-	return names, nil
+	if len(pending) > 0 {
+		summary.Pending = make([]string, 0, len(pending))
+		for name := range pending {
+			summary.Pending = append(summary.Pending, name)
+		}
+		sort.Strings(summary.Pending)
+	}
+	return summary, nil
+}
+
+// ListFailedChecks returns sorted, deduplicated failing check names and commit statuses for sha.
+func (c *GitHubClient) ListFailedChecks(ctx context.Context, sha string) ([]string, error) {
+	summary, err := c.InspectCommitChecks(ctx, sha)
+	if err != nil {
+		return nil, err
+	}
+	return summary.Failed, nil
 }
 
 func isFailedConclusion(conclusion string) bool {

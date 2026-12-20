@@ -71,7 +71,7 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   - Rejects `--verdict approve` when inline comments are present; use `approve` only with zero inline comments, or `comment` / `request-changes` when posting findings/nits.
   - **Existing `PENDING` draft deferral (unattended runs):** Never pass `--replace-draft` during unattended runs. If `pr-review-submit` reports `posted: false` / `deferred_pending_id`, note that warning (and its `html_url` if present) in `review-pr-<N>.md` and **do NOT call `pr-review-register`** (otherwise the round counter would advance without the new review ever reaching GitHub).
 
-### Interactive Iteration & Publishing (User-Triggered Only)
+### Interactive Iteration, Publishing & Merging (User-Triggered Only)
 
 - **Iterate on draft comments:** When the user asks to revise, drop, or add findings in the review conversation, update `review-pr-<N>.md` and re-sync the GitHub `PENDING` draft with `--replace-draft --json` (deletes and recreates your existing `PENDING` draft), then refresh the draft review and `#discussion_r...` comment links in `review-pr-<N>.md`.
 - **Publish pending draft (NEVER unattended):** Only after **explicit user confirmation in chat**, submit the pending draft review via:
@@ -79,6 +79,11 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   <AUTOWORKER_BIN> pr-review-publish --repo <REPO_DIR> --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path>] --json
   ```
   `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`.
+- **Merge PR into `main` (NEVER unattended):** Only after **explicit user confirmation in chat**, merge the reviewed PR via:
+  ```bash
+  <AUTOWORKER_BIN> pr-review-merge --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> [--method <squash|merge|rebase>] --json
+  ```
+  Defaults to `--method squash` and `--delete-branch=true` (same-repo head branches only). `pr-review-merge` enforces pinned config, `OPEN`/non-draft/trusted author, exact `--head-sha` match, no merge conflicts, no failing or pending checks (unless the user explicitly approves `--allow-pending`), and no unpublished `PENDING` draft review. It performs a GitHub-only merge (never mutates local `main`): if `deploy_commands` is non-empty in the JSON result, surface the exact post-merge commands to run from `main` (`git pull --ff-only origin main && ...`). `review-panel-pr-watcher` and `review-panel-pr-reviewer` gates automatically archive conversations and clean up worktrees on the next poll.
 
 ## 5. Register State & Always Clean Up (Unconditionally, Separate Steps)
 

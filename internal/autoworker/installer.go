@@ -123,7 +123,7 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 	}
 	allowedCmds := "pr-review-{claim,checkout,register,cleanup,release}"
 	if p.PRReviewMode != "artifact" {
-		allowedCmds = "pr-review-{claim,checkout,submit,publish,register,cleanup,release}"
+		allowedCmds = "pr-review-{claim,checkout,submit,publish,merge,register,cleanup,release}"
 	}
 	if p.ReviewerSkillPath != "" {
 		fmt.Fprintf(&b, "Run the `%s` skill (`%s/%s`) in `%s` with `CRON_TZ=%s` and `AUTOWORKER_BIN=%s`.\n\n", skillDesc, p.RepoDir, p.ReviewerSkillPath, p.RepoDir, p.CronTZ, binDest)
@@ -133,7 +133,7 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "1. Use only `%s` (read-only) and `%s %s` for all state/worktree/review mutations.", p.GHBin, binDest, allowedCmds)
 	}
 	if p.PRReviewMode != "artifact" {
-		b.WriteString(" NEVER call `pr-review-publish` during unattended runs.")
+		b.WriteString(" NEVER call `pr-review-publish` or `pr-review-merge` during unattended runs.")
 	}
 	b.WriteString("\n")
 	if clause := buildBlackoutPromptClause(p.Blackout); clause != "" {
@@ -244,6 +244,7 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 			grants = append(grants,
 				fmt.Sprintf("command(%s pr-review-submit)", binDest),
 				fmt.Sprintf("command(%s pr-review-publish)", binDest),
+				fmt.Sprintf("command(%s pr-review-merge)", binDest),
 			)
 		}
 		if p.Blackout.Enabled {

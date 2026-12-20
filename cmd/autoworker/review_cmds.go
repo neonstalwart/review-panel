@@ -543,3 +543,73 @@ func runPRReviewPublishCmd(ctx context.Context, args []string) error {
 	fmt.Printf("pr-review: published PR #%d review #%d (event=%s)%s\n", *prNum, res.ReviewID, res.Event, urlNote)
 	return nil
 }
+
+func runPRReviewMergeCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-review-merge", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	headSHA := fs.String("head-sha", "", "Reviewed PR head commit SHA (required)")
+	method := fs.String("method", autoworker.DefaultMergeMethod, "Merge method: squash, merge, or rebase")
+	commitTitle := fs.String("commit-title", "", "Optional merge commit title")
+	commitMessage := fs.String("commit-message", "", "Optional merge commit message")
+	deleteBranch := fs.Bool("delete-branch", true, "Delete same-repo head branch after merge")
+	allowPending := fs.Bool("allow-pending", false, "Allow merging while checks are still pending")
+	jsonOut := fs.Bool("json", false, "Emit JSON result including deploy_commands")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", autoworker.DefaultGHBin)
+	opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	gh, actorLogin, err := newGitHubClientForRepo(opCtx, repoDir, ghBin)
+	if err != nil {
+		return err
+	}
+	allowed := mergeAllowedAuthors(autoworker.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+	labels := configuredLabels()
+	res, err := autoworker.MergePR(opCtx, gh, autoworker.MergePROptions{
+		PRNum:                 *prNum,
+		HeadSHA:               *headSHA,
+		Method:                *method,
+		CommitTitle:           *commitTitle,
+		CommitMessage:         *commitMessage,
+		DeleteBranch:          *deleteBranch,
+		AllowPending:          *allowPending,
+		RepoOwner:             gh.Owner,
+		AllowedAuthors:        allowed,
+		ActorLogin:            actorLogin,
+		LabelReviewInProgress: labels.ReviewInProgress,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	fmt.Printf("pr-review: merged PR #%d via %s (sha=%s)\n", res.PRNum, res.Method, res.MergeSHA)
+	if res.BranchDeleted {
+		fmt.Printf("branch deleted: %s\n", res.DeletedBranch)
+	} else if res.BranchDeleteWarning != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-merge: branch deletion failed: %s\n", res.BranchDeleteWarning)
+	}
+	if res.DeployCheckWarning != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-merge: could not inspect PR files for deploy hints: %s\n", res.DeployCheckWarning)
+	}
+	if len(res.DeployCommands) > 0 {
+		fmt.Printf("deploy reminder: run from main: git pull --ff-only origin main && %s\n", strings.Join(res.DeployCommands, " && "))
+	}
+	return nil
+}

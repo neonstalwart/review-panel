@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -13,6 +14,21 @@ import (
 
 // DefaultMaxReviewPayloadBytes caps review body and inline comments file reads.
 const DefaultMaxReviewPayloadBytes = 256 * 1024
+
+// DefaultMergeMethod is the default GitHub merge method used by MergePR.
+const DefaultMergeMethod = "squash"
+
+// PRMergeClient is the GitHub subset required by pr-review-merge.
+type PRMergeClient interface {
+	GetPullRequest(ctx context.Context, prNum int) (*PullRequestInfo, error)
+	GetAuthenticatedUser(ctx context.Context) (string, error)
+	ListPullReviews(ctx context.Context, prNum int) ([]Review, error)
+	InspectCommitChecks(ctx context.Context, sha string) (*CommitCheckSummary, error)
+	ListPullFiles(ctx context.Context, prNum int) ([]PullRequestFile, error)
+	MergePullRequest(ctx context.Context, prNum int, req MergePullRequestRequest) (*MergePullRequestResponse, error)
+	DeleteBranch(ctx context.Context, branch string) error
+	RemoveLabel(ctx context.Context, issueNum int, label string) error
+}
 
 // PRReviewActionClient is the GitHub subset required by narrow PR reviewer action commands.
 type PRReviewActionClient interface {
@@ -564,4 +580,189 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 		State:    submitted.State,
 		HTMLURL:  htmlURL,
 	}, nil
+}
+
+// MergePROptions configures MergePR.
+type MergePROptions struct {
+	PRNum                 int
+	HeadSHA               string
+	Method                string
+	CommitTitle           string
+	CommitMessage         string
+	DeleteBranch          bool
+	AllowPending          bool
+	RepoOwner             string
+	AllowedAuthors        []string
+	ActorLogin            string
+	LabelReviewInProgress string
+}
+
+// MergePRResult reports the outcome of MergePR and any post-merge deploy commands.
+type MergePRResult struct {
+	Merged              bool     `json:"merged"`
+	PRNum               int      `json:"pr_num"`
+	MergeSHA            string   `json:"merge_sha,omitempty"`
+	Method              string   `json:"method"`
+	Message             string   `json:"message,omitempty"`
+	HTMLURL             string   `json:"html_url,omitempty"`
+	BranchDeleted       bool     `json:"branch_deleted"`
+	DeletedBranch       string   `json:"deleted_branch,omitempty"`
+	BranchDeleteWarning string   `json:"branch_delete_warning,omitempty"`
+	DeployCommands      []string `json:"deploy_commands,omitempty"`
+	DeployCheckWarning  string   `json:"deploy_check_warning,omitempty"`
+}
+
+// DetectDeployCommands returns deterministic post-merge deploy commands implied by changed PR files.
+func DetectDeployCommands(files []PullRequestFile) []string {
+	needInstallPlugin := false
+	needInstallAutomation := false
+	for _, f := range files {
+		norm := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(f.Filename), "\\", "/")), "./")
+		if norm == "plugin.json" || strings.HasPrefix(norm, "skills/") || strings.HasPrefix(norm, "shared/") {
+			needInstallPlugin = true
+		}
+		if norm == "scripts/install_automation.sh" ||
+			strings.HasPrefix(norm, "cmd/autoworker/") || strings.HasPrefix(norm, "internal/autoworker/") ||
+			strings.HasPrefix(norm, "scripts/automations/") {
+			needInstallAutomation = true
+		}
+	}
+	var cmds []string
+	if needInstallPlugin {
+		cmds = append(cmds, "./install.sh")
+	}
+	if needInstallAutomation {
+		cmds = append(cmds, "./scripts/install_automation.sh")
+	}
+	return cmds
+}
+
+// MergePR enforces PR eligibility, exact reviewed head SHA matching, conflict-free state,
+// absence of unpublished owned PENDING draft reviews, and check status guards before merging.
+// Note: DefaultLabelNeedsHumanReview is intentionally permitted since human-requested merge resolves it.
+func MergePR(ctx context.Context, gh PRMergeClient, opts MergePROptions) (*MergePRResult, error) {
+	if opts.PRNum <= 0 {
+		return nil, fmt.Errorf("invalid pr number: %d", opts.PRNum)
+	}
+	headSHA := strings.TrimSpace(opts.HeadSHA)
+	if !commitSHARE.MatchString(headSHA) {
+		return nil, fmt.Errorf("invalid head-sha %q (expected 7-40 hex chars)", opts.HeadSHA)
+	}
+	method := strings.ToLower(strings.TrimSpace(opts.Method))
+	if method == "" {
+		method = DefaultMergeMethod
+	}
+	switch method {
+	case "squash", "merge", "rebase":
+	default:
+		return nil, fmt.Errorf("invalid merge method %q (expected squash, merge, or rebase)", opts.Method)
+	}
+
+	pr, err := gh.GetPullRequest(ctx, opts.PRNum)
+	if err != nil {
+		return nil, err
+	}
+	if pr.NormalizedState() != "OPEN" {
+		return nil, fmt.Errorf("cannot merge PR #%d: state is %s", opts.PRNum, pr.NormalizedState())
+	}
+	if pr.Draft {
+		return nil, fmt.Errorf("cannot merge PR #%d: PR is a draft", opts.PRNum)
+	}
+	if opts.RepoOwner != "" && !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, opts.RepoOwner, buildAllowedAuthorSet(opts.AllowedAuthors)) {
+		return nil, fmt.Errorf("cannot merge PR #%d: untrusted author %q", opts.PRNum, pr.User.Login)
+	}
+	prHeadSHA := strings.TrimSpace(pr.Head.SHA)
+	if !strings.EqualFold(prHeadSHA, headSHA) {
+		return nil, fmt.Errorf("cannot merge PR #%d: head SHA changed (expected %s, current %s)", opts.PRNum, headSHA, prHeadSHA)
+	}
+	if (pr.Mergeable != nil && !*pr.Mergeable) || strings.EqualFold(strings.TrimSpace(pr.MergeableState), "dirty") {
+		return nil, fmt.Errorf("cannot merge PR #%d: branch has merge conflicts (mergeable_state=%q)", opts.PRNum, pr.MergeableState)
+	}
+
+	authLogin := strings.TrimSpace(opts.ActorLogin)
+	if authLogin == "" {
+		authLogin, err = gh.GetAuthenticatedUser(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	reviews, err := gh.ListPullReviews(ctx, opts.PRNum)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range reviews {
+		if strings.EqualFold(r.State, "PENDING") && strings.EqualFold(r.User.Login, authLogin) {
+			return nil, fmt.Errorf("cannot merge PR #%d: unpublished PENDING draft review #%d exists (publish or delete it first)", opts.PRNum, r.ID)
+		}
+	}
+
+	checks, err := gh.InspectCommitChecks(ctx, prHeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	if len(checks.Failed) > 0 {
+		return nil, fmt.Errorf("cannot merge PR #%d: failing checks: %s", opts.PRNum, strings.Join(checks.Failed, ", "))
+	}
+	if !opts.AllowPending && len(checks.Pending) > 0 {
+		return nil, fmt.Errorf("cannot merge PR #%d: pending checks: %s (pass --allow-pending to override)", opts.PRNum, strings.Join(checks.Pending, ", "))
+	}
+
+	var deployCommands []string
+	var deployWarning string
+	files, err := gh.ListPullFiles(ctx, opts.PRNum)
+	if err != nil {
+		deployWarning = err.Error()
+	} else {
+		deployCommands = DetectDeployCommands(files)
+	}
+
+	resp, err := gh.MergePullRequest(ctx, opts.PRNum, MergePullRequestRequest{
+		SHA:           prHeadSHA,
+		MergeMethod:   method,
+		CommitTitle:   strings.TrimSpace(opts.CommitTitle),
+		CommitMessage: strings.TrimSpace(opts.CommitMessage),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.Merged {
+		return nil, fmt.Errorf("cannot merge PR #%d: %s", opts.PRNum, strings.TrimSpace(resp.Message))
+	}
+
+	res := &MergePRResult{
+		Merged:             true,
+		PRNum:              opts.PRNum,
+		MergeSHA:           resp.SHA,
+		Method:             method,
+		Message:            resp.Message,
+		HTMLURL:            pr.HTMLURL,
+		DeployCommands:     deployCommands,
+		DeployCheckWarning: deployWarning,
+	}
+
+	if opts.DeleteBranch {
+		headRef := strings.TrimSpace(pr.Head.Ref)
+		baseRef := strings.TrimSpace(pr.Base.Ref)
+		sameRepo := pr.Head.Repo != nil && pr.Base.Repo != nil &&
+			strings.TrimSpace(pr.Head.Repo.FullName) != "" &&
+			strings.EqualFold(strings.TrimSpace(pr.Head.Repo.FullName), strings.TrimSpace(pr.Base.Repo.FullName))
+		if headRef != "" && sameRepo && !strings.EqualFold(headRef, baseRef) &&
+			!strings.EqualFold(headRef, "main") && !strings.EqualFold(headRef, "master") {
+			if err := gh.DeleteBranch(ctx, headRef); err != nil {
+				res.BranchDeleteWarning = err.Error()
+			} else {
+				res.BranchDeleted = true
+				res.DeletedBranch = headRef
+			}
+		}
+	}
+
+	inProgressLabel := strings.TrimSpace(opts.LabelReviewInProgress)
+	if inProgressLabel == "" {
+		inProgressLabel = DefaultLabelReviewInProgress
+	}
+	if pr.HasLabel(inProgressLabel) {
+		_ = gh.RemoveLabel(ctx, opts.PRNum, inProgressLabel)
+	}
+	return res, nil
 }

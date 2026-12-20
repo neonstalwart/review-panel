@@ -118,20 +118,20 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if err := json.Unmarshal(revBytes, &revCfg); err != nil {
 		t.Fatalf("invalid reviewer JSON: %v", err)
 	}
-	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish"} {
+	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish", "pr-review-merge"} {
 		if strings.Contains(revStr, forbidden) {
 			t.Errorf("artifact-mode reviewer sidecar unexpectedly contains %q", forbidden)
 		}
 	}
 
-	// Draft mode includes pr-review-submit and pr-review-publish grants.
+	// Draft mode includes pr-review-submit, pr-review-publish, and pr-review-merge grants.
 	proj.PRReviewMode = "draft"
 	revDraftBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/sidecars/demo-pr-reviewer/autoworker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(revDraftBytes), "pr-review-submit") || !strings.Contains(string(revDraftBytes), "pr-review-publish") {
-		t.Fatalf("expected draft-mode reviewer to include submit/publish grants:\n%s", revDraftBytes)
+	if !strings.Contains(string(revDraftBytes), "pr-review-submit") || !strings.Contains(string(revDraftBytes), "pr-review-publish") || !strings.Contains(string(revDraftBytes), "pr-review-merge") {
+		t.Fatalf("expected draft-mode reviewer to include submit/publish/merge grants:\n%s", revDraftBytes)
 	}
 	proj.PRReviewMode = "artifact"
 

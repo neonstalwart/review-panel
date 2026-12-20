@@ -460,3 +460,113 @@ func TestGitHubClientReviewActionEndpoints(t *testing.T) {
 		t.Fatalf("unexpected SubmitPendingPullReview payload: %+v", gotSubmitPayload)
 	}
 }
+
+func TestGitHubClientMergeChecksFilesAndDeleteBranch(t *testing.T) {
+	const baseURL = "http://github.test"
+	var gotMergePayload map[string]any
+	var gotDeletedRefPath string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/deadbeef/check-runs":
+			_, _ = w.Write([]byte(`{"check_runs": [
+				{"name": "unit", "status": "completed", "conclusion": "failure"},
+				{"name": "lint", "status": "completed", "conclusion": "success"},
+				{"name": "legacy-ok", "conclusion": "success"},
+				{"name": "legacy-empty"},
+				{"name": "e2e", "status": "in_progress", "conclusion": ""},
+				{"name": "build", "status": "queued"}
+			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/commits/deadbeef/status":
+			_, _ = w.Write([]byte(`{"statuses": [
+				{"context": "ci/deploy", "state": "pending"},
+				{"context": "ci/style", "state": "error"},
+				{"context": "ci/docs", "state": "success"},
+				{"context": "unit", "state": "failure"}
+			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/36/files":
+			if r.URL.Query().Get("page") == "" {
+				w.Header().Set("Link", `<`+baseURL+`/repos/o/r/pulls/36/files?page=2>; rel="next"`)
+				_, _ = w.Write([]byte(`[{"filename":"plugin.json","status":"modified"}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"filename":"cmd/autoworker/main.go","status":"modified"}]`))
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/o/r/pulls/36/merge":
+			if err := json.NewDecoder(r.Body).Decode(&gotMergePayload); err != nil {
+				t.Errorf("decode merge request: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"sha":"998877665544","merged":true,"message":"Pull Request successfully merged"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/o/r/git/refs/heads/auto/issue-36":
+			gotDeletedRefPath = r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/o/r/git/refs/heads/auto/missing-404":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/o/r/git/refs/heads/auto/missing-422":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"message":"Reference does not exist"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/o/r/git/refs/heads/auto/fail-422":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"message":"Branch protection denied"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	client := &GitHubClient{
+		BaseURL:    baseURL,
+		Owner:      "o",
+		Repo:       "r",
+		Token:      "tok",
+		HTTPClient: newTestHTTPClient(handler),
+	}
+	ctx := context.Background()
+
+	checks, err := client.InspectCommitChecks(ctx, "deadbeef")
+	if err != nil {
+		t.Fatalf("InspectCommitChecks: %v", err)
+	}
+	wantFailed := []string{"ci/style", "unit"}
+	wantPending := []string{"build", "ci/deploy", "e2e", "legacy-empty"}
+	if !reflect.DeepEqual(checks.Failed, wantFailed) || !reflect.DeepEqual(checks.Pending, wantPending) {
+		t.Fatalf("InspectCommitChecks = %+v, want failed=%v pending=%v", checks, wantFailed, wantPending)
+	}
+
+	files, err := client.ListPullFiles(ctx, 36)
+	if err != nil || len(files) != 2 || files[0].Filename != "plugin.json" || files[1].Filename != "cmd/autoworker/main.go" {
+		t.Fatalf("ListPullFiles = (%+v, %v)", files, err)
+	}
+
+	mergeResp, err := client.MergePullRequest(ctx, 36, MergePullRequestRequest{
+		SHA:         "deadbeef",
+		MergeMethod: "squash",
+		CommitTitle: "Merge PR #36",
+	})
+	if err != nil || !mergeResp.Merged || mergeResp.SHA != "998877665544" {
+		t.Fatalf("MergePullRequest = (%+v, %v)", mergeResp, err)
+	}
+	if gotMergePayload["sha"] != "deadbeef" || gotMergePayload["merge_method"] != "squash" || gotMergePayload["commit_title"] != "Merge PR #36" {
+		t.Fatalf("unexpected MergePullRequest payload: %+v", gotMergePayload)
+	}
+
+	if err := client.DeleteBranch(ctx, "auto/issue-36"); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+	if gotDeletedRefPath != "/repos/o/r/git/refs/heads/auto/issue-36" {
+		t.Fatalf("unexpected DeleteBranch path: %q", gotDeletedRefPath)
+	}
+	if err := client.DeleteBranch(ctx, "auto/missing-404"); err != nil {
+		t.Fatalf("DeleteBranch 404 should be idempotent, got %v", err)
+	}
+	if err := client.DeleteBranch(ctx, "auto/missing-422"); err != nil {
+		t.Fatalf("DeleteBranch 422 'Reference does not exist' should be idempotent, got %v", err)
+	}
+	if err := client.DeleteBranch(ctx, "auto/fail-422"); err == nil || !strings.Contains(err.Error(), "422") {
+		t.Fatalf("expected non-missing 422 error, got %v", err)
+	}
+	for _, bad := range []string{"", "main", "MASTER", "auto/../main", "auto//bad", "auto/./x", "bad branch"} {
+		if err := client.DeleteBranch(ctx, bad); err == nil {
+			t.Errorf("DeleteBranch(%q) expected error", bad)
+		}
+	}
+}

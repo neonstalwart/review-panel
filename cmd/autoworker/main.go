@@ -37,6 +37,8 @@ func main() {
 		err = runPRReviewSubmitCmd(ctx, os.Args[2:])
 	case "pr-review-publish":
 		err = runPRReviewPublishCmd(ctx, os.Args[2:])
+	case "pr-review-merge":
+		err = runPRReviewMergeCmd(ctx, os.Args[2:])
 	case "fleet":
 		err = runFleetCmd(ctx, os.Args[2:])
 	case "install":
@@ -75,6 +77,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  autoworker pr-review-cleanup --pr <N> [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker pr-review-submit --pr <N> --head-sha <sha> --round <k> --verdict <approve|comment|request-changes> (--body-file <path> | --body <text>) [--comments-file <path>] [--replace-draft] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker pr-review-publish --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path> | --body <text>] [--head-sha <sha>] [--round <k>] [--json] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  autoworker pr-review-merge --pr <N> --head-sha <sha> [--method <squash|merge|rebase>] [--commit-title <title>] [--commit-message <msg>] [--delete-branch=true] [--allow-pending] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker fleet status [--project <name>] [--registry <path>] [--group all|reviewers|workers] [--no-ls] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker fleet broadcast [--project <name>] [--registry <path>] --message <text> [--title <title>] [--group all|reviewers|workers] [--pr <csv>] [--status <filter>] [--exclude <csv>] [--include-self] [--include-archived] [--as-user] [--model <m>] [--dry-run] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker fleet pause [--project <name>] [--registry <path>] [--reason <text>] [--until <RFC3339>] [--json] [--repo <dir>]")
