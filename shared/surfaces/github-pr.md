@@ -53,13 +53,15 @@ Show the user:
 - **Body-only findings:** list `F#` IDs included in `body` *(local preview mapping only — do not include `F#` IDs in `body`)*
 - **Exact top-level `body`:** verbatim Markdown
 
+On Antigravity, set the conversation lifecycle prefix to `✋` (`--state approval`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before ending the turn (non-fatal; no-op on `agy` TUI/CLI).
+
 Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`). **Stop and wait.**
 
 ## Step 4: Execute Only After Explicit Confirmation
 
-1. Build the payload JSON (`commit_id`, optional `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
+1. On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before posting (non-fatal; no-op on `agy` TUI/CLI). Build the payload JSON (`commit_id`, optional `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
    ```bash
    gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
    ```
-2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) per [antigravity-artifact.md](./antigravity-artifact.md) to mark published findings as `Published` and refresh the banner, revision log, and conversation title indicator.
+2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) per [antigravity-artifact.md](./antigravity-artifact.md) to mark published findings as `Published` and refresh the banner and revision log. Then sync the conversation lifecycle prefix and run `--archive-sweep` per [conversation-lifecycle.md](../conversation-lifecycle.md): keep reviews with remaining `Published` risk at `🔴` / `⚠️` / `🟡`, and use `✅` (`done`) only when zero unresolved risk remains (e.g., clean `APPROVE` with zero findings).
 3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch, an existing `PENDING` review for this user, or `REQUEST_CHANGES`/`APPROVE` on a self-authored PR), do **not** blindly retry or mutate the diff; report the exact error and failing comment, and offer to move that comment into `body`, switch `event` to `COMMENT`/`PENDING`, resolve the existing draft, or refresh the diff.

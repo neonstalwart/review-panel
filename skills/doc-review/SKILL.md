@@ -14,7 +14,7 @@ Coordinates the shared three-persona adversarial panel under `mode: doc`, verifi
 
 ## Protocol & Components
 
-Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: doc` and [finding-schema.md](../../shared/finding-schema.md).
+Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: doc`, [finding-schema.md](../../shared/finding-schema.md), and [conversation-lifecycle.md](../../shared/conversation-lifecycle.md).
 
 - **Personas (blind parallel fan-out, using each file's `Doc Lens`):**
   - [architecture-security.md](../../shared/personas/architecture-security.md)

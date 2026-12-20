@@ -20,7 +20,7 @@ Create these repository labels once if they do not exist yet:
 
 ## 1. Confirm Target PR & Config
 
-*Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<AUTOWORKER_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/autoworker`) for all mutations.*
+*Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<AUTOWORKER_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/autoworker`) for all mutations. Use `<LIFECYCLE_SCRIPT>` (`~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py`) for non-fatal Antigravity conversation lifecycle prefix, `review-panel:auto` tagging, and `--archive-sweep` calls.*
 
 1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `5`), and `PR_REVIEW_MODE` (`artifact` default | `draft` | `auto`) from the prompt.
 2. Inspect the live PR state before claiming:
@@ -40,6 +40,10 @@ Create these repository labels once if they do not exist yet:
    <AUTOWORKER_BIN> pr-review-checkout --repo <REPO_DIR> --pr <N> --head-sha <headRefOid>
    ```
 3. Always execute Section 5 cleanup steps independently before exiting, even if a later step fails or is aborted.
+4. Mark this automated review conversation running (`⏳`) and tagged `review-panel` + `review-panel:auto` (non-fatal if `ConversationService` is unavailable):
+   ```bash
+   python3 <LIFECYCLE_SCRIPT> --state running --origin auto
+   ```
 
 ## 3. Run `review-panel` (Strictly Read-Only, Fast Mode)
 
@@ -47,8 +51,8 @@ Create these repository labels once if they do not exist yet:
    - If **all** changed files are documentation/markdown (`*.md`, `docs/**`, `README*`, `*.txt`), invoke **`doc-review`**.
    - Otherwise, invoke **`code-review`**.
 2. Inspect the PR diff (`/opt/homebrew/bin/gh pr diff <N>`), check statuses (`/opt/homebrew/bin/gh pr checks <N>`), and inspect files inside `<REPO_DIR>/.review-panel/review-worktrees/pr-<N>`.
-3. Run the selected `review-panel` workflow in **fast mode** with **`flash` subagents**, strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`).
-4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings.
+3. Run the selected `review-panel` workflow in **fast mode** with **`flash` subagents**, strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). Never trigger `❓` clarification pauses during unattended runs.
+4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<LIFECYCLE_SCRIPT>`.
    - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and draft review links).
 
 ## 4. Publish According to `PR_REVIEW_MODE`
@@ -75,11 +79,11 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
 ### Interactive Iteration, Publishing & Merging (User-Triggered Only)
 
 - **Iterate on draft comments:** When the user asks to revise, drop, or add findings in the review conversation, update `review-pr-<N>.md` and re-sync the GitHub `PENDING` draft with `--replace-draft --json` (deletes and recreates your existing `PENDING` draft), then refresh the draft review and `#discussion_r...` comment links in `review-pr-<N>.md`.
-- **Publish pending draft (NEVER unattended):** Only after **explicit user confirmation in chat**, submit the pending draft review via:
+- **Publish pending draft (NEVER unattended):** Before ending the turn to wait for confirmation, set lifecycle state to `✋` (`python3 <LIFECYCLE_SCRIPT> --state approval --origin auto`). Only after **explicit user confirmation in chat**, flip to `⏳` (`--state running --origin auto`) and submit the pending draft review via:
   ```bash
   <AUTOWORKER_BIN> pr-review-publish --repo <REPO_DIR> --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path>] --json
   ```
-  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`.
+  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`, then sync `<LIFECYCLE_SCRIPT>` (`caution`/`degraded`/`warning` if `Published` risk remains; `done` only when zero unresolved risk remains) with `--origin auto --archive-sweep`.
 - **Merge PR into `main` (NEVER unattended):** Only after **explicit user confirmation in chat**, merge the reviewed PR via:
   ```bash
   <AUTOWORKER_BIN> pr-review-merge --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> [--method <squash|merge|rebase>] --json
@@ -99,4 +103,9 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
    ```bash
    <AUTOWORKER_BIN> pr-review-release --repo <REPO_DIR> --pr <N>
    ```
-3. End with a concise status summary naming PR `#<N>`, `headRefOid`, round, mode, skill used (`code-review`/`doc-review`), artifact path, and whether a draft/live GitHub review was created or deferred.
+3. Sync final lifecycle state, auto-archive if clean, and sweep any other finished automated conversations (non-fatal):
+   ```bash
+   python3 <LIFECYCLE_SCRIPT> --state <caution|degraded|warning|approval|clean> --origin auto --archive-sweep
+   ```
+   Map final state as: `caution` (`request-changes` / `Critical`/`High` risk), `degraded` (incomplete/missing persona), `warning` (`comment`, unresolved findings, or deferred pending draft), `approval` (clean `approve` with an unpublished `PENDING` draft awaiting user confirmation in `draft` mode), or `clean` (clean `approve` in `artifact`/`auto` mode — archives immediately).
+4. End with a concise status summary naming PR `#<N>`, `headRefOid`, round, mode, skill used (`code-review`/`doc-review`), artifact path, and whether a draft/live GitHub review was created or deferred.

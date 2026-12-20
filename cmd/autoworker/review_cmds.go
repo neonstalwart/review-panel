@@ -83,9 +83,18 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	}
 
 	var inspectConv func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error)
+	var archiveSweep func(ctx context.Context) (*autoworker.ArchiveSweepResult, error)
+	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
 	if lsAddr != "" && csrfToken != "" {
 		inspectConv = func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error) {
 			return autoworker.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
+		}
+		archiveSweep = func(ctx context.Context) (*autoworker.ArchiveSweepResult, error) {
+			return autoworker.SweepAutoArchiveConversations(ctx, autoworker.ArchiveSweepOptions{
+				LSAddr:    lsAddr,
+				CSRFToken: csrfToken,
+				DryRun:    dryRun,
+			})
 		}
 	}
 
@@ -101,7 +110,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		MaxPendingReviews:    maxPending,
 		MaxLaunchAttempts:    maxAttempts,
 		Mode:                 reviewMode,
-		DryRun:               os.Getenv("PR_REVIEW_DRY_RUN") == "1",
+		DryRun:               dryRun,
 		GitHubFactory: func(ctx context.Context) (autoworker.PRReviewGitHubClient, error) {
 			gh, _, err := newGitHubClientWithActor(ctx, owner, repo, ghBin)
 			return gh, err
@@ -112,6 +121,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		Archive: func(ctx context.Context, convID string) error {
 			return autoworker.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
 		},
+		ArchiveSweep:        archiveSweep,
 		InspectConversation: inspectConv,
 		CmdArgs:             cmdArgs,
 		Stdout:              os.Stdout,
@@ -257,6 +267,13 @@ func runPRReviewLabelCmd(ctx context.Context, name string, args []string, claim 
 				reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
 				if attachErr := autoworker.AttachReviewConversation(reviewsPath, *prNum, convID); attachErr != nil {
 					fmt.Fprintf(os.Stderr, "warn: pr-review-claim: attach conversation ID for PR #%d: %v\n", *prNum, attachErr)
+				}
+			}
+			lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+			csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+			if lsAddr != "" && csrfToken != "" {
+				if tagErr := autoworker.TagAutoReviewConversation(opCtx, nil, lsAddr, csrfToken, convID); tagErr != nil {
+					fmt.Fprintf(os.Stderr, "warn: pr-review-claim: tag auto conversation %s for PR #%d: %v\n", convID, *prNum, tagErr)
 				}
 			}
 		}
