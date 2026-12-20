@@ -12,7 +12,7 @@
   },
   "min_quota_5h": 0.25,
   "min_quota_weekly": 0.20,
-  "max_pending_reviews": 5,
+  "max_pending_reviews": 0,
   "max_open_agent_prs": 8,
   "max_review_rounds": 5,
   "max_review_attempts": 2,

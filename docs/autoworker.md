@@ -4,7 +4,7 @@
 
 - **`issue-worker`** (`autoworker gate`): polls open unblocked approved issues oldest-first, enforces upstream WIP throttling caps and live `agy usage --json` quota floors, and launches an isolated worktree conversation.
 - **`pr-watcher`** (`autoworker pr-watch`): watches registered PRs for trusted review/comment feedback or failing CI checks, wakes the originating worker conversation, and archives conversations + removes worktrees on `MERGED`/`CLOSED`.
-- **`pr-reviewer`** (`autoworker pr-review-gate` + `pr-review-{claim,release,checkout,cleanup,submit,publish,register,defer-blackout}`): runs `review-panel` strictly read-only in a `0700` detached worktree with Go-enforced `artifact` (default) / `draft` / `auto` modes, round/attempt caps, WIP throttling caps, and close/merge conversation archiving.
+- **`pr-reviewer`** (`autoworker pr-review-gate` + `pr-review-{claim,release,checkout,cleanup,submit,publish,register,defer-blackout}`): runs `review-panel` strictly read-only in a `0700` detached worktree with Go-enforced `artifact` (default) / `draft` / `auto` modes, round/attempt caps, optional round-1 pending-review cap (disabled by default), and close/merge conversation archiving.
 
 The standalone `review-panel` plugin (`plugin.json`, `skills/`, `shared/`, `install.sh`) remains completely decoupled from `autoworker`.
 
@@ -19,7 +19,7 @@ Precedence (highest to lowest):
 1. Project entry in `~/.config/autoworker/projects.json`
 2. Registry `defaults` block
 3. Optional repo-local `<repoDir>/.autoworker.json` (strictly non-privileged keys only)
-4. Built-in safe defaults (`pr_review_mode: "artifact"`, `blackout.enabled: false`, `max_pending_reviews: 5`, `max_open_agent_prs: 8`, `max_review_rounds: 5`, `max_review_attempts: 2`, `state_dir: ".autoworker"`)
+4. Built-in safe defaults (`pr_review_mode: "artifact"`, `blackout.enabled: false`, `max_pending_reviews: 0`, `max_open_agent_prs: 8`, `max_review_rounds: 5`, `max_review_attempts: 2`, `state_dir: ".autoworker"`)
 
 `<repoDir>/.autoworker.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
 
@@ -27,10 +27,12 @@ Installed sidecars live under `~/.gemini/config/sidecars/<project>-<role>/` (`07
 
 ## WIP Throttling Caps
 
-- **`max_pending_reviews` (`MAX_PENDING_REVIEWS`, default `5`, `0` disables):** In `pr-review-gate`, merged/closed archiving always runs first so closing PRs drains the backlog while throttled. Counts open non-draft PRs waiting on human action (completed review matching the current `headRefOid`, or labeled `needs_human_review`). PRs with newer pushed commits do not count against the cap.
-- **`max_open_agent_prs` (`MAX_OPEN_AGENT_PRS`, default `8`, `0` disables):** In `gate`, counts open PRs whose head branch starts with `branch_prefix` (default `auto/`) plus open non-PR `in_progress` issues without a matching open `<branch_prefix>issue-<N>` PR (no double-counting).
+WIP throttling happens at intake (`gate`) alongside quota low-water marks (`MIN_QUOTA_5H`, `MIN_QUOTA_WEEKLY`), show-day blackouts, and cron pacing, rather than at the review outlet.
 
-When either cap is reached, the gate exits cleanly with 0 LLM tokens and 0 `agy usage` calls.
+- **`max_open_agent_prs` (`MAX_OPEN_AGENT_PRS`, default `8`, `0` disables):** In `gate`, counts open PRs whose head branch starts with `branch_prefix` (default `auto/`) plus open non-PR `in_progress` issues without a matching open `<branch_prefix>issue-<N>` PR (no double-counting).
+- **`max_pending_reviews` (`MAX_PENDING_REVIEWS`, default `0` / disabled):** Optional opt-in cap in `pr-review-gate`. Merged/closed archiving always runs first so closing PRs drains the backlog while throttled. Counts open non-draft PRs waiting on human action (completed review matching the current `headRefOid`, or labeled `needs_human_review`; PRs with newer pushed commits do not count against the cap). When enabled (`> 0`), it only gates initial (`round == 1`) reviews—`round > 1` re-reviews are never gated so in-flight PRs can always drain.
+
+When throttled (and no eligible `round > 1` re-review exists in `pr-review-gate`), the gate exits cleanly with 0 LLM tokens and 0 `agy usage` calls.
 
 ## Optional Calendar Blackout
 

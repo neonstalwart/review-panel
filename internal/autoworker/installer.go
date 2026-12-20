@@ -268,7 +268,7 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 			},
 			RestartPolicy: "always",
 			DisplayName:   fmt.Sprintf("%s PR Reviewer", p.Name),
-			Description:   fmt.Sprintf("Scheduled (%s), gated by autoworker pr-review-gate (WIP cap, dedup, round/attempt caps, archiving, quota), runs review-panel read-only in %s/review-worktrees/pr-<N>.", p.CronTZ, p.StateDir),
+			Description:   fmt.Sprintf("Scheduled (%s), gated by autoworker pr-review-gate (dedup, round/attempt caps, archiving, quota), runs review-panel read-only in %s/review-worktrees/pr-<N>.", p.CronTZ, p.StateDir),
 			AgentPermissions: &sidecarPermissions{
 				WorkspaceURIs: []string{"file://" + p.RepoDir},
 				AccessGrants:  dedupeStrings(grants),

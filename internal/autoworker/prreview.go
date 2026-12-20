@@ -484,11 +484,12 @@ func (s *prReviewGateState) labelNeedsHuman(ctx context.Context, prNum int, reas
 	return nil
 }
 
-func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFile, openPRs []PullRequestInfo) (*SelectedPR, error) {
+func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFile, openPRs []PullRequestInfo, skipRound1 bool) (*SelectedPR, bool, error) {
 	candidates := make([]PullRequestInfo, len(openPRs))
 	copy(candidates, openPRs)
 	sortPRsOldestFirst(candidates)
 
+	deferredRound1 := false
 	for _, pr := range candidates {
 		if pr.Draft {
 			continue
@@ -508,7 +509,7 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 		entry := rf.Reviews[strconv.Itoa(pr.Number)]
 		ms := s.inspectPRReviewMarkers(ctx, pr, headSHA, entry)
 		if ms.authErr != nil {
-			return nil, ms.authErr
+			return nil, deferredRound1, ms.authErr
 		}
 		if ms.skip || ms.alreadyReviewed {
 			continue
@@ -529,7 +530,7 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			if entry.Attempts >= s.maxLaunchAttempts {
 				reason := fmt.Sprintf("reached max launch attempts (%d/%d) on %s", entry.Attempts, s.maxLaunchAttempts, headSHA)
 				if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
-					return nil, err
+					return nil, deferredRound1, err
 				}
 				continue
 			}
@@ -540,8 +541,15 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 		} else if ms.completedRounds >= s.maxRounds {
 			reason := fmt.Sprintf("reached max review rounds (%d/%d)", ms.completedRounds, s.maxRounds)
 			if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
-				return nil, err
+				return nil, deferredRound1, err
 			}
+			continue
+		}
+
+		// Optional MaxPendingReviews only gates initial (round 1) reviews so
+		// round > 1 re-reviews can always drain in-flight PRs.
+		if skipRound1 && round <= 1 {
+			deferredRound1 = true
 			continue
 		}
 
@@ -581,9 +589,9 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			MaxRounds:              s.maxRounds,
 			Mode:                   s.mode,
 			ExistingConversationID: existingConvID,
-		}, nil
+		}, deferredRound1, nil
 	}
-	return nil, nil
+	return nil, deferredRound1, nil
 }
 
 // RunPRReviewGate archives conversations and cleans up worktrees for closed/merged
@@ -694,20 +702,23 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 		}
 	}
 
+	pending := 0
+	skipRound1 := false
 	if opts.MaxPendingReviews > 0 {
-		pending := CountPendingHumanReviews(openPRs, rf, labels.NeedsHumanReview)
-		if pending >= opts.MaxPendingReviews {
-			fmt.Fprintf(stdout, "pr-review-gate: %d/%d pending reviews waiting on human; skipping.\n", pending, opts.MaxPendingReviews)
-			return nil, false, nil
-		}
+		pending = CountPendingHumanReviews(openPRs, rf, labels.NeedsHumanReview)
+		skipRound1 = pending >= opts.MaxPendingReviews
 	}
 
-	selected, err := st.selectEligiblePR(ctx, rf, openPRs)
+	selected, deferredRound1, err := st.selectEligiblePR(ctx, rf, openPRs, skipRound1)
 	if err != nil {
 		return nil, false, err
 	}
 	if selected == nil {
-		fmt.Fprintln(stdout, "pr-review-gate: no eligible PRs to review; skipping.")
+		if skipRound1 && deferredRound1 {
+			fmt.Fprintf(stdout, "pr-review-gate: %d/%d pending reviews waiting on human; skipping new (round 1) reviews.\n", pending, opts.MaxPendingReviews)
+		} else {
+			fmt.Fprintln(stdout, "pr-review-gate: no eligible PRs to review; skipping.")
+		}
 		return nil, false, nil
 	}
 

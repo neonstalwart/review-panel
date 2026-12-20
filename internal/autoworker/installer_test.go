@@ -20,7 +20,7 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		GHBin:                "/opt/homebrew/bin/gh",
 		MinQuota5H:           0.25,
 		MinQuotaWeekly:       0.20,
-		MaxPendingReviews:    5,
+		MaxPendingReviews:    DefaultMaxPendingReviews,
 		MaxOpenAgentPRs:      8,
 		MaxReviewRounds:      2,
 		MaxReviewAttempts:    2,
@@ -178,7 +178,7 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatal(err)
 	}
 	revEnvStr := string(revEnv)
-	if !strings.Contains(revEnvStr, `GITHUB_TOKEN_ENV="REVIEWER_TOKEN"`) || !strings.Contains(revEnvStr, `MAX_PENDING_REVIEWS="5"`) || !strings.Contains(revEnvStr, `BLACKOUT_ENABLED="1"`) {
+	if !strings.Contains(revEnvStr, `GITHUB_TOKEN_ENV="REVIEWER_TOKEN"`) || !strings.Contains(revEnvStr, `MAX_PENDING_REVIEWS="0"`) || !strings.Contains(revEnvStr, `BLACKOUT_ENABLED="1"`) {
 		t.Fatalf("unexpected reviewer config.env:\n%s", revEnvStr)
 	}
 	for _, unwanted := range []string{"PROJECT_NAME=", "SHOW_CALENDAR_ID=", "MAX_OPEN_AGENT_PRS=", "WATCHES_FILE=", "VERIFY_CMD="} {
