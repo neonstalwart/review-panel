@@ -83,7 +83,7 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
   ```bash
   <AUTOWORKER_BIN> pr-review-publish --repo <REPO_DIR> --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path>] --json
   ```
-  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`, then sync `<LIFECYCLE_SCRIPT>` (`caution`/`degraded`/`warning` if `Published` risk remains; `done` only when zero unresolved risk remains) with `--origin auto --archive-sweep`.
+  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move the published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`, then sync `<LIFECYCLE_SCRIPT>` (`caution`/`degraded`/`warning` if `Published` risk remains; `clean` for zero-finding `approve`; `done` when all prior findings are resolved/dismissed) with `--origin auto --archive-sweep`. If `pr-review-publish` fails, perform a non-fatal sync back from `⏳` to `approval` (if the `PENDING` draft still awaits recovery) or the review's unresolved state (`caution`/`degraded`/`warning`) before ending the turn.
 - **Merge PR into `main` (NEVER unattended):** Only after **explicit user confirmation in chat**, merge the reviewed PR via:
   ```bash
   <AUTOWORKER_BIN> pr-review-merge --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> [--method <squash|merge|rebase>] --json
@@ -105,7 +105,7 @@ All GitHub review writes go through `<AUTOWORKER_BIN> pr-review-submit` (and int
    ```
 3. Sync final lifecycle state, auto-archive if clean, and sweep any other finished automated conversations (non-fatal):
    ```bash
-   python3 <LIFECYCLE_SCRIPT> --state <caution|degraded|warning|approval|clean> --origin auto --archive-sweep
+   python3 <LIFECYCLE_SCRIPT> --state <caution|degraded|warning|approval|clean|done> --origin auto --archive-sweep
    ```
-   Map final state as: `caution` (`request-changes` / `Critical`/`High` risk), `degraded` (incomplete/missing persona), `warning` (`comment`, unresolved findings, or deferred pending draft), `approval` (clean `approve` with an unpublished `PENDING` draft awaiting user confirmation in `draft` mode), or `clean` (clean `approve` in `artifact`/`auto` mode — archives immediately).
+   Map final state as: `caution` (`request-changes` / `Critical`/`High` risk), `degraded` (incomplete/missing persona), `warning` (`comment`, unresolved findings, or deferred pending draft), `approval` (clean `approve` with an unpublished `PENDING` draft awaiting user confirmation in `draft` mode), `clean` (zero-finding `approve` in `artifact`/`auto` mode — archives immediately), or `done` (`round > 1` re-review where all prior findings are resolved/dismissed in `artifact`/`auto` mode — archives immediately).
 4. End with a concise status summary naming PR `#<N>`, `headRefOid`, round, mode, skill used (`code-review`/`doc-review`), artifact path, and whether a draft/live GitHub review was created or deferred.

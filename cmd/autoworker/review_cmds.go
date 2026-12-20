@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,45 @@ import (
 
 	"review-panel/internal/autoworker"
 )
+
+const prReviewArchiveSweepTimeout = 20 * time.Second
+
+func newPRReviewGateLSCallbacks(lsAddr, csrfToken string, dryRun bool, httpClient *http.Client) (func(context.Context, string) (*autoworker.ConversationInfo, error), func(context.Context) (*autoworker.ArchiveSweepResult, error)) {
+	addr := strings.TrimSpace(lsAddr)
+	csrf := strings.TrimSpace(csrfToken)
+	if addr == "" || csrf == "" {
+		return nil, nil
+	}
+	inspectConv := func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error) {
+		return autoworker.GetConversation(ctx, httpClient, addr, csrf, convID)
+	}
+	archiveSweep := func(ctx context.Context) (*autoworker.ArchiveSweepResult, error) {
+		sweepCtx, cancel := context.WithTimeout(ctx, prReviewArchiveSweepTimeout)
+		defer cancel()
+		return autoworker.SweepAutoArchiveConversations(sweepCtx, autoworker.ArchiveSweepOptions{
+			HTTPClient: httpClient,
+			LSAddr:     addr,
+			CSRFToken:  csrf,
+			DryRun:     dryRun,
+		})
+	}
+	return inspectConv, archiveSweep
+}
+
+func tagClaimedReviewConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, prNum int, stderr io.Writer) {
+	addr := strings.TrimSpace(lsAddr)
+	csrf := strings.TrimSpace(csrfToken)
+	cid := strings.TrimSpace(convID)
+	if addr == "" || csrf == "" || cid == "" {
+		return
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if tagErr := autoworker.TagAutoReviewConversation(ctx, httpClient, addr, csrf, cid); tagErr != nil {
+		fmt.Fprintf(stderr, "warn: pr-review-claim: tag auto conversation %s for PR #%d: %v\n", cid, prNum, tagErr)
+	}
+}
 
 func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("pr-review-gate", flag.ContinueOnError)
@@ -82,21 +123,8 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		return err
 	}
 
-	var inspectConv func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error)
-	var archiveSweep func(ctx context.Context) (*autoworker.ArchiveSweepResult, error)
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
-	if lsAddr != "" && csrfToken != "" {
-		inspectConv = func(ctx context.Context, convID string) (*autoworker.ConversationInfo, error) {
-			return autoworker.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
-		}
-		archiveSweep = func(ctx context.Context) (*autoworker.ArchiveSweepResult, error) {
-			return autoworker.SweepAutoArchiveConversations(ctx, autoworker.ArchiveSweepOptions{
-				LSAddr:    lsAddr,
-				CSRFToken: csrfToken,
-				DryRun:    dryRun,
-			})
-		}
-	}
+	inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
 
 	launchArgs, shouldLaunch, err := autoworker.RunPRReviewGate(gateCtx, autoworker.PRReviewGateOptions{
 		ReviewsPath:          reviewsPath,
@@ -269,13 +297,7 @@ func runPRReviewLabelCmd(ctx context.Context, name string, args []string, claim 
 					fmt.Fprintf(os.Stderr, "warn: pr-review-claim: attach conversation ID for PR #%d: %v\n", *prNum, attachErr)
 				}
 			}
-			lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
-			csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
-			if lsAddr != "" && csrfToken != "" {
-				if tagErr := autoworker.TagAutoReviewConversation(opCtx, nil, lsAddr, csrfToken, convID); tagErr != nil {
-					fmt.Fprintf(os.Stderr, "warn: pr-review-claim: tag auto conversation %s for PR #%d: %v\n", convID, *prNum, tagErr)
-				}
-			}
+			tagClaimedReviewConversation(opCtx, nil, os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN"), convID, *prNum, os.Stderr)
 		}
 		fmt.Printf("pr-review: claimed PR #%d (%s)\n", *prNum, labels.ReviewInProgress)
 		return nil

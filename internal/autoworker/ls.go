@@ -14,6 +14,14 @@ import (
 	"time"
 )
 
+const (
+	// Keep timeout and read limits aligned with shared/scripts/conversation-lifecycle.py
+	// (verified via scripts/testdata/lifecycle_parity.json).
+	defaultLSHTTPTimeout                = 10 * time.Second
+	defaultLSResponseLimitBytes   int64 = 1 << 20
+	listConversationsResponseLimitBytes int64 = 16 << 20
+)
+
 var validConversationIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // MissingLSEnvVars returns the names of missing Antigravity LS env vars
@@ -42,7 +50,7 @@ func validateConversationID(convID string) error {
 
 func newDefaultLSHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = defaultLSHTTPTimeout
 	}
 	return &http.Client{
 		Timeout: timeout,
@@ -114,13 +122,28 @@ func IsConversationNotFoundError(err error) bool {
 	return strings.Contains(msg, "HTTP 404") || strings.Contains(strings.ToLower(msg), "not_found")
 }
 
+func wrapLSUnavailable(prefix string, err error) error {
+	var missingErr *missingLSEnvError
+	if errors.As(err, &missingErr) {
+		return fmt.Errorf("%s: %w", prefix, err)
+	}
+	return err
+}
+
 func callConversationService(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, method string, reqPayload any) ([]byte, error) {
+	return callConversationServiceWithLimit(ctx, httpClient, lsAddr, csrfToken, method, reqPayload, defaultLSResponseLimitBytes)
+}
+
+func callConversationServiceWithLimit(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, method string, reqPayload any, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = defaultLSResponseLimitBytes
+	}
 	if missing := MissingLSEnvVars(lsAddr, csrfToken); len(missing) > 0 {
 		return nil, &missingLSEnvError{Vars: missing}
 	}
 	enforceLoopback := httpClient == nil || httpClient.Transport == nil
 	if httpClient == nil {
-		httpClient = newDefaultLSHTTPClient(10 * time.Second)
+		httpClient = newDefaultLSHTTPClient(defaultLSHTTPTimeout)
 	}
 	endpoint, err := buildLSEndpoint(lsAddr, method, enforceLoopback)
 	if err != nil {
@@ -145,7 +168,7 @@ func callConversationService(ctx context.Context, httpClient *http.Client, lsAdd
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +179,9 @@ func callConversationService(ctx context.Context, httpClient *http.Client, lsAdd
 		}
 		return nil, &lsHTTPError{StatusCode: resp.StatusCode, Body: snippet}
 	}
+	if int64(len(respBody)) > maxBytes {
+		return nil, fmt.Errorf("ConversationService/%s response exceeded max size of %d bytes", method, maxBytes)
+	}
 	return respBody, nil
 }
 
@@ -165,15 +191,11 @@ func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfT
 	if err := validateConversationID(convID); err != nil {
 		return nil, err
 	}
-	respBody, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "GetConversation", struct {
+	respBody, err := callConversationServiceWithLimit(ctx, httpClient, lsAddr, csrfToken, "GetConversation", struct {
 		ConversationID string `json:"conversationId"`
-	}{ConversationID: convID})
+	}{ConversationID: convID}, defaultLSResponseLimitBytes)
 	if err != nil {
-		var missingErr *missingLSEnvError
-		if errors.As(err, &missingErr) {
-			return nil, fmt.Errorf("LS unavailable: %w", err)
-		}
-		return nil, err
+		return nil, wrapLSUnavailable("LS unavailable", err)
 	}
 
 	var envelope struct {
@@ -224,13 +246,9 @@ type ConversationAnnotationsUpdate struct {
 
 // ListConversations queries ConversationService/ListConversations on the local Antigravity LS.
 func ListConversations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken string, req ListConversationsRequest) (*ListConversationsResponse, error) {
-	respBody, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "ListConversations", req)
+	respBody, err := callConversationServiceWithLimit(ctx, httpClient, lsAddr, csrfToken, "ListConversations", req, listConversationsResponseLimitBytes)
 	if err != nil {
-		var missingErr *missingLSEnvError
-		if errors.As(err, &missingErr) {
-			return nil, fmt.Errorf("LS unavailable: %w", err)
-		}
-		return nil, err
+		return nil, wrapLSUnavailable("LS unavailable", err)
 	}
 	var out ListConversationsResponse
 	if err := json.Unmarshal(respBody, &out); err != nil {
@@ -239,8 +257,7 @@ func ListConversations(ctx context.Context, httpClient *http.Client, lsAddr, csr
 	return &out, nil
 }
 
-// UpdateConversationAnnotations partially updates annotations on convID via ConversationService/UpdateConversation.
-func UpdateConversationAnnotations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, annotations ConversationAnnotationsUpdate) error {
+func updateConversationAnnotationsRaw(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, annotations ConversationAnnotationsUpdate) error {
 	convID = strings.TrimSpace(convID)
 	if err := validateConversationID(convID); err != nil {
 		return err
@@ -252,12 +269,14 @@ func UpdateConversationAnnotations(ctx context.Context, httpClient *http.Client,
 		ConversationID: convID,
 		Annotations:    annotations,
 	}
-	if _, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "UpdateConversation", payload); err != nil {
-		var missingErr *missingLSEnvError
-		if errors.As(err, &missingErr) {
-			return fmt.Errorf("LS unavailable: %w", err)
-		}
-		return err
+	_, err := callConversationServiceWithLimit(ctx, httpClient, lsAddr, csrfToken, "UpdateConversation", payload, defaultLSResponseLimitBytes)
+	return err
+}
+
+// UpdateConversationAnnotations partially updates annotations on convID via ConversationService/UpdateConversation.
+func UpdateConversationAnnotations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, annotations ConversationAnnotationsUpdate) error {
+	if err := updateConversationAnnotationsRaw(ctx, httpClient, lsAddr, csrfToken, convID, annotations); err != nil {
+		return wrapLSUnavailable("LS unavailable", err)
 	}
 	return nil
 }

@@ -234,7 +234,7 @@ flowchart LR
 
 All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and [conversation-lifecycle.py](../scripts/conversation-lifecycle.py).
 
-- **When to run:** Immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars).
+- **When to run:** Immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` creating a `PENDING` draft review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate clean artifact does not prematurely archive the conversation.
 - **Banner-to-state mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above):
 
 | Priority | Banner Tier | `--state` | Prefix |
@@ -249,7 +249,7 @@ All `ConversationService` operations (single-slot prefix precedence, origin tagg
 - Invoke:
 
 ```bash
-python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <caution|degraded|warning|clean|done> --fallback-title '<optional [A-Za-z0-9 .:_/#-]+ label>' --archive-sweep
+python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
 ```
 
 ## Chat Reply Rule
