@@ -115,15 +115,6 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	return b.String()
 }
 
-func lifecycleScriptPathForSidecar(binDest string) string {
-	sidecarDir := filepath.Dir(binDest)
-	sidecarsRoot := filepath.Dir(sidecarDir)
-	if filepath.Base(sidecarsRoot) != "sidecars" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(sidecarsRoot), "plugins", "review-panel", "shared", "scripts", "conversation-lifecycle.py")
-}
-
 func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 	var b strings.Builder
 	skillDesc := p.ReviewerSkill
@@ -135,7 +126,7 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		allowedCmds = "pr-review-{claim,checkout,submit,publish,merge,register,cleanup,release}"
 	}
 	lifecycleNote := ""
-	if ls := lifecycleScriptPathForSidecar(binDest); ls != "" {
+	if ls := strings.TrimSpace(p.LifecycleScriptPath); ls != "" {
 		lifecycleNote = fmt.Sprintf(" and `LIFECYCLE_SCRIPT=%s`", ls)
 	}
 	if p.ReviewerSkillPath != "" {
@@ -264,7 +255,7 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 		if p.Blackout.Enabled {
 			grants = append(grants, fmt.Sprintf("command(%s pr-review-defer-blackout)", binDest))
 		}
-		if ls := lifecycleScriptPathForSidecar(binDest); ls != "" {
+		if ls := strings.TrimSpace(p.LifecycleScriptPath); ls != "" {
 			grants = append(grants,
 				fmt.Sprintf("command(python3 %s)", ls),
 				fmt.Sprintf("command(%s)", ls),
@@ -499,11 +490,12 @@ func copyFileAtomic(src, dest string, perm os.FileMode) error {
 
 // InstallOptions configures InstallProject.
 type InstallOptions struct {
-	Project     *ResolvedProject
-	SidecarsDir string
-	BinaryPath  string
-	DryRun      bool
-	Stdout      io.Writer
+	Project             *ResolvedProject
+	SidecarsDir         string
+	BinaryPath          string
+	LifecycleScriptPath string
+	DryRun              bool
+	Stdout              io.Writer
 }
 
 // InstalledSidecar describes one installed (or dry-run previewed) sidecar directory.
@@ -552,7 +544,13 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		sidecarDest := filepath.Join(dir, "sidecar.json")
 		cfgDest := filepath.Join(dir, PinnedConfigFilename)
 
-		sidecarBytes, err := RenderSidecarJSON(opts.Project, role, binDest)
+		renderProj := opts.Project
+		if override := strings.TrimSpace(opts.LifecycleScriptPath); override != "" {
+			cp := *opts.Project
+			cp.LifecycleScriptPath = override
+			renderProj = &cp
+		}
+		sidecarBytes, err := RenderSidecarJSON(renderProj, role, binDest)
 		if err != nil {
 			return nil, fmt.Errorf("render %s sidecar.json: %w", id, err)
 		}

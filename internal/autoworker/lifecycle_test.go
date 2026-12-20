@@ -4,149 +4,110 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestExtractLeadingLifecycleState(t *testing.T) {
-	cases := []struct {
-		title string
-		want  string
-	}{
-		{"⏳ Review PR #1", "running"},
-		{"❓ Review PR #2", "clarify"},
-		{"✋ Review PR #3", "approval"},
-		{"🔴 Review PR #4", "caution"},
-		{"\u26a0\ufe0f Review PR #5", "degraded"},
-		{"\u26a0 Review PR #5b", "degraded"},
-		{"🟡 Review PR #6", "warning"},
-		{"🟢 Review PR #7", "clean"},
-		{"✅ Review PR #8", "done"},
-		{"🔴 🟢 Stacked PR #9", "caution"},
-		{"  🟡  ✅ Stacked PR #10", "warning"},
-		{"🚀 Review PR #11 🔴", ""},
-		{"Plain title", ""},
-		{"", ""},
-	}
-	for _, tc := range cases {
-		if got := ExtractLeadingLifecycleState(tc.title); got != tc.want {
-			t.Errorf("ExtractLeadingLifecycleState(%q) = %q, want %q", tc.title, got, tc.want)
-		}
-	}
+type lifecycleParityFixture struct {
+	Constants struct {
+		StateOrder                []string `json:"state_order"`
+		ArchivableStates          []string `json:"archivable_states"`
+		Tags                      struct {
+			Root   string `json:"root"`
+			Manual string `json:"manual"`
+			Auto   string `json:"auto"`
+		} `json:"tags"`
+		MaxSweepPages             int   `json:"max_sweep_pages"`
+		DefaultTimeoutSeconds     int   `json:"default_timeout_seconds"`
+		DefaultResponseLimitBytes int64 `json:"default_response_limit_bytes"`
+		ListResponseLimitBytes    int64 `json:"list_response_limit_bytes"`
+	} `json:"constants"`
+	ExtractLeadingStateCases []struct {
+		Title string `json:"title"`
+		Want  string `json:"want"`
+	} `json:"extract_leading_state_cases"`
+	MergeTagsCases []struct {
+		Name            string   `json:"name"`
+		MetadataTags    []string `json:"metadata_tags"`
+		AnnotationTags  []string `json:"annotation_tags"`
+		RequestedOrigin string   `json:"requested_origin"`
+		WantTags        []string `json:"want_tags"`
+		WantChanged     bool     `json:"want_changed"`
+	} `json:"merge_tags_cases"`
+	AutoArchiveEligibleCases []struct {
+		Name string           `json:"name"`
+		Conv ConversationInfo `json:"conv"`
+		Want bool             `json:"want"`
+	} `json:"auto_archive_eligible_cases"`
 }
 
-func TestMergeLifecycleTags(t *testing.T) {
-	cases := []struct {
-		name        string
-		meta        []string
-		ann         []string
-		origin      string
-		wantTags    []string
-		wantChanged bool
-	}{
-		{
-			name:        "manual adds root and manual while preserving existing",
-			meta:        nil,
-			ann:         []string{"custom", "custom", " "},
-			origin:      "manual",
-			wantTags:    []string{"custom", TagReviewPanel, TagReviewPanelManual},
-			wantChanged: true,
-		},
-		{
-			name:        "auto already present in metadata skips write",
-			meta:        []string{TagReviewPanel, TagReviewPanelAuto},
-			ann:         []string{"keep"},
-			origin:      "auto",
-			wantTags:    []string{"keep"},
-			wantChanged: false,
-		},
-		{
-			name:        "auto requested preserves existing annotation tags",
-			meta:        nil,
-			ann:         []string{"team-a"},
-			origin:      "auto",
-			wantTags:    []string{"team-a", TagReviewPanel, TagReviewPanelAuto},
-			wantChanged: true,
-		},
-		{
-			name:        "manual tag in annotations is never downgraded to auto",
-			meta:        nil,
-			ann:         []string{"keep", TagReviewPanelManual},
-			origin:      "auto",
-			wantTags:    []string{"keep", TagReviewPanelManual, TagReviewPanel},
-			wantChanged: true,
-		},
-		{
-			name:        "manual tag in metadata is never downgraded to auto",
-			meta:        []string{TagReviewPanel, TagReviewPanelManual},
-			ann:         []string{"keep"},
-			origin:      "auto",
-			wantTags:    []string{"keep"},
-			wantChanged: false,
-		},
-		{
-			name:        "auto inferred from annotations without requested origin",
-			meta:        nil,
-			ann:         []string{TagReviewPanel, TagReviewPanelAuto},
-			origin:      "",
-			wantTags:    []string{TagReviewPanel, TagReviewPanelAuto},
-			wantChanged: false,
-		},
+func loadLifecycleParityFixture(t *testing.T) lifecycleParityFixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "testdata", "lifecycle_parity.json"))
+	if err != nil {
+		t.Fatalf("read lifecycle_parity.json: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotTags, gotChanged := MergeLifecycleTags(tc.meta, tc.ann, tc.origin)
-			if gotChanged != tc.wantChanged || !reflect.DeepEqual(gotTags, tc.wantTags) {
-				t.Fatalf("MergeLifecycleTags = (%v, %v), want (%v, %v)", gotTags, gotChanged, tc.wantTags, tc.wantChanged)
+	var fx lifecycleParityFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("parse lifecycle_parity.json: %v", err)
+	}
+	return fx
+}
+
+func TestLifecycleParityFixture(t *testing.T) {
+	fx := loadLifecycleParityFixture(t)
+	c := fx.Constants
+	if TagReviewPanel != c.Tags.Root || TagReviewPanelManual != c.Tags.Manual || TagReviewPanelAuto != c.Tags.Auto {
+		t.Fatalf("tag constants mismatch: got (%q, %q, %q), want %+v", TagReviewPanel, TagReviewPanelManual, TagReviewPanelAuto, c.Tags)
+	}
+	if maxArchiveSweepPages != c.MaxSweepPages {
+		t.Fatalf("maxArchiveSweepPages = %d, want %d", maxArchiveSweepPages, c.MaxSweepPages)
+	}
+	if defaultLSHTTPTimeout != time.Duration(c.DefaultTimeoutSeconds)*time.Second {
+		t.Fatalf("defaultLSHTTPTimeout = %v, want %ds", defaultLSHTTPTimeout, c.DefaultTimeoutSeconds)
+	}
+	if defaultLSResponseLimitBytes != c.DefaultResponseLimitBytes {
+		t.Fatalf("defaultLSResponseLimitBytes = %d, want %d", defaultLSResponseLimitBytes, c.DefaultResponseLimitBytes)
+	}
+	if listConversationsResponseLimitBytes != c.ListResponseLimitBytes {
+		t.Fatalf("listConversationsResponseLimitBytes = %d, want %d", listConversationsResponseLimitBytes, c.ListResponseLimitBytes)
+	}
+	for i, name := range c.StateOrder {
+		if got := lifecycleStateRank[name]; got != i {
+			t.Errorf("lifecycleStateRank[%q] = %d, want %d", name, got, i)
+		}
+	}
+
+	for _, tc := range fx.ExtractLeadingStateCases {
+		if got := ExtractLeadingLifecycleState(tc.Title); got != tc.Want {
+			t.Errorf("ExtractLeadingLifecycleState(%q) = %q, want %q", tc.Title, got, tc.Want)
+		}
+	}
+	for _, tc := range fx.MergeTagsCases {
+		t.Run("merge/"+tc.Name, func(t *testing.T) {
+			gotTags, gotChanged := MergeLifecycleTags(tc.MetadataTags, tc.AnnotationTags, tc.RequestedOrigin)
+			if gotChanged != tc.WantChanged || !reflect.DeepEqual(gotTags, tc.WantTags) {
+				t.Fatalf("MergeLifecycleTags = (%v, %v), want (%v, %v)", gotTags, gotChanged, tc.WantTags, tc.WantChanged)
 			}
 		})
 	}
-}
-
-func TestIsAutoArchiveEligible(t *testing.T) {
-	mk := func(meta, ann []string, title, runState string, pinned, starred, archived bool) *ConversationInfo {
-		return &ConversationInfo{
-			ID:          "conv-1",
-			Metadata:    ConversationMetadata{Tags: meta},
-			Annotations: ConversationAnnotations{Title: title, Tags: ann, Pinned: pinned, Starred: starred, Archived: archived},
-			State:       ConversationState{RunState: runState},
-		}
-	}
-	cases := []struct {
-		name string
-		info *ConversationInfo
-		want bool
-	}{
-		{"nil", nil, false},
-		{"meta auto clean idle", mk([]string{TagReviewPanelAuto}, nil, "🟢 PR #1", "RUN_STATE_IDLE", false, false, false), true},
-		{"ann auto done idle", mk(nil, []string{TagReviewPanelAuto}, "✅ PR #2", "RUN_STATE_IDLE", false, false, false), true},
-		{"archived", mk([]string{TagReviewPanelAuto}, nil, "🟢 PR #3", "RUN_STATE_IDLE", false, false, true), false},
-		{"pinned", mk([]string{TagReviewPanelAuto}, nil, "🟢 PR #4", "RUN_STATE_IDLE", true, false, false), false},
-		{"starred", mk([]string{TagReviewPanelAuto}, nil, "✅ PR #5", "RUN_STATE_IDLE", false, true, false), false},
-		{"running", mk([]string{TagReviewPanelAuto}, nil, "🟢 PR #6", "RUN_STATE_RUNNING", false, false, false), false},
-		{"cancelling", mk([]string{TagReviewPanelAuto}, nil, "✅ PR #7", "RUN_STATE_CANCELLING", false, false, false), false},
-		{"manual blocked", mk(nil, []string{TagReviewPanelManual}, "🟢 PR #8", "RUN_STATE_IDLE", false, false, false), false},
-		{"both manual and auto blocked", mk([]string{TagReviewPanelAuto}, []string{TagReviewPanelManual}, "🟢 PR #9", "RUN_STATE_IDLE", false, false, false), false},
-		{"only root tag blocked", mk([]string{TagReviewPanel}, nil, "🟢 PR #10", "RUN_STATE_IDLE", false, false, false), false},
-		{"untagged blocked", mk(nil, nil, "🟢 PR #11", "RUN_STATE_IDLE", false, false, false), false},
-		{"running prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "⏳ PR #12", "RUN_STATE_IDLE", false, false, false), false},
-		{"clarify prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "❓ PR #13", "RUN_STATE_IDLE", false, false, false), false},
-		{"approval prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "✋ PR #14", "RUN_STATE_IDLE", false, false, false), false},
-		{"caution prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "🔴 PR #15", "RUN_STATE_IDLE", false, false, false), false},
-		{"degraded prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "⚠️ PR #16", "RUN_STATE_IDLE", false, false, false), false},
-		{"warning prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "🟡 PR #17", "RUN_STATE_IDLE", false, false, false), false},
-		{"stacked caution+clean blocked", mk([]string{TagReviewPanelAuto}, nil, "🔴 🟢 PR #18", "RUN_STATE_IDLE", false, false, false), false},
-		{"no prefix blocked", mk([]string{TagReviewPanelAuto}, nil, "PR #19", "RUN_STATE_IDLE", false, false, false), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := IsAutoArchiveEligible(tc.info); got != tc.want {
-				t.Fatalf("IsAutoArchiveEligible = %v, want %v", got, tc.want)
+	for _, tc := range fx.AutoArchiveEligibleCases {
+		t.Run("eligible/"+tc.Name, func(t *testing.T) {
+			conv := tc.Conv
+			if got := IsAutoArchiveEligible(&conv); got != tc.Want {
+				t.Fatalf("IsAutoArchiveEligible = %v, want %v", got, tc.Want)
 			}
 		})
+	}
+	if IsAutoArchiveEligible(nil) {
+		t.Fatal("IsAutoArchiveEligible(nil) = true, want false")
 	}
 }
 
@@ -173,10 +134,17 @@ func TestListConversationsAndUpdateConversationAnnotations(t *testing.T) {
 
 	resp, err := ListConversations(context.Background(), client, "127.0.0.1:8080", "tok", ListConversationsRequest{
 		PageSize:        100,
+		PageToken:       "p1",
+		ProjectID:       "proj-1",
 		IncludeArchived: false,
 	})
 	if err != nil || len(resp.Conversations) != 1 || resp.NextPageToken != "p2" {
 		t.Fatalf("ListConversations = (%+v, %v)", resp, err)
+	}
+	for _, want := range []string{`"pageSize":100`, `"pageToken":"p1"`, `"projectId":"proj-1"`, `"includeArchived":false`} {
+		if !strings.Contains(seen[0].body, want) {
+			t.Fatalf("ListConversations body %s missing %s", seen[0].body, want)
+		}
 	}
 	if strings.Contains(seen[0].body, `"tags"`) {
 		t.Fatalf("unexpected tags filter in ListConversations body: %s", seen[0].body)
@@ -200,6 +168,50 @@ func TestListConversationsAndUpdateConversationAnnotations(t *testing.T) {
 			t.Fatalf("expected unset field %q omitted from partial update: %s", omitted, seen[1].body)
 		}
 	}
+
+	// Error paths: missing LS env vars, invalid convID, HTTP 500, malformed JSON.
+	if _, err := ListConversations(context.Background(), nil, "", "tok", ListConversationsRequest{}); err == nil || !strings.HasPrefix(err.Error(), "LS unavailable:") {
+		t.Fatalf("expected LS unavailable from ListConversations, got %v", err)
+	}
+	if err := UpdateConversationAnnotations(context.Background(), nil, "", "tok", "c1", ConversationAnnotationsUpdate{}); err == nil || !strings.HasPrefix(err.Error(), "LS unavailable:") {
+		t.Fatalf("expected LS unavailable from UpdateConversationAnnotations, got %v", err)
+	}
+	if err := UpdateConversationAnnotations(context.Background(), nil, "127.0.0.1:8080", "tok", "bad/id", ConversationAnnotationsUpdate{}); err == nil {
+		t.Fatal("expected validation error for bad/id")
+	}
+	errClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	if _, err := ListConversations(context.Background(), errClient, "127.0.0.1:8080", "tok", ListConversationsRequest{}); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("expected HTTP 500 from ListConversations, got %v", err)
+	}
+	badJSONClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{not-json"))
+	}))
+	if _, err := ListConversations(context.Background(), badJSONClient, "127.0.0.1:8080", "tok", ListConversationsRequest{}); err == nil || !strings.Contains(err.Error(), "decode ListConversations response") {
+		t.Fatalf("expected decode error from ListConversations, got %v", err)
+	}
+}
+
+func TestConversationServiceResponseSizeLimits(t *testing.T) {
+	// Tight explicit limit returns a clear size-exceeded error instead of truncating silently.
+	overClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":"` + strings.Repeat("x", 128) + `"}`))
+	}))
+	if _, err := callConversationServiceWithLimit(context.Background(), overClient, "127.0.0.1:8080", "tok", "ListConversations", map[string]any{}, 64); err == nil || !strings.Contains(err.Error(), "exceeded max size of 64 bytes") {
+		t.Fatalf("expected max size error, got %v", err)
+	}
+
+	// ListConversations accepts responses larger than the 1 MiB default limit.
+	largeSummary := strings.Repeat("s", 1100*1024)
+	largeClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"conversations":[{"id":"c-big","state":{"summary":"` + largeSummary + `"}}]}`))
+	}))
+	resp, err := ListConversations(context.Background(), largeClient, "127.0.0.1:8080", "tok", ListConversationsRequest{PageSize: 100})
+	if err != nil || len(resp.Conversations) != 1 || resp.Conversations[0].ID != "c-big" {
+		t.Fatalf("expected >1 MiB ListConversations response to decode cleanly, got (%v, %v)", resp == nil, err)
+	}
 }
 
 func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
@@ -215,21 +227,23 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 		},
 		{
 			Conversations: []ConversationInfo{
+				// Duplicate ID across overlapping cursor pages must not be archived twice.
+				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #1"}},
 				{ID: "auto-ok-2", Annotations: ConversationAnnotations{Title: "✅ PR #5", Tags: []string{TagReviewPanelAuto}}},
 			},
 			NextPageToken: "tok-2", // repeated token stops loop
 		},
 	}
-	listCalls := 0
+	var seenTokens []string
 	var archived []string
 	res, err := SweepAutoArchiveConversations(context.Background(), ArchiveSweepOptions{
+		ProjectID: "proj-42",
 		List: func(_ context.Context, req ListConversationsRequest) (*ListConversationsResponse, error) {
-			if len(req.Tags) != 0 || req.IncludeArchived || req.PageSize != 100 {
+			if len(req.Tags) != 0 || req.IncludeArchived || req.PageSize != 100 || req.ProjectID != "proj-42" {
 				t.Errorf("unexpected list req: %+v", req)
 			}
-			p := pages[listCalls]
-			listCalls++
-			return p, nil
+			seenTokens = append(seenTokens, req.PageToken)
+			return pages[len(seenTokens)-1], nil
 		},
 		Archive: func(_ context.Context, convID string) error {
 			if convID == "auto-fail" {
@@ -242,8 +256,8 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SweepAutoArchiveConversations: %v", err)
 	}
-	if listCalls != 2 {
-		t.Fatalf("listCalls = %d, want 2", listCalls)
+	if !reflect.DeepEqual(seenTokens, []string{"", "tok-2"}) {
+		t.Fatalf("seenTokens = %v, want [\"\" \"tok-2\"]", seenTokens)
 	}
 	if !reflect.DeepEqual(archived, []string{"auto-ok-1", "auto-ok-2"}) || !reflect.DeepEqual(res.Swept, archived) {
 		t.Fatalf("archived=%v swept=%v", archived, res.Swept)
@@ -265,6 +279,49 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 	})
 	if err != nil || !reflect.DeepEqual(dryRes.Swept, []string{"auto-ok-1", "auto-fail"}) {
 		t.Fatalf("dryRun = (%+v, %v)", dryRes, err)
+	}
+
+	// Mid-sweep listFn error returns partial Swept from prior page plus the error.
+	callIdx := 0
+	partialRes, err := SweepAutoArchiveConversations(context.Background(), ArchiveSweepOptions{
+		List: func(context.Context, ListConversationsRequest) (*ListConversationsResponse, error) {
+			callIdx++
+			if callIdx == 1 {
+				return &ListConversationsResponse{
+					Conversations: []ConversationInfo{
+						{ID: "p1-ok", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #1"}},
+					},
+					NextPageToken: "tok-2",
+				}, nil
+			}
+			return nil, errors.New("page 2 down")
+		},
+		Archive: func(context.Context, string) error { return nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "page 2 down") || !reflect.DeepEqual(partialRes.Swept, []string{"p1-ok"}) {
+		t.Fatalf("mid-sweep error = (%+v, %v)", partialRes, err)
+	}
+
+	// resp == nil terminates cleanly.
+	nilRes, err := SweepAutoArchiveConversations(context.Background(), ArchiveSweepOptions{
+		List: func(context.Context, ListConversationsRequest) (*ListConversationsResponse, error) { return nil, nil },
+	})
+	if err != nil || len(nilRes.Swept) != 0 {
+		t.Fatalf("nil resp = (%+v, %v)", nilRes, err)
+	}
+
+	// maxArchiveSweepPages bounds distinct page tokens.
+	capCalls := 0
+	if _, err := SweepAutoArchiveConversations(context.Background(), ArchiveSweepOptions{
+		List: func(context.Context, ListConversationsRequest) (*ListConversationsResponse, error) {
+			capCalls++
+			return &ListConversationsResponse{NextPageToken: fmt.Sprintf("tok-%d", capCalls)}, nil
+		},
+	}); err != nil {
+		t.Fatalf("maxArchiveSweepPages sweep err: %v", err)
+	}
+	if capCalls != maxArchiveSweepPages {
+		t.Fatalf("capCalls = %d, want %d", capCalls, maxArchiveSweepPages)
 	}
 }
 

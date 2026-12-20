@@ -33,6 +33,15 @@ func DefaultSidecarsDir(homeDir string) string {
 	return filepath.Join(homeDir, ".gemini", "config", "sidecars")
 }
 
+// DefaultLifecycleScriptPath returns the default installed review-panel
+// conversation-lifecycle.py path under homeDir, or "" when homeDir is empty.
+func DefaultLifecycleScriptPath(homeDir string) string {
+	if strings.TrimSpace(homeDir) == "" {
+		return ""
+	}
+	return filepath.Join(homeDir, ".gemini", "config", "plugins", "review-panel", "shared", "scripts", "conversation-lifecycle.py")
+}
+
 // BlackoutConfig configures optional per-project calendar blackout gating (disabled by default).
 type BlackoutConfig struct {
 	Enabled         bool   `json:"enabled"`
@@ -187,6 +196,7 @@ type ResolvedProject struct {
 	WorkerSkillPath      string
 	ReviewerSkill        string
 	ReviewerSkillPath    string
+	LifecycleScriptPath  string
 	IssueWorker          ResolvedRole
 	PRWatcher            ResolvedRole
 	PRReviewer           ResolvedRole
@@ -583,6 +593,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		WorkerSkillPath:      workerSkillPath,
 		ReviewerSkill:        firstNonEmpty(pc.ReviewerSkill, repoDefaults.ReviewerSkill),
 		ReviewerSkillPath:    reviewerSkillPath,
+		LifecycleScriptPath:  DefaultLifecycleScriptPath(homeDir),
 		IssueWorker:          issueWorker,
 		PRWatcher:            prWatcher,
 		PRReviewer:           prReviewer,

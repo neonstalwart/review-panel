@@ -64,21 +64,11 @@ func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, c
 	if err := validateConversationID(convID); err != nil {
 		return fmt.Errorf("archive unavailable: %w", err)
 	}
-	payload := struct {
-		ConversationID string          `json:"conversationId"`
-		Annotations    map[string]bool `json:"annotations"`
-	}{
-		ConversationID: convID,
-		Annotations:    map[string]bool{"archived": true},
-	}
-	if _, err := callConversationService(ctx, httpClient, lsAddr, csrfToken, "UpdateConversation", payload); err != nil {
-		var missingErr *missingLSEnvError
-		if errors.As(err, &missingErr) {
-			return fmt.Errorf("archive unavailable: %w", err)
-		}
-		return err
-	}
-	return nil
+	archived := true
+	err := updateConversationAnnotationsRaw(ctx, httpClient, lsAddr, csrfToken, convID, ConversationAnnotationsUpdate{
+		Archived: &archived,
+	})
+	return wrapLSUnavailable("archive unavailable", err)
 }
 
 // CleanupWorktree removes an isolated git worktree contained under

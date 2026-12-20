@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	// Keep tag names, precedence, regexes, and sweep cap aligned with
+	// shared/scripts/conversation-lifecycle.py (verified via scripts/testdata/lifecycle_parity.json).
 	TagReviewPanel       = "review-panel"
 	TagReviewPanelManual = "review-panel:manual"
 	TagReviewPanelAuto   = "review-panel:auto"
@@ -69,23 +71,6 @@ func ExtractLeadingLifecycleState(title string) string {
 	return best
 }
 
-func normalizeLifecycleTags(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	seen := make(map[string]struct{}, len(raw))
-	for _, item := range raw {
-		tag := strings.TrimSpace(item)
-		if tag == "" {
-			continue
-		}
-		if _, dup := seen[tag]; dup {
-			continue
-		}
-		seen[tag] = struct{}{}
-		out = append(out, tag)
-	}
-	return out
-}
-
 // HasLifecycleTag reports whether info contains tag in metadata.tags or annotations.tags.
 func HasLifecycleTag(info *ConversationInfo, tag string) bool {
 	if info == nil {
@@ -108,8 +93,8 @@ func HasLifecycleTag(info *ConversationInfo, tag string) bool {
 // tags when absent from both metadataTags and annotationTags.
 // Manual protection always wins: an existing review-panel:manual tag is never downgraded.
 func MergeLifecycleTags(metadataTags, annotationTags []string, requestedOrigin string) ([]string, bool) {
-	meta := normalizeLifecycleTags(metadataTags)
-	ann := normalizeLifecycleTags(annotationTags)
+	meta := dedupeStrings(metadataTags)
+	ann := dedupeStrings(annotationTags)
 	present := make(map[string]struct{}, len(meta)+len(ann)+2)
 	for _, t := range meta {
 		present[t] = struct{}{}
@@ -204,6 +189,7 @@ func SweepAutoArchiveConversations(ctx context.Context, opts ArchiveSweepOptions
 	res := &ArchiveSweepResult{}
 	pageToken := ""
 	seenTokens := make(map[string]struct{})
+	seenIDs := make(map[string]struct{})
 	projectID := strings.TrimSpace(opts.ProjectID)
 
 	for range maxArchiveSweepPages {
@@ -226,6 +212,10 @@ func SweepAutoArchiveConversations(ctx context.Context, opts ArchiveSweepOptions
 			if convID == "" || validateConversationID(convID) != nil {
 				continue
 			}
+			if _, dup := seenIDs[convID]; dup {
+				continue
+			}
+			seenIDs[convID] = struct{}{}
 			if !IsAutoArchiveEligible(conv) {
 				continue
 			}

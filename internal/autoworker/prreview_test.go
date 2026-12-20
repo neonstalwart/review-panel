@@ -1302,5 +1302,31 @@ func TestRunPRReviewGateInvokesArchiveSweepNonFatally(t *testing.T) {
 	if !strings.Contains(stderr.String(), "archive sweep failed: partial error") || !strings.Contains(stderr.String(), "auto-2: boom") {
 		t.Fatalf("expected non-fatal sweep warnings in stderr, got %q", stderr.String())
 	}
+
+	stdout.Reset()
+	stderr.Reset()
+	_, shouldLaunch, err = RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:   reviewsPath,
+		RepoDir:       dir,
+		StateDir:      ".review-panel",
+		RepoOwner:     "owner",
+		Mode:          "artifact",
+		DryRun:        true,
+		GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		ArchiveSweep: func(context.Context) (*ArchiveSweepResult, error) {
+			return &ArchiveSweepResult{Swept: []string{"auto-1", "auto-2"}}, nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+	})
+	if err != nil || shouldLaunch {
+		t.Fatalf("RunPRReviewGate dry-run sweep = (shouldLaunch=%v, err=%v)", shouldLaunch, err)
+	}
+	if !strings.Contains(stdout.String(), "DRY_RUN: archive sweep would archive 2 finished auto conversation(s): auto-1, auto-2") {
+		t.Fatalf("expected dry-run archive sweep output, got %q", stdout.String())
+	}
 }
 

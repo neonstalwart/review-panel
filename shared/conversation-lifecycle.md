@@ -4,7 +4,7 @@ Centralized protocol for tracking live `review-panel` workflow state, origin tag
 
 ## Scope & Failure Handling
 
-- **Antigravity surface only:** Strictly a no-op on `agy` TUI/CLI or whenever `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is unset or empty (and skips single-conversation updates when `ANTIGRAVITY_CONVERSATION_ID` is unset or empty).
+- **Antigravity surface only:** Strictly a no-op on `agy` TUI/CLI or whenever `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is unset or empty (and skips single-conversation updates when `ANTIGRAVITY_CONVERSATION_ID` is unset or empty). The target conversation ID is read strictly from `ANTIGRAVITY_CONVERSATION_ID` (no CLI override flag) so allowlisted sidecars cannot mutate other conversations.
 - **Non-fatal:** Run title/tag/archive hooks **after** primary artifacts or state writes so `ConversationService` errors can never block or abort a review.
 - **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `conversation-lifecycle.py` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
 

@@ -1,0 +1,303 @@
+{
+  "constants": {
+    "state_order": [
+      "running",
+      "clarify",
+      "approval",
+      "caution",
+      "degraded",
+      "warning",
+      "clean",
+      "done"
+    ],
+    "archivable_states": [
+      "clean",
+      "done"
+    ],
+    "tags": {
+      "root": "review-panel",
+      "manual": "review-panel:manual",
+      "auto": "review-panel:auto"
+    },
+    "max_sweep_pages": 50,
+    "default_timeout_seconds": 10,
+    "default_response_limit_bytes": 1048576,
+    "list_response_limit_bytes": 16777216
+  },
+  "extract_leading_state_cases": [
+    { "title": "⏳ Review PR #1", "want": "running" },
+    { "title": "❓ Review PR #2", "want": "clarify" },
+    { "title": "✋ Review PR #3", "want": "approval" },
+    { "title": "🔴 Review PR #4", "want": "caution" },
+    { "title": "⚠️ Review PR #5", "want": "degraded" },
+    { "title": "⚠ Review PR #5b", "want": "degraded" },
+    { "title": "🟡 Review PR #6", "want": "warning" },
+    { "title": "🟢 Review PR #7", "want": "clean" },
+    { "title": "✅ Review PR #8", "want": "done" },
+    { "title": "🔴 🟢 Stacked PR #9", "want": "caution" },
+    { "title": "  🟡  ✅ Stacked PR #10", "want": "warning" },
+    { "title": "⏳ ❓ ✋ PR", "want": "running" },
+    { "title": "\n\t ⚠  Review PR #12", "want": "degraded" },
+    { "title": "🚀 Review PR #11 🔴", "want": "" },
+    { "title": "Plain title", "want": "" },
+    { "title": "", "want": "" }
+  ],
+  "merge_tags_cases": [
+    {
+      "name": "manual adds root and manual while preserving existing",
+      "metadata_tags": [],
+      "annotation_tags": ["custom", "custom", " "],
+      "requested_origin": "manual",
+      "want_tags": ["custom", "review-panel", "review-panel:manual"],
+      "want_changed": true
+    },
+    {
+      "name": "auto already present in metadata skips write",
+      "metadata_tags": ["review-panel", "review-panel:auto"],
+      "annotation_tags": ["keep"],
+      "requested_origin": "auto",
+      "want_tags": ["keep"],
+      "want_changed": false
+    },
+    {
+      "name": "auto requested preserves existing annotation tags",
+      "metadata_tags": [],
+      "annotation_tags": ["team-a"],
+      "requested_origin": "auto",
+      "want_tags": ["team-a", "review-panel", "review-panel:auto"],
+      "want_changed": true
+    },
+    {
+      "name": "manual tag in annotations is never downgraded to auto",
+      "metadata_tags": [],
+      "annotation_tags": ["keep", "review-panel:manual"],
+      "requested_origin": "auto",
+      "want_tags": ["keep", "review-panel:manual", "review-panel"],
+      "want_changed": true
+    },
+    {
+      "name": "manual tag in metadata is never downgraded to auto",
+      "metadata_tags": ["review-panel", "review-panel:manual"],
+      "annotation_tags": ["keep"],
+      "requested_origin": "auto",
+      "want_tags": ["keep"],
+      "want_changed": false
+    },
+    {
+      "name": "manual tag in metadata alone still adds root without auto",
+      "metadata_tags": ["review-panel:manual"],
+      "annotation_tags": ["keep"],
+      "requested_origin": "auto",
+      "want_tags": ["keep", "review-panel"],
+      "want_changed": true
+    },
+    {
+      "name": "auto inferred from annotations without requested origin",
+      "metadata_tags": [],
+      "annotation_tags": ["review-panel", "review-panel:auto"],
+      "requested_origin": "",
+      "want_tags": ["review-panel", "review-panel:auto"],
+      "want_changed": false
+    },
+    {
+      "name": "untagged without requested origin defaults to manual",
+      "metadata_tags": [],
+      "annotation_tags": ["existing"],
+      "requested_origin": "",
+      "want_tags": ["existing", "review-panel", "review-panel:manual"],
+      "want_changed": true
+    }
+  ],
+  "auto_archive_eligible_cases": [
+    {
+      "name": "meta auto clean idle",
+      "conv": {
+        "id": "conv-1",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟢 PR #1", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": true
+    },
+    {
+      "name": "ann auto done idle",
+      "conv": {
+        "id": "conv-2",
+        "metadata": { "tags": [] },
+        "annotations": { "title": "✅ PR #2", "tags": ["review-panel:auto"], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": true
+    },
+    {
+      "name": "archived",
+      "conv": {
+        "id": "conv-3",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟢 PR #3", "tags": [], "pinned": false, "starred": false, "archived": true },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "pinned",
+      "conv": {
+        "id": "conv-4",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟢 PR #4", "tags": [], "pinned": true, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "starred",
+      "conv": {
+        "id": "conv-5",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "✅ PR #5", "tags": [], "pinned": false, "starred": true, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "running",
+      "conv": {
+        "id": "conv-6",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟢 PR #6", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_RUNNING" }
+      },
+      "want": false
+    },
+    {
+      "name": "cancelling",
+      "conv": {
+        "id": "conv-7",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "✅ PR #7", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_CANCELLING" }
+      },
+      "want": false
+    },
+    {
+      "name": "manual blocked",
+      "conv": {
+        "id": "conv-8",
+        "metadata": { "tags": [] },
+        "annotations": { "title": "🟢 PR #8", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "both manual and auto blocked",
+      "conv": {
+        "id": "conv-9",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟢 PR #9", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "only root tag blocked",
+      "conv": {
+        "id": "conv-10",
+        "metadata": { "tags": ["review-panel"] },
+        "annotations": { "title": "🟢 PR #10", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "untagged blocked",
+      "conv": {
+        "id": "conv-11",
+        "metadata": { "tags": [] },
+        "annotations": { "title": "🟢 PR #11", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "running prefix blocked",
+      "conv": {
+        "id": "conv-12",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "⏳ PR #12", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "clarify prefix blocked",
+      "conv": {
+        "id": "conv-13",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "❓ PR #13", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "approval prefix blocked",
+      "conv": {
+        "id": "conv-14",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "✋ PR #14", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "caution prefix blocked",
+      "conv": {
+        "id": "conv-15",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🔴 PR #15", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "degraded prefix blocked",
+      "conv": {
+        "id": "conv-16",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "⚠️ PR #16", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "warning prefix blocked",
+      "conv": {
+        "id": "conv-17",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🟡 PR #17", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "stacked caution+clean blocked",
+      "conv": {
+        "id": "conv-18",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "🔴 🟢 PR #18", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "no prefix blocked",
+      "conv": {
+        "id": "conv-19",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "PR #19", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    }
+  ]
+}

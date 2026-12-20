@@ -5,9 +5,14 @@ Manages single-slot workflow status title prefixes, origin tagging
 (`review-panel:manual` / `review-panel:auto`), and safe auto-archiving for
 finished automated review conversations. Strictly stdlib-only and non-fatal
 when ConversationService env vars are unset (e.g., `agy` TUI/CLI).
+
+Keep state precedence, regexes, tags, sweep caps, timeouts, and response read
+limits aligned with internal/autoworker/lifecycle.go and
+internal/autoworker/ls.go (verified via scripts/testdata/lifecycle_parity.json).
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -91,8 +96,13 @@ CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 VALID_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
+# Mirrored in internal/autoworker/lifecycle.go and internal/autoworker/ls.go.
 MAX_SWEEP_PAGES = 50
-DEFAULT_TIMEOUT = 5
+DEFAULT_TIMEOUT = 10
+DEFAULT_RESPONSE_LIMIT_BYTES = 1 << 20
+LIST_RESPONSE_LIMIT_BYTES = 16 << 20
+
+_SERVICE_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -275,8 +285,17 @@ def _build_opener():
     )
 
 
-def call_service(base_url: str, csrf: str, method: str, payload: dict, timeout: int = DEFAULT_TIMEOUT) -> dict:
+def call_service(
+    base_url: str,
+    csrf: str,
+    method: str,
+    payload: dict,
+    timeout: int = DEFAULT_TIMEOUT,
+    max_bytes: int = DEFAULT_RESPONSE_LIMIT_BYTES,
+) -> dict:
     """POST a Connect HTTP+JSON request to ConversationService/<method>."""
+    if max_bytes <= 0:
+        raise ValueError(f"invalid max_bytes: {max_bytes}")
     headers = {
         "Content-Type": "application/json",
         "Connect-Protocol-Version": "1",
@@ -290,7 +309,11 @@ def call_service(base_url: str, csrf: str, method: str, payload: dict, timeout: 
     )
     opener = _build_opener()
     with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read()
+        raw = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(
+            f"ConversationService/{method} response exceeded max size of {max_bytes} bytes"
+        )
     data = json.loads(raw.decode("utf-8")) if raw else {}
     return data if isinstance(data, dict) else {}
 
@@ -309,6 +332,159 @@ def _parse_state_args(raw_states: List[str]) -> Optional[str]:
     if not tokens:
         return None
     return resolve_precedence(tokens)
+
+
+def _sync_conversation(
+    base_url: str,
+    csrf: str,
+    conv_id: str,
+    target_state: str,
+    fallback_title: str,
+    requested_origin: Optional[str],
+    no_auto_archive: bool,
+    dry_run: bool,
+    result: dict,
+) -> bool:
+    """Update title prefix, origin tags, and optional immediate auto-archive on conv_id."""
+    try:
+        data = call_service(base_url, csrf, "GetConversation", {"conversationId": conv_id})
+        conv = _unwrap_conversation(data)
+        annotations = conv.get("annotations") if isinstance(conv.get("annotations"), dict) else {}
+        metadata = conv.get("metadata") if isinstance(conv.get("metadata"), dict) else {}
+        state_obj = conv.get("state") if isinstance(conv.get("state"), dict) else {}
+
+        raw_cur = annotations.get("title")
+        cur_title = raw_cur if isinstance(raw_cur, str) else ""
+        raw_sum = state_obj.get("summary")
+        summary = raw_sum if isinstance(raw_sum, str) else ""
+
+        base = resolve_base_title(cur_title, summary, fallback_title)
+        emoji = STATE_EMOJI[target_state]
+        new_title = f"{emoji} {base}" if base else ""
+
+        meta_tags = normalize_tag_list(metadata.get("tags"))
+        ann_tags = normalize_tag_list(annotations.get("tags"))
+        merged_tags, origin, tags_changed = merge_tags(meta_tags, ann_tags, requested_origin)
+
+        synthetic_conv = {
+            "metadata": metadata,
+            "annotations": {**annotations, "tags": merged_tags},
+            "state": state_obj,
+        }
+        # Only auto-archive immediately when a non-empty updated title is available;
+        # otherwise keep alignment with internal/autoworker/lifecycle.go.
+        should_archive = (not no_auto_archive) and is_auto_archive_eligible(
+            synthetic_conv,
+            effective_state=target_state if new_title else None,
+            check_run_state=False,
+        )
+
+        patch: dict = {}
+        if new_title and new_title != cur_title:
+            patch["title"] = new_title
+        if tags_changed:
+            patch["tags"] = merged_tags
+        if should_archive:
+            patch["archived"] = True
+
+        result["conversation_id"] = conv_id
+        result["state"] = target_state
+        result["prefix"] = emoji
+        result["origin"] = origin
+        result["annotations"] = patch
+        if new_title:
+            result["title"] = new_title
+
+        if patch:
+            if not dry_run:
+                call_service(
+                    base_url,
+                    csrf,
+                    "UpdateConversation",
+                    {"conversationId": conv_id, "annotations": patch},
+                )
+            result["updated"] = True
+            result["archived"] = bool(patch.get("archived"))
+        return True
+    except _SERVICE_ERRORS as exc:
+        msg = f"{conv_id}: {exc}"
+        result["errors"].append(msg)
+        print(f"error: conversation sync failed for {msg}", file=sys.stderr)
+        return False
+
+
+def _run_archive_sweep(
+    base_url: str,
+    csrf: str,
+    project_id: str,
+    exclude_id: str,
+    dry_run: bool,
+    result: dict,
+) -> bool:
+    """Paginate ListConversations (no server-side tags filter) and archive eligible auto threads."""
+    page_token = ""
+    seen_tokens = set()
+    seen_ids = {exclude_id} if exclude_id else set()
+    trimmed_project = project_id.strip()
+
+    for _ in range(MAX_SWEEP_PAGES):
+        list_req: dict = {"pageSize": 100, "includeArchived": False}
+        if trimmed_project:
+            list_req["projectId"] = trimmed_project
+        if page_token:
+            list_req["pageToken"] = page_token
+        try:
+            resp = call_service(
+                base_url,
+                csrf,
+                "ListConversations",
+                list_req,
+                max_bytes=LIST_RESPONSE_LIMIT_BYTES,
+            )
+        except _SERVICE_ERRORS as exc:
+            msg = f"list-conversations: {exc}"
+            result["errors"].append(msg)
+            print(f"error: archive-sweep ListConversations failed: {exc}", file=sys.stderr)
+            return False
+
+        convs = resp.get("conversations")
+        if isinstance(convs, list):
+            for conv in convs:
+                if not isinstance(conv, dict):
+                    continue
+                raw_id = conv.get("id")
+                if not isinstance(raw_id, str):
+                    continue
+                c_id = raw_id.strip()
+                if not c_id or c_id in seen_ids or not VALID_CONV_ID_RE.match(c_id):
+                    continue
+                seen_ids.add(c_id)
+                if not is_auto_archive_eligible(conv, check_run_state=True):
+                    continue
+                if dry_run:
+                    result["swept"].append(c_id)
+                    continue
+                try:
+                    call_service(
+                        base_url,
+                        csrf,
+                        "UpdateConversation",
+                        {"conversationId": c_id, "annotations": {"archived": True}},
+                    )
+                    result["swept"].append(c_id)
+                except _SERVICE_ERRORS as exc:
+                    msg = f"{c_id}: {exc}"
+                    result["errors"].append(msg)
+                    print(f"warn: archive-sweep failed for {msg}", file=sys.stderr)
+
+        raw_next = resp.get("nextPageToken")
+        next_token = raw_next.strip() if isinstance(raw_next, str) else ""
+        if not next_token or next_token in seen_tokens:
+            break
+        seen_tokens.add(next_token)
+        page_token = next_token
+
+    return True
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -331,11 +507,6 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("manual", "auto"),
         default=None,
         help="Conversation origin tag to apply when not already tagged.",
-    )
-    parser.add_argument(
-        "--conversation-id",
-        default=None,
-        help="Target conversation ID (defaults to ANTIGRAVITY_CONVERSATION_ID).",
     )
     parser.add_argument(
         "--no-auto-archive",
@@ -389,11 +560,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("error: --state requires at least one non-empty state", file=sys.stderr)
             return 2
 
-    raw_conv_id = (
-        args.conversation_id
-        if args.conversation_id is not None
-        else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
-    )
+    raw_conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
     conv_id = ""
     if raw_conv_id.strip():
         try:
@@ -423,6 +590,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "errors": [],
     }
 
+    ok = True
     handled_id = ""
     if target_state is not None:
         if not conv_id:
@@ -431,111 +599,32 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 0
         else:
             handled_id = conv_id
-            data = call_service(base_url, csrf, "GetConversation", {"conversationId": conv_id})
-            conv = _unwrap_conversation(data)
-            annotations = conv.get("annotations") if isinstance(conv.get("annotations"), dict) else {}
-            metadata = conv.get("metadata") if isinstance(conv.get("metadata"), dict) else {}
-            state_obj = conv.get("state") if isinstance(conv.get("state"), dict) else {}
-
-            raw_cur = annotations.get("title")
-            cur_title = raw_cur if isinstance(raw_cur, str) else ""
-            raw_sum = state_obj.get("summary")
-            summary = raw_sum if isinstance(raw_sum, str) else ""
-
-            base = resolve_base_title(cur_title, summary, args.fallback_title)
-            emoji = STATE_EMOJI[target_state]
-            new_title = f"{emoji} {base}" if base else ""
-
-            meta_tags = normalize_tag_list(metadata.get("tags"))
-            ann_tags = normalize_tag_list(annotations.get("tags"))
-            merged_tags, origin, tags_changed = merge_tags(meta_tags, ann_tags, args.origin)
-
-            synthetic_conv = {
-                "metadata": metadata,
-                "annotations": {**annotations, "tags": merged_tags},
-                "state": state_obj,
-            }
-            should_archive = (not args.no_auto_archive) and is_auto_archive_eligible(
-                synthetic_conv,
-                effective_state=target_state,
-                check_run_state=False,
+            sync_ok = _sync_conversation(
+                base_url=base_url,
+                csrf=csrf,
+                conv_id=conv_id,
+                target_state=target_state,
+                fallback_title=args.fallback_title,
+                requested_origin=args.origin,
+                no_auto_archive=args.no_auto_archive,
+                dry_run=args.dry_run,
+                result=result,
             )
-
-            patch: dict = {}
-            if new_title and new_title != cur_title:
-                patch["title"] = new_title
-            if tags_changed:
-                patch["tags"] = merged_tags
-            if should_archive:
-                patch["archived"] = True
-
-            result["conversation_id"] = conv_id
-            result["state"] = target_state
-            result["prefix"] = emoji
-            result["origin"] = origin
-            result["annotations"] = patch
-            if new_title:
-                result["title"] = new_title
-
-            if patch:
-                if not args.dry_run:
-                    call_service(
-                        base_url,
-                        csrf,
-                        "UpdateConversation",
-                        {"conversationId": conv_id, "annotations": patch},
-                    )
-                result["updated"] = True
-                result["archived"] = bool(patch.get("archived"))
+            ok = ok and sync_ok
 
     if args.archive_sweep:
-        page_token = ""
-        seen_tokens = set()
-        project_id = args.project_id.strip()
-        for _ in range(MAX_SWEEP_PAGES):
-            list_req: dict = {"pageSize": 100, "includeArchived": False}
-            if project_id:
-                list_req["projectId"] = project_id
-            if page_token:
-                list_req["pageToken"] = page_token
-            resp = call_service(base_url, csrf, "ListConversations", list_req)
-            convs = resp.get("conversations")
-            if isinstance(convs, list):
-                for conv in convs:
-                    if not isinstance(conv, dict):
-                        continue
-                    raw_id = conv.get("id")
-                    if not isinstance(raw_id, str):
-                        continue
-                    c_id = raw_id.strip()
-                    if not c_id or c_id == handled_id or not VALID_CONV_ID_RE.match(c_id):
-                        continue
-                    if not is_auto_archive_eligible(conv, check_run_state=True):
-                        continue
-                    if args.dry_run:
-                        result["swept"].append(c_id)
-                        continue
-                    try:
-                        call_service(
-                            base_url,
-                            csrf,
-                            "UpdateConversation",
-                            {"conversationId": c_id, "annotations": {"archived": True}},
-                        )
-                        result["swept"].append(c_id)
-                    except (urllib.error.URLError, OSError, ValueError) as exc:
-                        msg = f"{c_id}: {exc}"
-                        result["errors"].append(msg)
-                        print(f"warn: archive-sweep failed for {msg}", file=sys.stderr)
-            raw_next = resp.get("nextPageToken")
-            next_token = raw_next.strip() if isinstance(raw_next, str) else ""
-            if not next_token or next_token in seen_tokens:
-                break
-            seen_tokens.add(next_token)
-            page_token = next_token
+        sweep_ok = _run_archive_sweep(
+            base_url=base_url,
+            csrf=csrf,
+            project_id=args.project_id,
+            exclude_id=handled_id,
+            dry_run=args.dry_run,
+            result=result,
+        )
+        ok = ok and sweep_ok
 
     _emit_result(result, args.json_out)
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

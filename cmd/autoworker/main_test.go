@@ -1,15 +1,37 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"review-panel/internal/autoworker"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func newTestLSClient(handler http.Handler) *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+}
 
 func resolveGoBinary() string {
 	if p, err := exec.LookPath("go"); err == nil {
@@ -358,5 +380,75 @@ func TestInstallAutomationScriptRequireUint(t *testing.T) {
 	}
 	if out, err := runInstall("MAX_REVIEW_ROUNDS=5", "MAX_PENDING_REVIEWS=0"); err != nil || !strings.Contains(out, "DRY_RUN:") {
 		t.Fatalf("expected valid MAX_REVIEW_ROUNDS=5 and MAX_PENDING_REVIEWS=0 accepted, got (%q, %v)", out, err)
+	}
+}
+
+func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
+	if inspect, sweep := newPRReviewGateLSCallbacks("", "tok", false, nil); inspect != nil || sweep != nil {
+		t.Fatal("expected nil callbacks when ANTIGRAVITY_LS_ADDRESS is empty")
+	}
+	if inspect, sweep := newPRReviewGateLSCallbacks("127.0.0.1:8080", "", false, nil); inspect != nil || sweep != nil {
+		t.Fatal("expected nil callbacks when ANTIGRAVITY_CSRF_TOKEN is empty")
+	}
+
+	var seenPaths []string
+	var seenUpdateBodies []string
+	var listDeadlineOK bool
+	client := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/GetConversation":
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-1","annotations":{"title":"🟢 PR #1","tags":["keep"]}}}`))
+		case "/product.v1.ConversationService/ListConversations":
+			if deadline, ok := r.Context().Deadline(); ok && time.Until(deadline) <= prReviewArchiveSweepTimeout+time.Second {
+				listDeadlineOK = true
+			}
+			_, _ = w.Write([]byte(`{"conversations":[{"id":"auto-done","metadata":{"tags":["review-panel:auto"]},"annotations":{"title":"✅ PR #2"}}]}`))
+		case "/product.v1.ConversationService/UpdateConversation":
+			raw, _ := io.ReadAll(r.Body)
+			seenUpdateBodies = append(seenUpdateBodies, string(raw))
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	inspect, sweep := newPRReviewGateLSCallbacks("127.0.0.1:8080", "tok", false, client)
+	info, err := inspect(context.Background(), "conv-1")
+	if err != nil || info == nil || info.ID != "conv-1" {
+		t.Fatalf("inspect = (%+v, %v)", info, err)
+	}
+	res, err := sweep(context.Background())
+	if err != nil || len(res.Swept) != 1 || res.Swept[0] != "auto-done" {
+		t.Fatalf("sweep = (%+v, %v)", res, err)
+	}
+	if !listDeadlineOK {
+		t.Fatalf("expected archiveSweep context deadline <= %v", prReviewArchiveSweepTimeout)
+	}
+
+	// Dry-run sweep skips UpdateConversation.
+	seenUpdateBodies = nil
+	_, drySweep := newPRReviewGateLSCallbacks("127.0.0.1:8080", "tok", true, client)
+	dryRes, err := drySweep(context.Background())
+	if err != nil || len(dryRes.Swept) != 1 || len(seenUpdateBodies) != 0 {
+		t.Fatalf("drySweep = (%+v, updates=%v, err=%v)", dryRes, seenUpdateBodies, err)
+	}
+
+	// tagClaimedReviewConversation preserves existing tags and warns non-fatally on LS error.
+	seenUpdateBodies = nil
+	var stderr bytes.Buffer
+	tagClaimedReviewConversation(context.Background(), client, "127.0.0.1:8080", "tok", "conv-1", 42, &stderr)
+	if stderr.Len() != 0 || len(seenUpdateBodies) != 1 || !strings.Contains(seenUpdateBodies[0], `"tags":["keep","review-panel","review-panel:auto"]`) {
+		t.Fatalf("tagClaimedReviewConversation updates=%v stderr=%q", seenUpdateBodies, stderr.String())
+	}
+
+	failClient := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("ls down"))
+	}))
+	stderr.Reset()
+	tagClaimedReviewConversation(context.Background(), failClient, "127.0.0.1:8080", "tok", "conv-1", 42, &stderr)
+	if !strings.Contains(stderr.String(), "warn: pr-review-claim: tag auto conversation conv-1 for PR #42") {
+		t.Fatalf("expected non-fatal tag warning, got %q", stderr.String())
 	}
 }
