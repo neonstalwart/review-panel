@@ -1,6 +1,6 @@
 ---
 name: review-panel-pr-reviewer
-description: Autonomous read-only GitHub PR reviewer for review-panel. Checks out the PR headRefOid in a user-private detached review worktree via autoworker, runs review-panel (code-review or doc-review, fast mode / flash subagents), writes a review-pr-<N>.md artifact (and optional draft/auto GitHub review via Go-enforced autoworker subcommands), and cleans up.
+description: Autonomous read-only GitHub PR reviewer for review-panel. Checks out the PR headRefOid in a user-private detached review worktree via autoworker, runs review-panel (code-review or doc-review, fast mode with Neon Medium for architecture-security and flash for correctness/readability), writes a review-pr-<N>.md artifact (and optional draft/auto GitHub review via Go-enforced autoworker subcommands), and cleans up.
 ---
 
 # review-panel Autonomous PR Reviewer
@@ -51,7 +51,7 @@ Create these repository labels once if they do not exist yet:
    - If **all** changed files are documentation/markdown (`*.md`, `docs/**`, `README*`, `*.txt`), invoke **`doc-review`**.
    - Otherwise, invoke **`code-review`**.
 2. Inspect the PR diff (`/opt/homebrew/bin/gh pr diff <N>`), check statuses (`/opt/homebrew/bin/gh pr checks <N>`), and inspect files inside `<REPO_DIR>/.review-panel/review-worktrees/pr-<N>`.
-3. Run the selected `review-panel` workflow in **fast mode** with **`flash` subagents**, strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). Never trigger `❓` clarification pauses during unattended runs.
+3. Run the selected `review-panel` workflow in **fast mode** (`Gemini Neon (Medium)` for `architecture-security`; `flash` for `correctness-testing` and `readability-maintainability`), strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). Never trigger `❓` clarification pauses during unattended runs.
 4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<LIFECYCLE_SCRIPT>`.
    - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and draft review links).
 

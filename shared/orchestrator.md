@@ -20,7 +20,7 @@ Determine:
    - `new` (default): run fresh panel review.
    - `iterate`: update an existing review artifact (mark items `Approved to publish`, `Deferred`, `Dismissed`, `Resolved`, or re-verify targeted fixes without re-running unaffected personas unnecessarily).
    - `publish`: push confirmed findings to GitHub PR via [surfaces/github-pr.md](./surfaces/github-pr.md).
-4. **Speed preference:** If the user asks for a quick/fast/lightweight pass, use a faster model (`flash` in Antigravity) for subagents; otherwise inherit the active model.
+4. **Speed preference:** If the user asks for a quick/fast/lightweight pass (or during unattended PR reviews), use per-persona models in Antigravity: `Gemini Neon (Medium)` for `architecture-security`, and `flash` for `correctness-testing` and `readability-maintainability`; otherwise inherit the active model.
 5. **Active surface:**
    - **Antigravity IDE / App** (interactive UI with an artifact pane — not merely `<appDataDir>/brain/<conversation-id>` existing, since `agy` CLI/TUI also exposes that directory): use [surfaces/antigravity-artifact.md](./surfaces/antigravity-artifact.md) and set lifecycle state to `⏳` (`--state running`) via [conversation-lifecycle.md](./conversation-lifecycle.md) (non-fatal; no-op on `agy` TUI/CLI).
    - **`agy` TUI / CLI** (terminal or headless print/automation runs): use [surfaces/tui-cli.md](./surfaces/tui-cli.md).
@@ -75,7 +75,7 @@ Spawn the 3 independent reviewer personas in parallel:
 - If still unavailable, **never emit `Approve`** (cap verdict at `Comment` or `Incomplete`) and prominently flag the missing persona in the summary/verdict banner and `Coverage & Scope Notes`.
 
 **Host execution mapping:**
-- **Antigravity:** Invoke 3 `research` subagents via `invoke_subagent` (`TypeName: "research"`, distinct `Role` per persona, `Model: "inherit"` or `"flash"` if fast mode requested). Do **not** use `swarm`. Wait for all 3 replies without polling.
+- **Antigravity:** Invoke 3 `research` subagents via `invoke_subagent` (`TypeName: "research"`, distinct `Role` per persona, `Model: "inherit"` by default; in fast/unattended mode, pass `Model: "Gemini Neon (Medium)"` for `architecture-security` and `Model: "flash"` for `correctness-testing` and `readability-maintainability`). Do **not** use `swarm`. Wait for all 3 replies without polling.
 - **Other multi-agent hosts:** Use the host's parallel read-only subagent mechanism.
 - **Single-agent fallback (no subagents available):** Run 3 explicit sequential passes, strictly adopting one persona at a time without referencing findings from earlier passes until Step 4.
 
