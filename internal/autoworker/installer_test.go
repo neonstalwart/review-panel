@@ -129,6 +129,9 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if !strings.Contains(revStr, "command(python3 "+wantLifecycle+")") || !strings.Contains(revStr, "LIFECYCLE_SCRIPT="+wantLifecycle) {
 		t.Fatalf("expected narrow conversation-lifecycle.py grant and prompt var in reviewer sidecar:\n%s", revStr)
 	}
+	if strings.Contains(revStr, "`flash` subagents") || !strings.Contains(revStr, "fast mode per `shared/orchestrator.md`") {
+		t.Fatalf("expected reviewer sidecar prompt to delegate fast-mode model selection to shared/orchestrator.md:\n%s", revStr)
+	}
 	proj.LifecycleScriptPath = ""
 	noLCBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/home/u/.gemini/config/sidecars/demo-pr-reviewer/autoworker")
 	if err != nil {
