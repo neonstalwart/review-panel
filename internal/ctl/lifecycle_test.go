@@ -373,7 +373,10 @@ func TestLifecycleNormalizationPrecedenceAndBaseTitle(t *testing.T) {
 		"busy":            "running",
 		"closed":          "done",
 		"APPROVE":         "clean",
+		"question":        "clarify",
+		"needs-decision":  "clarify",
 		"needs_decision":  "clarify",
+		"❓":               "clarify",
 	} {
 		got, err := NormalizeLifecycleState(raw)
 		if err != nil || got != want {
@@ -387,6 +390,10 @@ func TestLifecycleNormalizationPrecedenceAndBaseTitle(t *testing.T) {
 	got, err := ResolveLifecyclePrecedence([]string{"done", "clean", "warning", "degraded", "caution", "approval", "clarify", "running"})
 	if err != nil || got != "running" {
 		t.Fatalf("ResolveLifecyclePrecedence(all) = (%q, %v), want running", got, err)
+	}
+	got, err = ResolveLifecyclePrecedence([]string{"done", "clean", "warning", "degraded", "caution", "approval", "clarify"})
+	if err != nil || got != "clarify" {
+		t.Fatalf("ResolveLifecyclePrecedence(clarify..done) = (%q, %v), want clarify", got, err)
 	}
 	got, err = ParseLifecycleStateArgs([]string{"clean,degraded", "warning"})
 	if err != nil || got != "degraded" {

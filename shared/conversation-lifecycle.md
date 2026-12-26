@@ -16,7 +16,7 @@ Every review conversation carries at most **one** leading lifecycle indicator pr
 | Precedence | Canonical `--state` | Prefix | Meaning / Trigger | Auto-Archive Eligible? |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | `running` | `⏳` | Panel, `iterate`, or `publish` actively running; no user action needed. | No |
-| 2 | `clarify` | `❓` | Paused in Step 1–2 for genuine scope/intent ambiguity via `ask_question`. | No |
+| 2 | `clarify` | `❓` | Awaiting user answers to unresolved `❓ Question` findings or scope/intent ambiguity via `ask_question`. | No |
 | 3 | `approval` | `✋` | Awaiting explicit user confirmation for a side-effecting action (e.g., PR `publish` dry-run). | No |
 | 4 | `caution` | `🔴` | `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unresolved `Published`/`Deferred` risk). | No |
 | 5 | `degraded` | `⚠️` | Degraded panel (`Incomplete` / missing persona; wins over `warning`/`clean`/`done`). | No |
@@ -28,14 +28,17 @@ After `publish`, reviews with remaining `Published` risk (e.g., `Request changes
 
 ## Clarification-Pause Protocol (`❓`)
 
-- **When to pause:** Only in Step 1–2 when target, scope, or trade-offs are genuinely ambiguous.
-- **When NOT to pause:** Never in headless or automated runs (such as `agy` CLI/TUI or `review-panel-pr-reviewer`), and never for code/doc `❓ Question` findings (which stay inside the review artifact).
-- **Distinction from `✋`:** `❓` is strictly for ambiguous scope/intent; `✋` is strictly for confirming side-effecting actions (e.g., GitHub PR `publish` dry-run confirmation).
+- **When to pause / present questions:** Applies to both interactive Antigravity conversations and unattended `review-panel-pr-reviewer` runs whenever:
+  - Step 1–2 has genuine target, scope, or trade-off ambiguity, **or**
+  - Synthesized review results (or `iterate` follow-ups) contain any unresolved `❓ Question` finding or blocking/clarifying question that requires user input.
+- **When NOT to pause:** Never in headless terminal runs without an interactive Antigravity conversation (such as `agy` CLI/TUI).
+- **Precedence & auto-archive protection:** Because `clarify` (precedence 2) outranks `approval`, `caution`, `degraded`, `warning`, `clean`, and `done`, never overwrite `❓` with a lower-precedence final state when ending a turn to wait for user answers (and never auto-archive a `❓` conversation).
+- **Distinction from `✋`:** `❓` is for open questions requiring user input (scope/intent ambiguity or unresolved `❓ Question` findings); `✋` is strictly for confirming side-effecting actions (e.g., GitHub PR `publish` dry-run confirmation).
 - **Flow on Antigravity:**
-  1. Set prefix to `❓` (`--state clarify`).
-  2. Ask via `ask_question` (2–4 options with a `(Recommended)` default, or plain text if open-ended).
-  3. End the turn.
-  4. On user reply, flip prefix back to `⏳` (`--state running`) and resume.
+  1. Set prefix to `❓` (`--state clarify`, plus `--origin auto` in automated runs) before ending the turn.
+  2. Present the open question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended).
+  3. End the turn to wait for user answers without overwriting `❓` with a lower-precedence state or auto-archiving.
+  4. On user reply, flip prefix back to `⏳` (`--state running`), process the answers, and transition to the resulting state.
 
 ## Tag Taxonomy & Discovery
 
@@ -67,7 +70,7 @@ Common transitions:
 
 - Start / resume manual review: `--state running` (defaults origin to `manual` if untagged)
 - Start automated PR review: `--state running --origin auto`
-- Pause for ambiguous scope/intent (interactive only): `--state clarify`
+- Wait for user answers (scope/intent ambiguity or unresolved `❓ Question` findings): `--state clarify` (add `--origin auto` in automated PR reviews)
 - Wait for PR publish confirmation: `--state approval`
 - Complete / sync artifact tier: `--state <caution|degraded|warning|clean|done> --archive-sweep`
 - Periodic sweep only: `--archive-sweep`

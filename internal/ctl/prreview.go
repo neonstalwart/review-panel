@@ -566,6 +566,10 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping.\n", pr.Number, existingConvID, runState)
 					continue
 				}
+				if ExtractLeadingLifecycleState(info.Annotations.Title) == "clarify" {
+					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping.\n", pr.Number, existingConvID)
+					continue
+				}
 				if info.Annotations.Archived {
 					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; starting a fresh conversation.\n", pr.Number, existingConvID)
 					existingConvID = ""
