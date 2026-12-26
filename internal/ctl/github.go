@@ -93,6 +93,15 @@ func (p PullRequestInfo) HasLabel(name string) bool {
 	return false
 }
 
+// HasMergeConflicts reports whether GitHub has determined the pull request has
+// merge conflicts. It returns false when mergeability is unknown or clean.
+func (p PullRequestInfo) HasMergeConflicts() bool {
+	if p.Mergeable != nil && !*p.Mergeable {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(p.MergeableState), "dirty")
+}
+
 // NormalizedState returns MERGED, CLOSED, or OPEN matching gh pr view semantics.
 func (p PullRequestInfo) NormalizedState() string {
 	if p.Merged || strings.TrimSpace(p.MergedAt) != "" {

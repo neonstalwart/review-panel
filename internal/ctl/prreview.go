@@ -548,6 +548,17 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			continue
 		}
 
+		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
+		// individual PR before dispatching review quota onto a conflicted branch.
+		if detail, err := s.gh.GetPullRequest(ctx, pr.Number); err != nil {
+			if s.handleError(pr.Number, "fetch PR mergeability", err) {
+				return nil, deferredRound1, fmt.Errorf("fetch PR #%d mergeability: %w", pr.Number, err)
+			}
+		} else if detail != nil && detail.HasMergeConflicts() {
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d has merge conflicts (mergeable_state=%q); skipping until rebased.\n", pr.Number, detail.MergeableState)
+			continue
+		}
+
 		existingConvID := ""
 		if cand := entry.LatestConversationID(); cand != "" && validateConversationID(cand) == nil {
 			existingConvID = cand

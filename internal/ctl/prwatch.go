@@ -235,6 +235,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 					curEntry.LastReviewCommentID = upd.LastReviewCommentID
 				}
 				curEntry.LastFailedCheckKey = upd.LastFailedCheckKey
+				curEntry.LastConflictKey = upd.LastConflictKey
 			}
 			return SaveWatchesAtomic(opts.WatchesPath, cur)
 		})
@@ -391,17 +392,34 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		}
 		newFailure := failedKey != "" && failedKey != w.LastFailedCheckKey
 
-		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
+		conflictKey := ""
+		if prInfo.HasMergeConflicts() {
+			conflictKey = strings.TrimSpace(prInfo.Base.SHA) + ":" + strings.TrimSpace(prInfo.Head.SHA)
+		}
+		// Leave LastConflictKey unchanged while mergeability is UNKNOWN so GitHub
+		// finishing its calculation doesn't reset dedup or re-wake for the same pair.
+		mergeableKnown := prInfo.Mergeable != nil || !strings.EqualFold(strings.TrimSpace(prInfo.MergeableState), "unknown")
+		newConflict := conflictKey != "" && conflictKey != w.LastConflictKey
+		nextConflictKey := w.LastConflictKey
+		if prInfo.HasMergeConflicts() {
+			nextConflictKey = conflictKey
+		} else if mergeableKnown && prInfo.Mergeable != nil {
+			nextConflictKey = ""
+		}
+
+		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure && !newConflict {
 			if newICMax != w.LastIssueCommentID ||
 				newRVMax != w.LastReviewID ||
 				!slices.Equal(nextPending, w.PendingReviewIDs) ||
 				newRCMax != w.LastReviewCommentID ||
-				failedKey != w.LastFailedCheckKey {
+				failedKey != w.LastFailedCheckKey ||
+				nextConflictKey != w.LastConflictKey {
 				w.LastIssueCommentID = newICMax
 				w.LastReviewID = newRVMax
 				w.PendingReviewIDs = nextPending
 				w.LastReviewCommentID = newRCMax
 				w.LastFailedCheckKey = failedKey
+				w.LastConflictKey = nextConflictKey
 				recordUpdate(key, w)
 			}
 			fmt.Fprintf(stdout, "pr-watch: PR #%d has no new feedback.\n", w.PR)
@@ -425,7 +443,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			continue
 		}
 
-		summary := buildFeedbackSummary(newRV, newIC, newRC, newFailure, prInfo.Head.SHA, sortedFailed)
+		summary := buildFeedbackSummary(newRV, newIC, newRC, newFailure, prInfo.Head.SHA, sortedFailed, newConflict)
 		prURL := prInfo.HTMLURL
 		if prURL == "" {
 			prURL = fmt.Sprintf("PR #%d", w.PR)
@@ -447,6 +465,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		w.PendingReviewIDs = nextPending
 		w.LastReviewCommentID = newRCMax
 		w.LastFailedCheckKey = failedKey
+		w.LastConflictKey = nextConflictKey
 		recordUpdate(key, w)
 		fmt.Fprintf(stdout, "pr-watch: woke %s for PR #%d (%s); quota %s.\n", w.ConversationID, w.PR, summary, quotaRes.Summary)
 	}
@@ -454,7 +473,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	return errors.Join(pollErrs...)
 }
 
-func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure bool, headSHA string, failedNames []string) string {
+func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure bool, headSHA string, failedNames []string, newConflict bool) string {
 	var parts []string
 	if len(newRV) > 0 {
 		stateSet := make(map[string]struct{})
@@ -485,6 +504,9 @@ func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure boo
 		}
 		parts = append(parts, fmt.Sprintf("failing checks on %s: %s", shortSHA, strings.Join(failedNames, ", ")))
 	}
+	if newConflict {
+		parts = append(parts, "merge conflicts with base branch")
+	}
 	return strings.Join(parts, "; ")
 }
 
@@ -501,7 +523,7 @@ func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, worke
 		b.WriteString("Address the PR feedback:\n")
 	}
 	fmt.Fprintf(&b, "1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n", worktree)
-	b.WriteString("2. Rebase onto `origin/main` (`git fetch origin main && git rebase origin/main`). If conflicts cannot be resolved cleanly, run `git rebase --abort` and post a blocker comment on the PR.\n")
+	b.WriteString("2. Rebase onto `origin/main` (`git fetch origin main && git rebase origin/main`). If conflicts cannot be resolved cleanly, run `git rebase --abort`, post a blocker comment on the PR, and add the `needs-human-review` label.\n")
 	if verifyCmd != "" {
 		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push with `git push --force-with-lease`.\n", verifyCmd)
 	} else {

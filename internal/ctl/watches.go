@@ -26,6 +26,7 @@ type WatchEntry struct {
 	PendingReviewIDs    []int64 `json:"pending_review_ids,omitempty"`
 	LastReviewCommentID int64   `json:"last_review_comment_id"`
 	LastFailedCheckKey  string  `json:"last_failed_check_key"`
+	LastConflictKey     string  `json:"last_conflict_key,omitempty"`
 }
 
 // LoadWatches reads watchesPath. When the file is missing, it returns an empty
