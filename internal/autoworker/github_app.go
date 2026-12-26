@@ -24,6 +24,7 @@ const maxGitHubAppPrivateKeyBytes = 64 * 1024
 // GitHubIdentityConfig configures optional per-role GitHub App or token-env bot identity.
 // When empty, autoworker falls back to ResolveGitHubTokenWithSource (`GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token`).
 type GitHubIdentityConfig struct {
+	ClientID       string `json:"client_id,omitempty"`
 	AppID          string `json:"app_id,omitempty"`
 	InstallationID string `json:"installation_id,omitempty"`
 	PrivateKeyPath string `json:"private_key_path,omitempty"`
@@ -33,9 +34,37 @@ type GitHubIdentityConfig struct {
 
 // IsAppConfigured reports whether any GitHub App credential field is populated.
 func (c GitHubIdentityConfig) IsAppConfigured() bool {
-	return strings.TrimSpace(c.AppID) != "" ||
+	return strings.TrimSpace(c.ClientID) != "" ||
+		strings.TrimSpace(c.AppID) != "" ||
 		strings.TrimSpace(c.InstallationID) != "" ||
 		strings.TrimSpace(c.PrivateKeyPath) != ""
+}
+
+// JWTIssuer returns the GitHub App JWT iss claim value, preferring client_id over app_id.
+func (c GitHubIdentityConfig) JWTIssuer() string {
+	if clientID := strings.TrimSpace(c.ClientID); clientID != "" {
+		return clientID
+	}
+	return strings.TrimSpace(c.AppID)
+}
+
+func isValidClientID(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	hasAlphaNum := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlphaNum {
+			hasAlphaNum = true
+			continue
+		}
+		if c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return hasAlphaNum
 }
 
 func isPositiveDigits(s string) bool {
@@ -53,6 +82,7 @@ func isPositiveDigits(s string) bool {
 
 // Validate checks consistency of optional GitHub App or token-env identity settings.
 func (c GitHubIdentityConfig) Validate() error {
+	clientID := strings.TrimSpace(c.ClientID)
 	appID := strings.TrimSpace(c.AppID)
 	instID := strings.TrimSpace(c.InstallationID)
 	keyPath := strings.TrimSpace(c.PrivateKeyPath)
@@ -60,13 +90,16 @@ func (c GitHubIdentityConfig) Validate() error {
 	botLogin := strings.TrimSpace(c.BotLogin)
 
 	if c.IsAppConfigured() {
-		if appID == "" || instID == "" || keyPath == "" {
-			return errors.New("GitHub App identity requires app_id, installation_id, and private_key_path")
+		if (clientID == "" && appID == "") || instID == "" || keyPath == "" {
+			return errors.New("GitHub App identity requires client_id (or app_id), installation_id, and private_key_path")
 		}
 		if botLogin == "" {
 			return errors.New("GitHub App identity requires bot_login (e.g. my-app[bot]) so gate, watcher, and reviewer trust bot-authored PRs and reviews")
 		}
-		if !isPositiveDigits(appID) {
+		if clientID != "" && !isValidClientID(clientID) {
+			return fmt.Errorf("invalid GitHub App client_id %q (expected ASCII letters, digits, '.', '_', or '-')", clientID)
+		}
+		if appID != "" && !isPositiveDigits(appID) {
 			return fmt.Errorf("invalid GitHub App app_id %q (expected positive ASCII integer)", appID)
 		}
 		if !isPositiveDigits(instID) {
@@ -142,10 +175,11 @@ func ReadPrivateKeyFile(path string) (*rsa.PrivateKey, error) {
 }
 
 // SignGitHubAppJWT signs an RS256 GitHub App JWT valid for 9 minutes (iat=now-60s, exp=now+540s).
-func SignGitHubAppJWT(appID string, key *rsa.PrivateKey, now time.Time) (string, error) {
-	appID = strings.TrimSpace(appID)
-	if appID == "" {
-		return "", errors.New("app_id is required")
+// issuer is the GitHub App Client ID (recommended) or legacy numeric App ID.
+func SignGitHubAppJWT(issuer string, key *rsa.PrivateKey, now time.Time) (string, error) {
+	issuer = strings.TrimSpace(issuer)
+	if issuer == "" {
+		return "", errors.New("client_id or app_id is required")
 	}
 	if key == nil {
 		return "", errors.New("RSA private key is required")
@@ -169,7 +203,7 @@ func SignGitHubAppJWT(appID string, key *rsa.PrivateKey, now time.Time) (string,
 	}{
 		IAT: nowUnix - 60,
 		EXP: nowUnix + 540,
-		ISS: appID,
+		ISS: issuer,
 	})
 	if err != nil {
 		return "", err
@@ -234,7 +268,7 @@ func ResolveGitHubCredentials(ctx context.Context, opts GitHubCredentialOptions)
 		if opts.Now != nil {
 			now = opts.Now()
 		}
-		jwtToken, err := SignGitHubAppJWT(id.AppID, key, now)
+		jwtToken, err := SignGitHubAppJWT(id.JWTIssuer(), key, now)
 		if err != nil {
 			return nil, err
 		}

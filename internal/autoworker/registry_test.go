@@ -47,6 +47,7 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
       "max_pending_reviews": 7,
       "identities": {
         "builder": {
+          "client_id": "Iv23liAlphaBuilder",
           "app_id": "101",
           "installation_id": "202",
           "private_key_path": "~/keys/builder.pem",
@@ -94,6 +95,9 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
 	wantKey := filepath.Join(home, "keys", "builder.pem")
 	if proj.Identities.Builder.PrivateKeyPath != wantKey {
 		t.Fatalf("PrivateKeyPath = %q, want %q", proj.Identities.Builder.PrivateKeyPath, wantKey)
+	}
+	if proj.Identities.Builder.ClientID != "Iv23liAlphaBuilder" || proj.Identities.Builder.AppID != "101" {
+		t.Fatalf("unexpected builder identity IDs: %+v", proj.Identities.Builder)
 	}
 	// Configured bot logins are automatically added to AllowedAuthors.
 	gotAllowed := strings.Join(proj.AllowedAuthors, ",")
