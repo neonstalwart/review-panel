@@ -51,14 +51,14 @@ Calendar blackout gating is **off by default** (`blackout.enabled: false`). When
 
 Each project may configure separate `identities.builder` and `identities.reviewer` blocks in `~/.config/review-panel-ctl/projects.json` (`identities` is a privileged key and is rejected in repo-local `.review-panel-ctl.json`):
 
-- **GitHub App (`client_id` or `app_id`, `installation_id`, `private_key_path`, `bot_login` — all required):** Mints short-lived RS256 JWTs (9-minute TTL) and installation access tokens (`POST /app/installations/{installation_id}/access_tokens`) using pure Go stdlib (`crypto/rsa`). `client_id` (e.g. `Iv23li...`) is recommended by GitHub for the JWT `iss` claim and takes precedence over `app_id` when both are set; numeric `app_id` remains supported for backwards compatibility. Private keys are opened with `O_NOFOLLOW`, must be regular non-symlink files `<= 64 KiB`, and must be owner-only (`0600` or `0400`). `bot_login` (e.g. `my-app[bot]`) is required so `gate`, `pr-watch`, and `pr-reviewer` all trust bot-authored PRs, drafts, markers, and reviews without extra `GET /app` calls.
+- **GitHub App (`client_id`, `installation_id`, `private_key_path`, `bot_login` — all required):** Mints short-lived RS256 JWTs (9-minute TTL) using `client_id` (e.g. `Iv23li...`) as the JWT `iss` claim and exchanges them for installation access tokens (`POST /app/installations/{installation_id}/access_tokens`) using pure Go stdlib (`crypto/rsa`). Private keys are opened with `O_NOFOLLOW`, must be regular non-symlink files `<= 64 KiB`, and must be owner-only (`0600` or `0400`). `bot_login` (e.g. `my-app[bot]`) is required so `gate`, `pr-watch`, and `pr-reviewer` all trust bot-authored PRs, drafts, markers, and reviews without extra `GET /app` calls.
 - **Explicit token env var (`token_env`, optional `bot_login`):** Reads a pre-injected token from the named env var (fails closed if unset).
 - **Default fallback:** Uses `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` and falls back to `GET /user` with self-authored HTTP-422 guards (`COMMENT` in `auto` mode, and `PENDING` in deprecated `draft` mode).
 
 When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compare against the PR author without requiring `GET /user` (allowing distinct `builder[bot]` / `reviewer[bot]` `APPROVE` and `REQUEST_CHANGES` reviews). Configured `identities.{builder,reviewer}.bot_login` entries (and the resolved reviewer actor on `submit`/`publish`) are automatically added to the trusted-author allowlist so `author_association: "NONE"` bot actors are accepted.
 
 **Multi-project reuse & local git authorship:**
-- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `app_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry. *(Note: GitHub App permissions and minted installation tokens apply across every repository on the same `installation_id` because `ExchangeInstallationToken` posts `{}` without a `repositories` filter—for example, enabling `Contents: Read and write` on a shared reviewer app for `pr-review-merge` grants it to all installed repos; use a separate app when strict per-repo isolation matters.)*
+- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `client_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry. *(Note: GitHub App permissions and minted installation tokens apply across every repository on the same `installation_id` because `ExchangeInstallationToken` posts `{}` without a `repositories` filter—for example, enabling `Contents: Read and write` on a shared reviewer app for `pr-review-merge` grants it to all installed repos; use a separate app when strict per-repo isolation matters.)*
 - **Local git commit authorship unchanged:** GitHub App identities only authenticate `review-panel-ctl` REST API calls (`gate`, `pr-watch`, `pr-review-*`). Local git commits created by `issue-worker` continue to use your configured `git config user.name` and `user.email`, and `git push` continues to use your local git/SSH credentials unless you separately inject an HTTPS token.
 
 ### Step-by-Step GitHub App Setup
@@ -84,8 +84,8 @@ When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compa
 3. **Install both apps on target repositories:**
    On each app's **Install App** tab, click **Install** for your account, select **Only select repositories** (least-privilege), and choose every repository managed by `review-panel-ctl`. When onboarding a new project later, add that repository to the existing installation instead of creating new apps.
 
-4. **Read `app_id`, `installation_id`, and `bot_login`:**
-   - **`app_id`:** Positive integer labeled **App ID** on the app's **General** settings page. Must be a quoted JSON string (e.g. `"123456"`) in `projects.json`.
+4. **Read `client_id`, `installation_id`, and `bot_login`:**
+   - **`client_id`:** String labeled **Client ID** on the app's **General** settings page (e.g. `"Iv23li..."`).
    - **`installation_id`:** Positive integer in the installation configuration URL: `https://github.com/settings/installations/<installation_id>` (also accessible via **Settings → Applications → Installed GitHub Apps → Configure**). Must be a quoted JSON string (e.g. `"98765432"`) in `projects.json`.
    - **`bot_login`:** `<app-slug>[bot]` (exact slug from `https://github.com/apps/<app-slug>`, with `[bot]` suffix).
 
@@ -94,13 +94,13 @@ When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compa
    ```json
    "identities": {
      "builder": {
-       "app_id": "123456",
+       "client_id": "Iv23liBuilderExample",
        "installation_id": "98765432",
        "private_key_path": "~/.config/review-panel-ctl/keys/builder.pem",
        "bot_login": "<handle>-review-panel-builder[bot]"
      },
      "reviewer": {
-       "app_id": "234567",
+       "client_id": "Iv23liReviewerExample",
        "installation_id": "87654321",
        "private_key_path": "~/.config/review-panel-ctl/keys/reviewer.pem",
        "bot_login": "<handle>-review-panel-reviewer[bot]"
@@ -144,14 +144,14 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
    ./bin/review-panel-ctl project validate
    ```
-   `project validate` checks that the registry is owned by the current user, non-symlink, and not group- or world-writable (mode `0600` recommended), validates strict JSON schema (including quoted string values for `app_id` / `installation_id`), checks positive-integer `app_id` / `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`). `.pem` file existence and owner-only (`0600`/`0400`) permissions are checked at runtime in step 3 rather than during `project validate`.
+   `project validate` checks that the registry is owned by the current user, non-symlink, and not group- or world-writable (mode `0600` recommended), validates strict JSON schema (including quoted string values for `client_id` / `installation_id`), checks `client_id` format, positive-integer `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`). `.pem` file existence and owner-only (`0600`/`0400`) permissions are checked at runtime in step 3 rather than during `project validate`.
 
 2. **Preview and deploy across all projects:**
    ```bash
    ./bin/review-panel-ctl install-all --dry-run
    ./bin/review-panel-ctl install-all
    ```
-   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
+   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
 
 3. **Verify live token minting (zero-mutation dry runs):**
    Exercise each installed sidecar against GitHub to confirm `O_NOFOLLOW`/`0600` key loading, RS256 JWT signing, installation token exchange (`POST /app/installations/{id}/access_tokens`), and repository API permissions without mutating GitHub state or launching an LLM conversation:
@@ -164,7 +164,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    ```
    A clean exit (`0`) with normal `gate:` / `pr-review-gate:` status output confirms live token minting and read-only repo access are working. *(Caveats: both `gate` and `pr-review-gate` exit `0` before loading credentials or minting a token if the fleet is paused, so resume first when verifying; write endpoints and `/check-runs`/`/status` are exercised on the first live `pr-watch` / `pr-review-*` call.)* If verification fails:
    - `private key: ...` → ensure the `.pem` file is a non-symlink regular file owned by you with `chmod 600`.
-   - `HTTP 401` on `/access_tokens` → recheck `app_id` and that the `.pem` matches that app (and system clock skew).
+   - `HTTP 401` on `/access_tokens` → recheck `client_id` and that the `.pem` matches that app (and system clock skew).
    - `HTTP 403` or `HTTP 404` on `/repos/...` → confirm the app is installed on the target repository (`installation_id`) with the permissions in the table above.
 
 ## CLI Usage

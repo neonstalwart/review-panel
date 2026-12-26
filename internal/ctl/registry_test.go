@@ -48,7 +48,6 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
       "identities": {
         "builder": {
           "client_id": "Iv23liAlphaBuilder",
-          "app_id": "101",
           "installation_id": "202",
           "private_key_path": "~/keys/builder.pem",
           "bot_login": "alpha-builder[bot]"
@@ -96,8 +95,35 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
 	if proj.Identities.Builder.PrivateKeyPath != wantKey {
 		t.Fatalf("PrivateKeyPath = %q, want %q", proj.Identities.Builder.PrivateKeyPath, wantKey)
 	}
-	if proj.Identities.Builder.ClientID != "Iv23liAlphaBuilder" || proj.Identities.Builder.AppID != "101" {
-		t.Fatalf("unexpected builder identity IDs: %+v", proj.Identities.Builder)
+	if proj.Identities.Builder.ClientID != "Iv23liAlphaBuilder" {
+		t.Fatalf("unexpected builder identity ClientID: %+v", proj.Identities.Builder)
+	}
+
+	// Reject deprecated app_id field in projects.json via strict JSON decoding.
+	deprecatedRegPath := filepath.Join(t.TempDir(), "deprecated.json")
+	deprecatedJSON := `{
+  "version": 1,
+  "projects": {
+    "alpha": {
+      "repo_dir": "` + repoDir + `",
+      "github_repo": "neonstalwart/alpha",
+      "allowed_authors": ["alice"],
+      "identities": {
+        "builder": {
+          "app_id": "101",
+          "installation_id": "202",
+          "private_key_path": "~/keys/builder.pem",
+          "bot_login": "alpha-builder[bot]"
+        }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(deprecatedRegPath, []byte(deprecatedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProjectRegistry(deprecatedRegPath); err == nil || !strings.Contains(err.Error(), "app_id") {
+		t.Fatalf("expected deprecated app_id to be rejected, got %v", err)
 	}
 	// Configured bot logins are automatically added to AllowedAuthors.
 	gotAllowed := strings.Join(proj.AllowedAuthors, ",")

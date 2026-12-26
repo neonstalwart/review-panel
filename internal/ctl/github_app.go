@@ -25,7 +25,6 @@ const maxGitHubAppPrivateKeyBytes = 64 * 1024
 // When empty, review-panel-ctl falls back to ResolveGitHubTokenWithSource (`GITHUB_TOKEN`/`GH_TOKEN`/`gh auth token`).
 type GitHubIdentityConfig struct {
 	ClientID       string `json:"client_id,omitempty"`
-	AppID          string `json:"app_id,omitempty"`
 	InstallationID string `json:"installation_id,omitempty"`
 	PrivateKeyPath string `json:"private_key_path,omitempty"`
 	TokenEnv       string `json:"token_env,omitempty"`
@@ -35,17 +34,8 @@ type GitHubIdentityConfig struct {
 // IsAppConfigured reports whether any GitHub App credential field is populated.
 func (c GitHubIdentityConfig) IsAppConfigured() bool {
 	return strings.TrimSpace(c.ClientID) != "" ||
-		strings.TrimSpace(c.AppID) != "" ||
 		strings.TrimSpace(c.InstallationID) != "" ||
 		strings.TrimSpace(c.PrivateKeyPath) != ""
-}
-
-// JWTIssuer returns the GitHub App JWT iss claim value, preferring client_id over app_id.
-func (c GitHubIdentityConfig) JWTIssuer() string {
-	if clientID := strings.TrimSpace(c.ClientID); clientID != "" {
-		return clientID
-	}
-	return strings.TrimSpace(c.AppID)
 }
 
 func isValidClientID(s string) bool {
@@ -83,24 +73,20 @@ func isPositiveDigits(s string) bool {
 // Validate checks consistency of optional GitHub App or token-env identity settings.
 func (c GitHubIdentityConfig) Validate() error {
 	clientID := strings.TrimSpace(c.ClientID)
-	appID := strings.TrimSpace(c.AppID)
 	instID := strings.TrimSpace(c.InstallationID)
 	keyPath := strings.TrimSpace(c.PrivateKeyPath)
 	tokenEnv := strings.TrimSpace(c.TokenEnv)
 	botLogin := strings.TrimSpace(c.BotLogin)
 
 	if c.IsAppConfigured() {
-		if (clientID == "" && appID == "") || instID == "" || keyPath == "" {
-			return errors.New("GitHub App identity requires client_id (or app_id), installation_id, and private_key_path")
+		if clientID == "" || instID == "" || keyPath == "" {
+			return errors.New("GitHub App identity requires client_id, installation_id, and private_key_path")
 		}
 		if botLogin == "" {
 			return errors.New("GitHub App identity requires bot_login (e.g. my-app[bot]) so gate, watcher, and reviewer trust bot-authored PRs and reviews")
 		}
-		if clientID != "" && !isValidClientID(clientID) {
+		if !isValidClientID(clientID) {
 			return fmt.Errorf("invalid GitHub App client_id %q (expected 1-128 ASCII letters, digits, '.', '_', or '-', with at least one letter or digit)", clientID)
-		}
-		if appID != "" && !isPositiveDigits(appID) {
-			return fmt.Errorf("invalid GitHub App app_id %q (expected positive ASCII integer)", appID)
 		}
 		if !isPositiveDigits(instID) {
 			return fmt.Errorf("invalid GitHub App installation_id %q (expected positive ASCII integer)", instID)
@@ -175,11 +161,11 @@ func ReadPrivateKeyFile(path string) (*rsa.PrivateKey, error) {
 }
 
 // SignGitHubAppJWT signs an RS256 GitHub App JWT valid for 9 minutes (iat=now-60s, exp=now+540s).
-// issuer is the GitHub App Client ID (recommended) or legacy numeric App ID.
-func SignGitHubAppJWT(issuer string, key *rsa.PrivateKey, now time.Time) (string, error) {
-	issuer = strings.TrimSpace(issuer)
-	if issuer == "" {
-		return "", errors.New("client_id or app_id is required")
+// clientID is the GitHub App Client ID used as the JWT iss claim.
+func SignGitHubAppJWT(clientID string, key *rsa.PrivateKey, now time.Time) (string, error) {
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		return "", errors.New("client_id is required")
 	}
 	if key == nil {
 		return "", errors.New("RSA private key is required")
@@ -203,7 +189,7 @@ func SignGitHubAppJWT(issuer string, key *rsa.PrivateKey, now time.Time) (string
 	}{
 		IAT: nowUnix - 60,
 		EXP: nowUnix + 540,
-		ISS: issuer,
+		ISS: clientID,
 	})
 	if err != nil {
 		return "", err
@@ -268,7 +254,7 @@ func ResolveGitHubCredentials(ctx context.Context, opts GitHubCredentialOptions)
 		if opts.Now != nil {
 			now = opts.Now()
 		}
-		jwtToken, err := SignGitHubAppJWT(id.JWTIssuer(), key, now)
+		jwtToken, err := SignGitHubAppJWT(id.ClientID, key, now)
 		if err != nil {
 			return nil, err
 		}
