@@ -71,13 +71,13 @@ Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` 
    ```
 
 ## 5. Addressing PR Feedback (Follow-Up Wakeups)
-When woken by `review-panel-pr-watcher` for new review comments or failing CI checks on PR `#<PR_NUM>`:
+When woken by `review-panel-pr-watcher` for new review comments, failing CI checks, or merge conflicts on PR `#<PR_NUM>`:
 1. Verify `.review-panel/worktrees/issue-<N>` exists; if missing, recreate it from the existing branch:
    ```bash
    git fetch origin auto/issue-<N>
    git worktree add .review-panel/worktrees/issue-<N> auto/issue-<N>
    ```
-2. Rebase onto `origin/main` before applying fixes (`git -C .review-panel/worktrees/issue-<N> fetch origin main && git -C .review-panel/worktrees/issue-<N> rebase origin/main`). If conflicts cannot be resolved cleanly, run `git -C .review-panel/worktrees/issue-<N> rebase --abort` and post a blocker comment on PR `#<PR_NUM>`.
+2. Rebase onto `origin/main` before applying fixes (`git -C .review-panel/worktrees/issue-<N> fetch origin main && git -C .review-panel/worktrees/issue-<N> rebase origin/main`). If conflicts cannot be resolved cleanly, run `git -C .review-panel/worktrees/issue-<N> rebase --abort`, post a blocker comment on PR `#<PR_NUM>`, and add the `needs-human-review` label (`/opt/homebrew/bin/gh pr edit <PR_NUM> --add-label "needs-human-review"`).
 3. Inspect the new reviews/comments (`/opt/homebrew/bin/gh pr view <PR_NUM> --comments` and `/opt/homebrew/bin/gh api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`/opt/homebrew/bin/gh pr checks <PR_NUM>`).
 4. Make targeted fixes inside `.review-panel/worktrees/issue-<N>`, verify `./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push with `git -C .review-panel/worktrees/issue-<N> push --force-with-lease`.
 5. Post a concise summary reply on the PR ending with `<!-- review-panel-agent -->` so the watcher ignores your own comment:

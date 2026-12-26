@@ -1330,3 +1330,41 @@ func TestRunPRReviewGateInvokesArchiveSweepNonFatally(t *testing.T) {
 	}
 }
 
+func TestRunPRReviewGateSkipsConflictedPR(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	mergeableFalse := false
+	mergeableTrue := true
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 40, State: "open", CreatedAt: "2026-12-26T21:11:28Z", Title: "Conflicted older PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1111"}},
+			{Number: 42, State: "open", CreatedAt: "2026-12-26T22:23:52Z", Title: "Clean newer PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "bbb2222"}},
+		},
+		prsByNum: map[int]*PullRequestInfo{
+			40: {Number: 40, State: "open", Mergeable: &mergeableFalse, MergeableState: "dirty"},
+			42: {Number: 42, State: "open", Mergeable: &mergeableTrue, MergeableState: "clean"},
+		},
+	}
+
+	var stdout bytes.Buffer
+	_, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+		ReviewsPath:   reviewsPath,
+		RepoDir:       dir,
+		StateDir:      ".review-panel",
+		RepoOwner:     "owner",
+		Mode:          "artifact",
+		GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		CleanupWT:     func(context.Context, string, int, io.Writer) {},
+		CmdArgs:       []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:        &stdout,
+	})
+	if err != nil || !shouldLaunch {
+		t.Fatalf("RunPRReviewGate = (shouldLaunch=%v, err=%v)", shouldLaunch, err)
+	}
+	if !strings.Contains(stdout.String(), "PR #40 has merge conflicts") || !strings.Contains(stdout.String(), "selected PR #42") {
+		t.Fatalf("expected PR #40 skipped and PR #42 selected, got %q", stdout.String())
+	}
+}
+

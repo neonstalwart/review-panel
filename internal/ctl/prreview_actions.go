@@ -685,7 +685,7 @@ func MergePR(ctx context.Context, gh PRMergeClient, opts MergePROptions) (*Merge
 	if !strings.EqualFold(prHeadSHA, headSHA) {
 		return nil, fmt.Errorf("cannot merge PR #%d: head SHA changed (expected %s, current %s)", opts.PRNum, headSHA, prHeadSHA)
 	}
-	if (pr.Mergeable != nil && !*pr.Mergeable) || strings.EqualFold(strings.TrimSpace(pr.MergeableState), "dirty") {
+	if pr.HasMergeConflicts() {
 		return nil, fmt.Errorf("cannot merge PR #%d: branch has merge conflicts (mergeable_state=%q)", opts.PRNum, pr.MergeableState)
 	}
 
