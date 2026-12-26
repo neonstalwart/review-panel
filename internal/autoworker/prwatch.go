@@ -490,7 +490,11 @@ func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure boo
 
 func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "New feedback on PR #%d (%s, issue #%d): %s.\n\n", pr, prURL, issue, summary)
+	if issue > 0 {
+		fmt.Fprintf(&b, "New feedback on PR #%d (%s, issue #%d): %s.\n\n", pr, prURL, issue, summary)
+	} else {
+		fmt.Fprintf(&b, "New feedback on PR #%d (%s): %s.\n\n", pr, prURL, summary)
+	}
 	if workerSkill != "" {
 		fmt.Fprintf(&b, "Follow `%s` SKILL.md Section 5 (Addressing PR Feedback):\n", workerSkill)
 	} else {

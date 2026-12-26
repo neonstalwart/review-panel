@@ -17,7 +17,7 @@ type WatchesFile struct {
 // WatchEntry tracks one PR watch and its feedback watermarks.
 type WatchEntry struct {
 	PR                  int     `json:"pr"`
-	Issue               int     `json:"issue"`
+	Issue               int     `json:"issue,omitempty"`
 	Branch              string  `json:"branch"`
 	Worktree            string  `json:"worktree"`
 	ConversationID      string  `json:"conversation_id"`
@@ -137,7 +137,7 @@ func RegisterWatch(watchesPath, repoDir, stateDir string, pr, issue int, worktre
 	if pr <= 0 {
 		return nil, fmt.Errorf("invalid pr number: %d", pr)
 	}
-	if issue <= 0 {
+	if issue < 0 {
 		return nil, fmt.Errorf("invalid issue number: %d", issue)
 	}
 	validWT, err := ValidateWorktreePath(repoDir, stateDir, worktree)
@@ -154,7 +154,11 @@ func RegisterWatch(watchesPath, repoDir, stateDir string, pr, issue int, worktre
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		branch = fmt.Sprintf("%sissue-%d", prefix, issue)
+		if issue > 0 {
+			branch = fmt.Sprintf("%sissue-%d", prefix, issue)
+		} else {
+			branch = fmt.Sprintf("%spr-%d", prefix, pr)
+		}
 	}
 
 	entry := &WatchEntry{

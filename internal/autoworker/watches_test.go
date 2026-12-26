@@ -1,6 +1,7 @@
 package autoworker
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,54 @@ func TestWatchesLoadSaveCompatibility(t *testing.T) {
 	// Custom stateDir isolates worktrees.
 	if _, err := RegisterWatch(watchesPath, dir, ".custom", 29, 29, ".review-panel/worktrees/issue-29", "", DefaultBranchPrefix, "conv-29"); err == nil {
 		t.Fatal("expected error for worktree outside custom stateDir")
+	}
+}
+
+func TestRegisterWatchStandalonePR(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, ".review-panel", "pr-watches.json")
+
+	// Standalone PR (issue == 0) with empty branch defaults to <prefix>pr-<pr>.
+	entry, err := RegisterWatch(watchesPath, dir, ".review-panel", 74, 0, ".review-panel/worktrees/pr-74", "", "bot/", "conv-74")
+	if err != nil {
+		t.Fatalf("RegisterWatch standalone default branch: %v", err)
+	}
+	if entry.Issue != 0 {
+		t.Fatalf("Issue = %d, want 0", entry.Issue)
+	}
+	if entry.Branch != "bot/pr-74" {
+		t.Fatalf("Branch = %q, want bot/pr-74", entry.Branch)
+	}
+
+	// Standalone PR with explicit branch preserves it.
+	entryExplicit, err := RegisterWatch(watchesPath, dir, ".review-panel", 75, 0, ".review-panel/worktrees/eval", "feat/eval-harness", DefaultBranchPrefix, "conv-75")
+	if err != nil {
+		t.Fatalf("RegisterWatch standalone explicit branch: %v", err)
+	}
+	if entryExplicit.Branch != "feat/eval-harness" {
+		t.Fatalf("Branch = %q, want feat/eval-harness", entryExplicit.Branch)
+	}
+
+	// Persisted JSON must omit "issue" when issue == 0.
+	raw, err := os.ReadFile(watchesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Watches map[string]map[string]any `json:"watches"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal watches json: %v", err)
+	}
+	for _, key := range []string{"74", "75"} {
+		if _, hasIssue := decoded.Watches[key]["issue"]; hasIssue {
+			t.Fatalf("expected issue key omitted from JSON for standalone PR %s, got %+v", key, decoded.Watches[key])
+		}
+	}
+
+	// Negative issue number is rejected.
+	if _, err := RegisterWatch(watchesPath, dir, ".review-panel", 76, -1, ".review-panel/worktrees/pr-76", "", DefaultBranchPrefix, "conv-76"); err == nil || !strings.Contains(err.Error(), "invalid issue number") {
+		t.Fatalf("expected invalid issue number error for negative issue, got %v", err)
 	}
 }
 
