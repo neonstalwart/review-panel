@@ -223,6 +223,23 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatalf("unexpected watcher config.env:\n%s", watchEnv)
 	}
 
+	// RenderPinnedConfigEnv writes GITHUB_APP_CLIENT_ID when configured on a GitHub App identity.
+	projWithApp := *proj
+	projWithApp.Identities.Reviewer = GitHubIdentityConfig{
+		ClientID:       "Iv23liDemoReviewer",
+		AppID:          "12345",
+		InstallationID: "67890",
+		PrivateKeyPath: "/tmp/reviewer.pem",
+		BotLogin:       "demo-reviewer[bot]",
+	}
+	appRevEnv, err := RenderPinnedConfigEnv(&projWithApp, RolePRReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(appRevEnv), `GITHUB_APP_CLIENT_ID="Iv23liDemoReviewer"`) || !strings.Contains(string(appRevEnv), `GITHUB_APP_ID="12345"`) {
+		t.Fatalf("expected GITHUB_APP_CLIENT_ID and GITHUB_APP_ID in reviewer config.env:\n%s", appRevEnv)
+	}
+
 	// Disabled role skipped on install.
 	proj.PRWatcher.Enabled = disabled
 	sidecarsDir := filepath.Join(t.TempDir(), "sidecars")

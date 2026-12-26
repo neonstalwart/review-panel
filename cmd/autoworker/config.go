@@ -97,6 +97,7 @@ func configuredBranchPrefix() (string, error) {
 
 func configuredGitHubIdentity() autoworker.GitHubIdentityConfig {
 	return autoworker.GitHubIdentityConfig{
+		ClientID:       strings.TrimSpace(os.Getenv("GITHUB_APP_CLIENT_ID")),
 		AppID:          strings.TrimSpace(os.Getenv("GITHUB_APP_ID")),
 		InstallationID: strings.TrimSpace(os.Getenv("GITHUB_APP_INSTALLATION_ID")),
 		PrivateKeyPath: strings.TrimSpace(os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH")),

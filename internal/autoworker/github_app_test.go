@@ -78,11 +78,49 @@ func TestGitHubIdentityConfigValidationAndKeyGuards(t *testing.T) {
 	if err := (GitHubIdentityConfig{AppID: "123"}).Validate(); err == nil {
 		t.Fatal("expected incomplete App config error")
 	}
-	if err := (GitHubIdentityConfig{AppID: "abc", InstallationID: "2", PrivateKeyPath: keyPath}).Validate(); err == nil {
+	if err := (GitHubIdentityConfig{ClientID: "Iv23liTest12345"}).Validate(); err == nil {
+		t.Fatal("expected incomplete ClientID App config error")
+	}
+	if err := (GitHubIdentityConfig{AppID: "abc", InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}).Validate(); err == nil {
 		t.Fatal("expected non-numeric app_id error")
+	}
+	if err := (GitHubIdentityConfig{ClientID: "Iv23liTest12345", AppID: "abc", InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}).Validate(); err == nil {
+		t.Fatal("expected invalid app_id error even when client_id is set")
+	}
+	for _, badClientID := range []string{"Iv23 bad", "Iv23\nfoo", "...", "Iv23/foo", strings.Repeat("a", 129)} {
+		if err := (GitHubIdentityConfig{ClientID: badClientID, InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}).Validate(); err == nil {
+			t.Errorf("expected invalid client_id %q error", badClientID)
+		}
 	}
 	if err := (GitHubIdentityConfig{AppID: "1", InstallationID: "2", PrivateKeyPath: keyPath, TokenEnv: "BOT_TOKEN"}).Validate(); err == nil {
 		t.Fatal("expected mutual exclusivity error")
+	}
+	if err := (GitHubIdentityConfig{ClientID: "Iv23liTest12345", InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]", TokenEnv: "BOT_TOKEN"}).Validate(); err == nil {
+		t.Fatal("expected mutual exclusivity error for client_id + token_env")
+	}
+	// Valid client_id-only, legacy app_id-only, and combined configs.
+	for _, validClientID := range []string{"Iv23liTest12345", "Iv1.1a2b3c4d5e6f7g8h"} {
+		cfg := GitHubIdentityConfig{ClientID: validClientID, InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("expected valid client_id %q, got %v", validClientID, err)
+		}
+		if got := cfg.JWTIssuer(); got != validClientID {
+			t.Errorf("JWTIssuer() = %q, want %q", got, validClientID)
+		}
+	}
+	bothCfg := GitHubIdentityConfig{ClientID: "Iv23liPreferred", AppID: "12345", InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}
+	if err := bothCfg.Validate(); err != nil {
+		t.Fatalf("expected valid combined client_id+app_id config, got %v", err)
+	}
+	if got := bothCfg.JWTIssuer(); got != "Iv23liPreferred" {
+		t.Fatalf("JWTIssuer() with both set = %q, want Iv23liPreferred", got)
+	}
+	appOnlyCfg := GitHubIdentityConfig{AppID: "12345", InstallationID: "2", PrivateKeyPath: keyPath, BotLogin: "app[bot]"}
+	if err := appOnlyCfg.Validate(); err != nil {
+		t.Fatalf("expected valid app_id-only config, got %v", err)
+	}
+	if got := appOnlyCfg.JWTIssuer(); got != "12345" {
+		t.Fatalf("JWTIssuer() app_id-only = %q, want 12345", got)
 	}
 	if err := (GitHubIdentityConfig{TokenEnv: "BAD-NAME"}).Validate(); err == nil {
 		t.Fatal("expected invalid token_env error")
@@ -154,10 +192,23 @@ func TestSignGitHubAppJWTAndResolveCredentials(t *testing.T) {
 	}
 
 	appCalls := 0
+	var lastJWTISS string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, "Bearer ") {
 			http.Error(w, "missing bearer", http.StatusUnauthorized)
 			return
+		}
+		tokParts := strings.Split(strings.TrimPrefix(auth, "Bearer "), ".")
+		if len(tokParts) == 3 {
+			if rawPayload, err := base64.RawURLEncoding.DecodeString(tokParts[1]); err == nil {
+				var c struct {
+					ISS string `json:"iss"`
+				}
+				if json.Unmarshal(rawPayload, &c) == nil {
+					lastJWTISS = c.ISS
+				}
+			}
 		}
 		switch r.URL.Path {
 		case "/app/installations/67890/access_tokens":
@@ -189,8 +240,47 @@ func TestSignGitHubAppJWTAndResolveCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveGitHubCredentials app: %v", err)
 	}
-	if creds.Token != "ghs_bot_token" || creds.ActorLogin != "review-panel-reviewer[bot]" || creds.Source != "github_app" || appCalls != 0 {
-		t.Fatalf("unexpected app credentials: %+v (appCalls=%d)", creds, appCalls)
+	if creds.Token != "ghs_bot_token" || creds.ActorLogin != "review-panel-reviewer[bot]" || creds.Source != "github_app" || appCalls != 0 || lastJWTISS != "12345" {
+		t.Fatalf("unexpected app credentials: %+v (appCalls=%d, iss=%q)", creds, appCalls, lastJWTISS)
+	}
+
+	// ClientID-only uses client_id as JWT iss claim.
+	lastJWTISS = ""
+	if _, err := ResolveGitHubCredentials(context.Background(), GitHubCredentialOptions{
+		Identity: GitHubIdentityConfig{
+			ClientID:       "Iv23liClientOnly",
+			InstallationID: "67890",
+			PrivateKeyPath: keyPath,
+			BotLogin:       "review-panel-reviewer[bot]",
+		},
+		BaseURL:    "http://github.test",
+		HTTPClient: newTestHTTPClient(handler),
+		Now:        func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("ResolveGitHubCredentials client_id-only: %v", err)
+	}
+	if lastJWTISS != "Iv23liClientOnly" {
+		t.Fatalf("client_id-only JWT iss = %q, want Iv23liClientOnly", lastJWTISS)
+	}
+
+	// When both ClientID and AppID are configured, ClientID takes precedence for JWT iss.
+	lastJWTISS = ""
+	if _, err := ResolveGitHubCredentials(context.Background(), GitHubCredentialOptions{
+		Identity: GitHubIdentityConfig{
+			ClientID:       "Iv23liPreferred",
+			AppID:          "12345",
+			InstallationID: "67890",
+			PrivateKeyPath: keyPath,
+			BotLogin:       "review-panel-reviewer[bot]",
+		},
+		BaseURL:    "http://github.test",
+		HTTPClient: newTestHTTPClient(handler),
+		Now:        func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("ResolveGitHubCredentials client_id+app_id: %v", err)
+	}
+	if lastJWTISS != "Iv23liPreferred" {
+		t.Fatalf("combined JWT iss = %q, want Iv23liPreferred", lastJWTISS)
 	}
 
 	// token_env path fails closed when unset, succeeds when set.

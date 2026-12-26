@@ -474,3 +474,20 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 		t.Fatalf("expected non-fatal tag warning, got %q", stderr.String())
 	}
 }
+
+func TestConfiguredGitHubIdentity(t *testing.T) {
+	t.Setenv("GITHUB_APP_CLIENT_ID", " Iv23liTestClient ")
+	t.Setenv("GITHUB_APP_ID", " 12345 ")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", " 67890 ")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", " /tmp/app.pem ")
+	t.Setenv("GITHUB_TOKEN_ENV", "")
+	t.Setenv("GITHUB_BOT_LOGIN", " demo[bot] ")
+
+	got := configuredGitHubIdentity()
+	if got.ClientID != "Iv23liTestClient" || got.AppID != "12345" || got.InstallationID != "67890" || got.PrivateKeyPath != "/tmp/app.pem" || got.BotLogin != "demo[bot]" {
+		t.Fatalf("configuredGitHubIdentity() = %+v", got)
+	}
+	if got.JWTIssuer() != "Iv23liTestClient" {
+		t.Fatalf("JWTIssuer() = %q, want Iv23liTestClient", got.JWTIssuer())
+	}
+}
