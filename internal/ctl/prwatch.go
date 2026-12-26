@@ -121,14 +121,15 @@ func SendAgentMessage(ctx context.Context, repoDir, agentAPIBin, model, convID, 
 
 // PollOptions configures PollWatches execution.
 type PollOptions struct {
-	WatchesPath     string
-	RepoDir         string
-	StateDir        string
-	AgentMarker     string
-	WorkerSkill     string
-	VerifyCmd       string
-	DryRun          bool
-	AllowedAuthors  []string
+	WatchesPath           string
+	RepoDir               string
+	StateDir              string
+	AgentMarker           string
+	LabelNeedsHumanReview string
+	WorkerSkill           string
+	VerifyCmd             string
+	DryRun                bool
+	AllowedAuthors        []string
 	GitHubFactory   func(context.Context) (PRWatchGitHubClient, error)
 	CheckQuota      func(context.Context) (*QuotaResult, error)
 	Archive         func(ctx context.Context, convID string) error
@@ -170,6 +171,10 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	agentMarker := strings.TrimSpace(opts.AgentMarker)
 	if agentMarker == "" {
 		agentMarker = DefaultAgentMarker
+	}
+	needsHumanLabel := strings.TrimSpace(opts.LabelNeedsHumanReview)
+	if needsHumanLabel == "" {
+		needsHumanLabel = DefaultLabelNeedsHumanReview
 	}
 	workerSkill := strings.TrimSpace(opts.WorkerSkill)
 	verifyCmd := strings.TrimSpace(opts.VerifyCmd)
@@ -295,6 +300,10 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			removedKeys[key] = w.ConversationID
 			delete(updatedEntries, key)
 			fmt.Fprintf(stdout, "pr-watch: PR #%d is %s; removed watch, cleaned up worktree, archived=%t.\n", w.PR, state, archived)
+			continue
+		}
+		if prInfo.HasLabel(needsHumanLabel) {
+			fmt.Fprintf(stdout, "pr-watch: PR #%d is labeled %s; skipping wakeup.\n", w.PR, needsHumanLabel)
 			continue
 		}
 

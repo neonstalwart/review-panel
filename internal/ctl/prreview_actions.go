@@ -16,6 +16,9 @@ import (
 // DefaultMaxReviewPayloadBytes caps review body and inline comments file reads.
 const DefaultMaxReviewPayloadBytes = 256 * 1024
 
+// maxStallReasonBytes caps the sanitized rationale embedded in stall PR comments.
+const maxStallReasonBytes = 1500
+
 // DefaultMergeMethod is the default GitHub merge method used by MergePR.
 const DefaultMergeMethod = "squash"
 
@@ -33,6 +36,7 @@ type PRMergeClient interface {
 
 // PRReviewStallClient is the GitHub subset required when escalating a stalled or oscillating review.
 type PRReviewStallClient interface {
+	GetPullRequest(ctx context.Context, prNum int) (*PullRequestInfo, error)
 	AddLabels(ctx context.Context, issueNum int, labels []string) error
 	ListIssueComments(ctx context.Context, prNum int) ([]Comment, error)
 	CreateIssueComment(ctx context.Context, issueNum int, body string) (*Comment, error)
@@ -93,6 +97,31 @@ func HasReviewerStallMarker(prefix, body, headSHA string) bool {
 	return false
 }
 
+func stripReviewerStallMarkersCompletely(prefix, s string) string {
+	re := reviewerStallMarkerRegexForPrefix(prefix)
+	for re.MatchString(s) {
+		s = re.ReplaceAllString(s, "")
+	}
+	return s
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	if maxBytes <= 3 {
+		return s[:maxBytes]
+	}
+	cut := maxBytes - 3
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut]) + "..."
+}
+
 // EscalateStalledPRReview applies the configured needs_human_review label and posts
 // a deduplicated PR comment explaining why automated review paused. Failures are
 // recorded as non-fatal warnings in the returned result so local state registration
@@ -103,11 +132,35 @@ func EscalateStalledPRReview(ctx context.Context, gh PRReviewStallClient, opts E
 	if err != nil || !IsReviewStalled(progress) || opts.PRNum <= 0 {
 		return res
 	}
+	headSHA := strings.TrimSpace(opts.HeadSHA)
+	if !commitSHARE.MatchString(headSHA) {
+		res.CommentWarning = fmt.Sprintf("invalid head-sha %q for stall escalation", opts.HeadSHA)
+		return res
+	}
 	label := strings.TrimSpace(opts.LabelNeedsHumanReview)
 	if label == "" {
 		label = DefaultLabelNeedsHumanReview
 	}
 	agentMarker, reviewerPrefix := resolveActionMarkers(opts.AgentMarker, opts.ReviewerMarkerPrefix)
+
+	pr, err := gh.GetPullRequest(ctx, opts.PRNum)
+	if err != nil {
+		res.LabelWarning = fmt.Sprintf("get PR #%d for stall escalation: %v", opts.PRNum, err)
+		return res
+	}
+	if pr.NormalizedState() != "OPEN" {
+		res.LabelWarning = fmt.Sprintf("skipping stall escalation for PR #%d: state is %s", opts.PRNum, pr.NormalizedState())
+		return res
+	}
+	if pr.Draft {
+		res.LabelWarning = fmt.Sprintf("skipping stall escalation for PR #%d: PR is a draft", opts.PRNum)
+		return res
+	}
+	allowedSet := buildAllowedAuthorSet(opts.AllowedAuthors)
+	if opts.RepoOwner != "" && !isTrustedRepoActor(pr.User.Login, pr.AuthorAssociation, opts.RepoOwner, allowedSet) {
+		res.LabelWarning = fmt.Sprintf("skipping stall escalation for PR #%d: untrusted author %q", opts.PRNum, pr.User.Login)
+		return res
+	}
 
 	if err := gh.AddLabels(ctx, opts.PRNum, []string{label}); err != nil {
 		res.LabelWarning = fmt.Sprintf("add %s label: %v", label, err)
@@ -120,23 +173,25 @@ func EscalateStalledPRReview(ctx context.Context, gh PRReviewStallClient, opts E
 		res.CommentWarning = fmt.Sprintf("list issue comments: %v", err)
 		return res
 	}
-	allowedSet := buildAllowedAuthorSet(opts.AllowedAuthors)
 	for _, c := range comments {
 		if opts.RepoOwner != "" && !isTrustedRepoActor(c.User.Login, c.AuthorAssociation, opts.RepoOwner, allowedSet) {
 			continue
 		}
-		if HasReviewerStallMarker(reviewerPrefix, c.Body, opts.HeadSHA) {
+		if HasReviewerStallMarker(reviewerPrefix, c.Body, headSHA) {
 			res.CommentSkipped = true
 			return res
 		}
 	}
 
-	shortSHA := strings.TrimSpace(opts.HeadSHA)
+	shortSHA := headSHA
 	if len(shortSHA) > 12 {
 		shortSHA = shortSHA[:12]
 	}
-	cleanReason := strings.TrimSpace(stripSubstringCompletely(reason, agentMarker))
-	stallMarker := FormatReviewerStallMarker(reviewerPrefix, opts.HeadSHA)
+	cleanReason := stripSubstringCompletely(reason, agentMarker)
+	cleanReason = stripReviewerMarkersCompletely(reviewerPrefix, cleanReason)
+	cleanReason = stripReviewerStallMarkersCompletely(reviewerPrefix, cleanReason)
+	cleanReason = truncateUTF8(strings.TrimSpace(cleanReason), maxStallReasonBytes)
+	stallMarker := FormatReviewerStallMarker(reviewerPrefix, headSHA)
 	body := fmt.Sprintf(
 		"Automated PR review paused (`%s` at round %d, `%s`): %s\n\nRemove the `%s` label once ready to resume automated reviews.\n\n%s\n%s",
 		progress, opts.Round, shortSHA, cleanReason, label, stallMarker, agentMarker,

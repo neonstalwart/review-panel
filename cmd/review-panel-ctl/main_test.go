@@ -578,10 +578,10 @@ func TestConfiguredGitHubIdentity(t *testing.T) {
 	}
 }
 
-func TestPRReviewRegisterProgressFlagsAndArtifactMode(t *testing.T) {
+func TestPRReviewRegisterProgressFlagsAndModes(t *testing.T) {
 	repoDir := t.TempDir()
-	reviewsPath := filepath.Join(repoDir, ".autoworker", "pr-reviews.json")
-	t.Setenv("AUTOWORKER_ALLOW_UNPINNED", "1")
+	reviewsPath := filepath.Join(repoDir, ".review-panel-ctl", "pr-reviews.json")
+	t.Setenv("REVIEW_PANEL_CTL_ALLOW_UNPINNED", "1")
 	t.Setenv("PR_REVIEW_MODE", "artifact")
 	t.Setenv("REVIEWS_FILE", reviewsPath)
 	t.Setenv("CONVERSATION_ID", "conv-35")
@@ -610,12 +610,35 @@ func TestPRReviewRegisterProgressFlagsAndArtifactMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runPRReviewRegisterCmd(stalled, artifact): %v", err)
 	}
-	rf, exists, err := autoworker.LoadReviews(reviewsPath)
+	rf, exists, err := ctl.LoadReviews(reviewsPath)
 	if err != nil || !exists {
 		t.Fatalf("LoadReviews = (%+v, %v, %v)", rf, exists, err)
 	}
 	entry := rf.Reviews["35"]
-	if entry == nil || entry.Progress != autoworker.ReviewProgressStalled || entry.ProgressReason != "same findings repeated" {
+	if entry == nil || entry.Progress != ctl.ReviewProgressStalled || entry.ProgressReason != "same findings repeated" {
 		t.Fatalf("unexpected saved review entry: %+v", entry)
+	}
+
+	// Auto mode persists state and treats GitHub client init failure as non-fatal.
+	t.Setenv("PR_REVIEW_MODE", "auto")
+	t.Setenv("GITHUB_REPOSITORY", "invalid/slug/extra")
+	err = runPRReviewRegisterCmd(context.Background(), []string{
+		"--repo", repoDir,
+		"--pr", "36",
+		"--head-sha", "def5678",
+		"--round", "4",
+		"--progress", "oscillating",
+		"--progress-reason", "churning between fixes",
+	})
+	if err != nil {
+		t.Fatalf("runPRReviewRegisterCmd(oscillating, auto, bad repo): expected non-fatal warning, got %v", err)
+	}
+	rfAuto, _, err := ctl.LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatalf("LoadReviews after auto fallback: %v", err)
+	}
+	entry36 := rfAuto.Reviews["36"]
+	if entry36 == nil || entry36.Progress != ctl.ReviewProgressOscillating || entry36.ProgressReason != "churning between fixes" {
+		t.Fatalf("unexpected saved review entry for PR #36: %+v", entry36)
 	}
 }

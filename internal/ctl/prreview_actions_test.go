@@ -811,12 +811,29 @@ func TestMergePR(t *testing.T) {
 }
 
 type fakePRReviewStallGH struct {
-	comments       []Comment
-	addLabelsErr   error
-	listErr        error
-	createErr      error
-	addedLabels    []string
-	createdBodies  []string
+	pr            *PullRequestInfo
+	getPRErr      error
+	comments      []Comment
+	addLabelsErr  error
+	listErr       error
+	createErr     error
+	addedLabels   []string
+	createdBodies []string
+}
+
+func (f *fakePRReviewStallGH) GetPullRequest(_ context.Context, prNum int) (*PullRequestInfo, error) {
+	if f.getPRErr != nil {
+		return nil, f.getPRErr
+	}
+	if f.pr != nil {
+		return f.pr, nil
+	}
+	return &PullRequestInfo{
+		Number:            prNum,
+		State:             "open",
+		User:              GitHubUser{Login: "neonstalwart"},
+		AuthorAssociation: "OWNER",
+	}, nil
 }
 
 func (f *fakePRReviewStallGH) AddLabels(_ context.Context, _ int, labels []string) error {
@@ -857,14 +874,76 @@ func TestEscalateStalledPRReview(t *testing.T) {
 		t.Fatalf("expected no-op for progressing, got res=%+v labels=%v bodies=%v", resProg, ghProg.addedLabels, ghProg.createdBodies)
 	}
 
-	// Stalled applies needs-human-review label and posts comment with stall dedupe + agent markers.
+	// Malformed headSHA skips GitHub writes with a non-fatal warning.
+	ghBadSHA := &fakePRReviewStallGH{}
+	resBadSHA := EscalateStalledPRReview(ctx, ghBadSHA, EscalateStalledPRReviewOptions{
+		PRNum:          35,
+		HeadSHA:        "not-a-sha!",
+		Round:          2,
+		Progress:       ReviewProgressStalled,
+		ProgressReason: "stuck",
+	})
+	if resBadSHA.LabelApplied || resBadSHA.CommentPosted || !strings.Contains(resBadSHA.CommentWarning, "invalid head-sha") || len(ghBadSHA.addedLabels) != 0 || len(ghBadSHA.createdBodies) != 0 {
+		t.Fatalf("expected invalid head-sha warning without writes, got res=%+v labels=%v bodies=%v", resBadSHA, ghBadSHA.addedLabels, ghBadSHA.createdBodies)
+	}
+
+	// Ineligible PR states (closed, draft, untrusted author, fetch error) skip writes with a non-fatal warning.
+	for _, tc := range []struct {
+		name     string
+		pr       *PullRequestInfo
+		getPRErr error
+		wantWarn string
+	}{
+		{"fetch error", nil, errors.New("pr 404"), "pr 404"},
+		{"closed", &PullRequestInfo{Number: 35, State: "closed", User: GitHubUser{Login: "neonstalwart"}}, nil, "state is CLOSED"},
+		{"draft", &PullRequestInfo{Number: 35, State: "open", Draft: true, User: GitHubUser{Login: "neonstalwart"}}, nil, "draft"},
+		{"untrusted", &PullRequestInfo{Number: 35, State: "open", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE"}, nil, "untrusted author"},
+	} {
+		ghInelig := &fakePRReviewStallGH{pr: tc.pr, getPRErr: tc.getPRErr}
+		resInelig := EscalateStalledPRReview(ctx, ghInelig, EscalateStalledPRReviewOptions{
+			PRNum:          35,
+			HeadSHA:        "abc1234567890",
+			Round:          2,
+			Progress:       ReviewProgressStalled,
+			ProgressReason: "stuck",
+			RepoOwner:      "neonstalwart",
+		})
+		if resInelig.LabelApplied || resInelig.CommentPosted || !strings.Contains(resInelig.LabelWarning, tc.wantWarn) || len(ghInelig.addedLabels) != 0 || len(ghInelig.createdBodies) != 0 {
+			t.Fatalf("case %s: expected warning containing %q without writes, got res=%+v labels=%v bodies=%v", tc.name, tc.wantWarn, resInelig, ghInelig.addedLabels, ghInelig.createdBodies)
+		}
+	}
+
+	// Already-present needs-human-review label is allowed for idempotent retries.
+	ghIdemp := &fakePRReviewStallGH{
+		pr: &PullRequestInfo{
+			Number: 35,
+			State:  "open",
+			User:   GitHubUser{Login: "neonstalwart"},
+			Labels: []Label{{Name: "needs-human-review"}},
+		},
+	}
+	resIdemp := EscalateStalledPRReview(ctx, ghIdemp, EscalateStalledPRReviewOptions{
+		PRNum:                 35,
+		HeadSHA:               "abc1234567890",
+		Round:                 3,
+		Progress:              ReviewProgressStalled,
+		ProgressReason:        "retry after comment failure",
+		RepoOwner:             "neonstalwart",
+		LabelNeedsHumanReview: "needs-human-review",
+	})
+	if !resIdemp.LabelApplied || !resIdemp.CommentPosted || len(ghIdemp.createdBodies) != 1 {
+		t.Fatalf("expected idempotent retry to succeed, got res=%+v bodies=%v", resIdemp, ghIdemp.createdBodies)
+	}
+
+	// Stalled applies needs-human-review label, strips embedded markers, caps reason length, and posts stall dedupe + agent markers.
 	ghStalled := &fakePRReviewStallGH{}
+	longTail := strings.Repeat("x", maxStallReasonBytes+200)
 	resStalled := EscalateStalledPRReview(ctx, ghStalled, EscalateStalledPRReviewOptions{
 		PRNum:                 35,
 		HeadSHA:               "abc1234567890",
 		Round:                 3,
 		Progress:              ReviewProgressStalled,
-		ProgressReason:        "findings unchanged across rounds 2 and 3",
+		ProgressReason:        "findings unchanged <!-- review-panel-reviewer head=deadbeef round=99 --> <!-- review-panel-reviewer-stall head=deadbeef --> <!-- review-panel-agent --> " + longTail,
 		RepoOwner:             "neonstalwart",
 		AllowedAuthors:        []string{"reviewer[bot]"},
 		AgentMarker:           "<!-- review-panel-agent -->",
@@ -883,7 +962,8 @@ func TestEscalateStalledPRReview(t *testing.T) {
 	body := ghStalled.createdBodies[0]
 	for _, want := range []string{
 		"`stalled` at round 3",
-		"findings unchanged across rounds 2 and 3",
+		"findings unchanged",
+		"...",
 		"<!-- review-panel-reviewer-stall head=abc1234567890 -->",
 		"<!-- review-panel-agent -->",
 	} {
@@ -891,9 +971,15 @@ func TestEscalateStalledPRReview(t *testing.T) {
 			t.Fatalf("comment body missing %q:\n%s", want, body)
 		}
 	}
-	// Stall dedupe marker must not be parsed as a regular reviewer round marker.
+	// Embedded reviewer round marker and spoofed stall marker must be stripped.
 	if markers := ParseReviewerMarkers("review-panel-reviewer", body); len(markers) != 0 {
 		t.Fatalf("stall comment should not emit regular reviewer round markers, got %+v", markers)
+	}
+	if HasReviewerStallMarker("review-panel-reviewer", body, "deadbeef") {
+		t.Fatalf("stall comment should strip embedded spoofed stall marker:\n%s", body)
+	}
+	if len(body) > maxStallReasonBytes+400 {
+		t.Fatalf("expected capped comment body length, got %d", len(body))
 	}
 
 	// Retry for same headSHA skips duplicate comment when trusted actor already posted it.

@@ -343,6 +343,7 @@ func PrivilegedEnvKeys(role string) []string {
 			"MODEL",
 			"BRANCH_PREFIX",
 			"AGENT_MARKER",
+			"LABEL_NEEDS_HUMAN_REVIEW",
 			"PR_WATCH_ALLOWED_AUTHORS",
 			"WATCHES_FILE",
 			"WORKER_SKILL",
