@@ -146,7 +146,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"$REVIEW_PANEL_CTL_BIN",
 		"standalone final tool call",
 		"allowlist only `<binary> lifecycle`",
-		"⏳", "❓", "✋", "🔴", "⚠️", "🟡", "🟢", "✅",
+		"👤", "⏳", "❓", "✋", "🔴", "⚠️", "🟡", "🟢", "✅",
 		"review-panel", "review-panel:manual", "review-panel:auto",
 		"--archive-sweep", "--project-id <id>", "ask_question", "❓ Question", "--state clarify", "Published",
 		"annotations.tags", "metadata.tags", "no CLI override flag",

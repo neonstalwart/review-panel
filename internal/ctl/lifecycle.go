@@ -15,11 +15,13 @@ const (
 	TagReviewPanelManual = "review-panel:manual"
 	TagReviewPanelAuto   = "review-panel:auto"
 
+	LifecycleManualOriginEmoji = "👤"
+
 	maxArchiveSweepPages = 50
 )
 
 var (
-	lifecyclePrefixRE       = regexp.MustCompile(`^(?:\s*(?:⏳|❓|✋|🔴|🟡|🟢|✅|\x{26a0}\x{fe0f}?))+\s*`)
+	lifecyclePrefixRE       = regexp.MustCompile(`^(?:\s*(?:👤|⏳|❓|✋|🔴|🟡|🟢|✅|\x{26a0}\x{fe0f}?))+\s*`)
 	lifecycleSinglePrefixRE = regexp.MustCompile(`(?:⏳|❓|✋|🔴|🟡|🟢|✅|\x{26a0}\x{fe0f}?)`)
 	lifecycleCtrlRE         = regexp.MustCompile(`[\x00-\x1f\x7f]+`)
 
@@ -151,6 +153,19 @@ func ParseLifecycleStateArgs(rawStates []string) (string, error) {
 		return "", fmt.Errorf("--state requires at least one non-empty state")
 	}
 	return ResolveLifecyclePrecedence(tokens)
+}
+
+// FormatLifecyclePrefix returns the leading title prefix for targetState and origin:
+// "👤 <emoji>" for manual conversations and "<emoji>" for auto conversations.
+func FormatLifecyclePrefix(targetState, origin string) string {
+	emoji := LifecycleStateEmoji[targetState]
+	if emoji == "" {
+		return ""
+	}
+	if origin == "manual" {
+		return LifecycleManualOriginEmoji + " " + emoji
+	}
+	return emoji
 }
 
 // ResolveBaseTitle returns the first non-empty candidate after stripping control chars and leading prefixes.
@@ -559,13 +574,12 @@ func syncConversationLifecycle(
 	curTitle := info.Annotations.Title
 	summary := info.State.Summary
 	base := ResolveBaseTitle(curTitle, summary, opts.FallbackTitle)
-	emoji := LifecycleStateEmoji[targetState]
-	newTitle := ""
-	if base != "" {
-		newTitle = emoji + " " + base
-	}
-
 	mergedTags, origin, tagsChanged := MergeLifecycleTagsWithOrigin(info.Metadata.Tags, info.Annotations.Tags, opts.Origin)
+	prefix := FormatLifecyclePrefix(targetState, origin)
+	newTitle := ""
+	if base != "" && prefix != "" {
+		newTitle = prefix + " " + base
+	}
 
 	synthetic := *info
 	synthetic.Annotations.Tags = mergedTags
@@ -593,7 +607,7 @@ func syncConversationLifecycle(
 
 	res.ConversationID = convID
 	res.State = targetState
-	res.Prefix = emoji
+	res.Prefix = prefix
 	res.Origin = origin
 	res.Annotations = patch
 	if newTitle != "" {

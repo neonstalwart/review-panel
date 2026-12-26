@@ -9,9 +9,11 @@ Centralized protocol for tracking live `review-panel` workflow state, origin tag
 - **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `review-panel-ctl lifecycle` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
 - **Permission scope:** When configuring sidecar or agent `access_grants`, allowlist only `<binary> lifecycle` (never the bare `review-panel-ctl` binary, which exposes broader subcommands).
 
-## Single-Slot Prefix Precedence
+## Title Prefix Format & Precedence
 
-Every review conversation carries at most **one** leading lifecycle indicator prefix (updated in place without stacking or clobbering unrelated emojis or base titles). Precedence top-to-bottom:
+- **`review-panel:manual` conversations** use a two-slot leading prefix: `👤 <state-icon> <base-title>` (e.g., `👤 🟡 Review PR #42`) so interactive review chats stand out in the Antigravity sidebar.
+- **`review-panel:auto` conversations** use a single-slot leading prefix: `<state-icon> <base-title>` (e.g., `🟡 Review PR #42`).
+- Every review conversation carries at most **one** lifecycle state indicator (updated in place without stacking, duplicating `👤`, or clobbering unrelated emojis or base titles). Precedence top-to-bottom:
 
 | Precedence | Canonical `--state` | Prefix | Meaning / Trigger | Auto-Archive Eligible? |
 | :--- | :--- | :--- | :--- | :--- |

@@ -37,6 +37,10 @@
     { "title": "  🟡  ✅ Stacked PR #10", "want": "warning" },
     { "title": "⏳ ❓ ✋ PR", "want": "running" },
     { "title": "\n\t ⚠  Review PR #12", "want": "degraded" },
+    { "title": "👤 🟡 Review PR #13", "want": "warning" },
+    { "title": "👤 ✅ Review PR #14", "want": "done" },
+    { "title": "👤 🔴 🟢 Stacked PR #15", "want": "caution" },
+    { "title": "👤 Plain title", "want": "" },
     { "title": "🚀 Review PR #11 🔴", "want": "" },
     { "title": "Plain title", "want": "" },
     { "title": "", "want": "" }
@@ -194,6 +198,16 @@
         "id": "conv-8",
         "metadata": { "tags": [] },
         "annotations": { "title": "✅ PR #8", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "manual two-slot prefix blocked",
+      "conv": {
+        "id": "conv-8b",
+        "metadata": { "tags": [] },
+        "annotations": { "title": "👤 ✅ PR #8b", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
