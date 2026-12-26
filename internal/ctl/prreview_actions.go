@@ -404,7 +404,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 
 	deprecationWarn := ReviewModeDeprecationWarning(mode)
 	var replacedPendingID int64
-	if mode == "draft" {
+	if mode == "draft" && !opts.ConfirmInteractive {
 		reviews, err := gh.ListPullReviews(ctx, opts.PRNum)
 		if err != nil {
 			return nil, err
@@ -429,7 +429,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 	}
 
 	event := ""
-	if mode == "auto" || (mode == "artifact" && opts.ConfirmInteractive) {
+	if mode == "auto" || opts.ConfirmInteractive {
 		event = resolveReviewEvent(authLogin, pr.User.Login, verdict)
 	}
 
