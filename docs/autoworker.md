@@ -40,13 +40,123 @@ Calendar blackout gating is **off by default** (`blackout.enabled: false`). When
 
 ## Optional GitHub App Bot Identities
 
-Each project may configure separate `identities.builder` and `identities.reviewer` blocks:
+Each project may configure separate `identities.builder` and `identities.reviewer` blocks in `~/.config/autoworker/projects.json` (`identities` is a privileged key and is rejected in repo-local `.autoworker.json`):
 
-- **GitHub App (`app_id`, `installation_id`, `private_key_path`, `bot_login` — all required):** Mints short-lived RS256 JWTs and installation access tokens using pure Go stdlib (`crypto/rsa`). Private keys are opened with `O_NOFOLLOW` and must be owner-only (`0600`/`0400`). `bot_login` (e.g. `my-app[bot]`) is required so `gate`, `pr-watch`, and `pr-reviewer` all trust bot-authored PRs, drafts, markers, and reviews without extra `GET /app` calls.
+- **GitHub App (`app_id`, `installation_id`, `private_key_path`, `bot_login` — all required):** Mints short-lived RS256 JWTs (9-minute TTL) and installation access tokens (`POST /app/installations/{installation_id}/access_tokens`) using pure Go stdlib (`crypto/rsa`). Private keys are opened with `O_NOFOLLOW`, must be regular non-symlink files `<= 64 KiB`, and must be owner-only (`0600` or `0400`). `bot_login` (e.g. `my-app[bot]`) is required so `gate`, `pr-watch`, and `pr-reviewer` all trust bot-authored PRs, drafts, markers, and reviews without extra `GET /app` calls.
 - **Explicit token env var (`token_env`, optional `bot_login`):** Reads a pre-injected token from the named env var (fails closed if unset).
 - **Default fallback:** Uses `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` and falls back to `GET /user` with self-authored HTTP-422 guards (`PENDING` in `draft` mode, `COMMENT` in `auto`/publish mode).
 
-When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compare against the PR author without requiring `GET /user` (allowing distinct `builder[bot]` / `reviewer[bot]` `APPROVE` and `REQUEST_CHANGES` reviews). Configured `identities.{builder,reviewer}.bot_login` entries (and the resolved reviewer actor on `submit`/`publish`) are automatically added to the trusted-author allowlist so `author_association: "NONE"` bot actors are accepted. Note: `identities.builder` authenticates `autoworker gate` and `pr-watch` API calls; launched worker LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected.
+When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compare against the PR author without requiring `GET /user` (allowing distinct `builder[bot]` / `reviewer[bot]` `APPROVE` and `REQUEST_CHANGES` reviews). Configured `identities.{builder,reviewer}.bot_login` entries (and the resolved reviewer actor on `submit`/`publish`) are automatically added to the trusted-author allowlist so `author_association: "NONE"` bot actors are accepted.
+
+**Multi-project reuse & local git authorship:**
+- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `app_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry.
+- **Local git commit authorship unchanged:** GitHub App identities only authenticate `autoworker` REST API calls (`gate`, `pr-watch`, `pr-review-*`). Local git commits created by `issue-worker` continue to use your configured `git config user.name` and `user.email`, and `git push` continues to use your local git/SSH credentials unless you separately inject an HTTPS token.
+
+### Step-by-Step GitHub App Setup
+
+1. **Create two GitHub Apps** (one builder, one reviewer) at **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
+   - **GitHub App name:** Must be globally unique across GitHub (e.g. `<handle>-autoworker-builder` and `<handle>-autoworker-reviewer`). The resulting `bot_login` is `<app-slug>[bot]` (shown in `https://github.com/apps/<app-slug>`).
+   - **Homepage URL:** Any valid URL (e.g. your repository URL).
+   - **Identifying and authorizing users (Callback URL):** Leave blank / disabled (no OAuth user flow).
+   - **Webhook:** Uncheck **Active** (no webhook URL or secret required; `autoworker` polls).
+   - **Repository permissions:** Set the least-privilege permissions from the [Endpoint-Verified Permissions Matrix](#endpoint-verified-permissions-matrix) below.
+   - **Where can this GitHub App be installed?:** Select **Only on this account**.
+
+2. **Generate and secure `.pem` private keys:**
+   On each app's **General** page, click **Generate a private key** (RSA PKCS#1 or PKCS#8 PEM). Move both keys into an owner-only directory as regular, non-symlink `0600` files:
+   ```bash
+   mkdir -p ~/.config/autoworker/keys
+   chmod 700 ~/.config/autoworker/keys
+   mv ~/Downloads/<builder-app>.*.private-key.pem ~/.config/autoworker/keys/builder.pem
+   mv ~/Downloads/<reviewer-app>.*.private-key.pem ~/.config/autoworker/keys/reviewer.pem
+   chmod 600 ~/.config/autoworker/keys/builder.pem ~/.config/autoworker/keys/reviewer.pem
+   ```
+
+3. **Install both apps on target repositories:**
+   On each app's **Install App** tab, click **Install** for your account, select **Only select repositories** (least-privilege), and choose every repository managed by `autoworker`. When onboarding a new project later, add that repository to the existing installation instead of creating new apps.
+
+4. **Read `app_id`, `installation_id`, and `bot_login`:**
+   - **`app_id`:** Positive integer labeled **App ID** on the app's **General** settings page.
+   - **`installation_id`:** Positive integer in the installation configuration URL: `https://github.com/settings/installations/<installation_id>` (also accessible via **Settings → Applications → Installed GitHub Apps → Configure**).
+   - **`bot_login`:** `<app-slug>[bot]` (exact slug from `https://github.com/apps/<app-slug>`, with `[bot]` suffix).
+
+5. **Configure `~/.config/autoworker/projects.json`:**
+   Add an `identities` block to each project entry (`~/` in `private_key_path` is expanded at resolve/install time and pinned as an absolute path in each sidecar's `0600` `config.env`):
+   ```json
+   "identities": {
+     "builder": {
+       "app_id": "123456",
+       "installation_id": "98765432",
+       "private_key_path": "~/.config/autoworker/keys/builder.pem",
+       "bot_login": "<handle>-autoworker-builder[bot]"
+     },
+     "reviewer": {
+       "app_id": "234567",
+       "installation_id": "87654321",
+       "private_key_path": "~/.config/autoworker/keys/reviewer.pem",
+       "bot_login": "<handle>-autoworker-reviewer[bot]"
+     }
+   }
+   ```
+   `autoworker install` pins `identities.builder` into `<project>-issue-worker/config.env` and `<project>-pr-watcher/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
+
+### Endpoint-Verified Permissions Matrix
+
+#### Required by Unattended `autoworker` CLI
+
+Every permission below corresponds to the exact REST endpoints called in `internal/autoworker/github.go`:
+
+| Repository Permission | Builder (`identities.builder`) | Reviewer (`identities.reviewer`) | Verified Endpoints & `autoworker` Commands |
+| :--- | :--- | :--- | :--- |
+| **Metadata** | Read-only *(automatic)* | Read-only *(automatic)* | Required automatically by GitHub Apps when any repo permission is enabled. |
+| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`); `GET /issues/{n}/comments` (`pr-watch poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
+| **Pull requests** | **Read-only** | **Read and write** | Builder: `GET /pulls` (`gate`); `GET /pulls/{n}`, `GET /pulls/{n}/reviews`, `GET /pulls/{n}/comments` (`pr-watch poll`). Reviewer: `GET /pulls`, `GET /pulls/{n}`, `GET /pulls/{n}/reviews` (`pr-review-gate`, `pr-review-*`); `GET /pulls/{n}/reviews/{id}/comments`, `POST /pulls/{n}/reviews`, `DELETE /pulls/{n}/reviews/{id}`, `POST /pulls/{n}/reviews/{id}/events` (`pr-review-submit`, `pr-review-publish`); `GET /pulls/{n}/files`, `PUT /pulls/{n}/merge` (`pr-review-merge`). |
+| **Checks** | **Read-only** | **Read-only** | `GET /commits/{sha}/check-runs` — Builder (`pr-watch poll` failed CI detection) and Reviewer (`pr-review-merge` check gate). |
+| **Commit statuses** | **Read-only** | **Read-only** | `GET /commits/{sha}/status` — Builder (`pr-watch poll` legacy status checks) and Reviewer (`pr-review-merge` status gate). |
+| **Contents** | **No access** | **No access** *(or **Read and write** only for `pr-review-merge`)* | Unattended `artifact`/`draft`/`auto` review flows do not need `Contents`. Required as **Read and write** only when running interactive `pr-review-merge` (merging writes to the base branch, and `--delete-branch` calls `DELETE /git/refs/heads/{branch}`). |
+| **Actions** | **No access** | **No access** | Neither role calls `/actions/*`; CI check inspection uses the Checks and Commit statuses endpoints above. |
+
+#### Optional Additions for Interactive / LLM Worker Conversations
+
+By default, `identities.builder` authenticates `autoworker gate` and `pr-watch` API calls only; launched worker LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
+
+| Repository Permission | Level | Purpose in Worker Conversations |
+| :--- | :--- | :--- |
+| **Issues** | **Read and write** | `gh issue edit` (adding/removing `agent:in-progress` and `agent:pr-ready`) and `gh issue comment` (blocker comments). |
+| **Pull requests** | **Read and write** | `gh pr create` and `gh pr comment`. |
+| **Contents** | **Read and write** | Only if pushing `auto/issue-*` branches over HTTPS with the builder token (not needed when pushing via local SSH keys). |
+
+### Validation, Multi-Project Deploy & Live Token-Mint Verification
+
+Run build and deployment commands from a clean `main` checkout (never from a worktree or unmerged branch):
+
+1. **Build and validate the registry:**
+   ```bash
+   go build -o bin/autoworker ./cmd/autoworker
+   ./bin/autoworker project validate
+   ```
+   `project validate` checks registry permissions (`0600`, non-symlink), JSON schema, positive-integer `app_id` / `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`).
+
+2. **Preview and deploy across all projects:**
+   ```bash
+   ./bin/autoworker install-all --dry-run
+   ./bin/autoworker install-all
+   ```
+   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
+
+3. **Verify live token minting (zero-mutation dry runs):**
+   Exercise each installed sidecar against GitHub to confirm `O_NOFOLLOW`/`0600` key loading, RS256 JWT signing, installation token exchange (`POST /app/installations/{id}/access_tokens`), and repository API permissions without mutating GitHub state or launching an LLM conversation:
+   ```bash
+   # Builder identity (mints builder installation token and queries issues/PRs; /usr/bin/true is a no-op)
+   ~/.gemini/config/sidecars/<project>-issue-worker/autoworker gate --repo <repo-dir> -- /usr/bin/true
+
+   # Reviewer identity (mints reviewer installation token and queries open PRs/reviews in dry-run mode)
+   PR_REVIEW_DRY_RUN=1 ~/.gemini/config/sidecars/<project>-pr-reviewer/autoworker pr-review-gate --repo <repo-dir> -- /usr/bin/true
+   ```
+   A clean exit (`0`) with normal `gate:` / `pr-review-gate:` status output confirms live token minting and repo permissions are working. If verification fails:
+   - `private key: ...` → ensure the `.pem` file is a non-symlink regular file owned by you with `chmod 600`.
+   - `HTTP 401` on `/access_tokens` → recheck `app_id` and that the `.pem` matches that app (and system clock skew).
+   - `HTTP 403` or `HTTP 404` on `/repos/...` → confirm the app is installed on the target repository (`installation_id`) with the permissions in the table above.
 
 ## CLI Usage
 
