@@ -129,7 +129,7 @@ func MergeLifecycleTags(metadataTags, annotationTags []string, requestedOrigin s
 
 // IsAutoArchiveEligible reports whether info may be auto-archived by a sweep:
 // unarchived, unpinned, unstarred, not actively running/cancelling, tagged
-// review-panel:auto (and not review-panel:manual), with leading prefix clean or done.
+// review-panel:auto (and not review-panel:manual), with leading prefix done.
 func IsAutoArchiveEligible(info *ConversationInfo) bool {
 	if info == nil {
 		return false
@@ -144,12 +144,7 @@ func IsAutoArchiveEligible(info *ConversationInfo) bool {
 	if !HasLifecycleTag(info, TagReviewPanelAuto) || HasLifecycleTag(info, TagReviewPanelManual) {
 		return false
 	}
-	switch ExtractLeadingLifecycleState(info.Annotations.Title) {
-	case "clean", "done":
-		return true
-	default:
-		return false
-	}
+	return ExtractLeadingLifecycleState(info.Annotations.Title) == "done"
 }
 
 // ArchiveSweepOptions configures SweepAutoArchiveConversations.

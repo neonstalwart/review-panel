@@ -83,7 +83,7 @@ STATE_ALIASES: Dict[str, str] = {
     "✅": "done",
 }
 
-ARCHIVABLE_STATES = frozenset({"clean", "done"})
+ARCHIVABLE_STATES = frozenset({"done"})
 ACTIVE_RUN_STATES = frozenset({"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"})
 
 TAG_ROOT = "review-panel"
@@ -220,7 +220,7 @@ def is_auto_archive_eligible(
     effective_state: Optional[str] = None,
     check_run_state: bool = True,
 ) -> bool:
-    """Return True only for unpinned, unstarred, non-manual review-panel:auto clean/done conversations."""
+    """Return True only for unpinned, unstarred, non-manual review-panel:auto done conversations."""
     if not isinstance(conv, dict):
         return False
     annotations = conv.get("annotations") if isinstance(conv.get("annotations"), dict) else {}
@@ -520,7 +520,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--archive-sweep",
         action="store_true",
-        help="Sweep idle unpinned unstarred review-panel:auto conversations in clean/done state.",
+        help="Sweep idle unpinned unstarred review-panel:auto conversations in done state.",
     )
     parser.add_argument(
         "--project-id",

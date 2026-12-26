@@ -234,7 +234,7 @@ flowchart LR
 
 All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and [conversation-lifecycle.py](../scripts/conversation-lifecycle.py).
 
-- **When to run:** Immediately **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` creating a `PENDING` draft review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate clean artifact does not prematurely archive the conversation.
+- **When to run:** As a standalone final tool call **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (never in parallel with artifact edits; Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` creating a `PENDING` draft review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate `done` update does not prematurely archive the conversation.
 - **Banner-to-state mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above):
 
 | Priority | Banner Tier | `--state` | Prefix |
@@ -242,8 +242,8 @@ All `ConversationService` operations (single-slot prefix precedence, origin tagg
 | 1 | `🔴 Caution banner` | `caution` | `🔴` |
 | 2 | `🟣 Important banner` | `degraded` | `⚠️` |
 | 3 | `🟡 Warning banner` | `warning` | `🟡` |
-| 4 | `🟢 Tip banner` (0 unresolved findings, complete panel) | `clean` | `🟢` |
-| 5 | All findings `Resolved`/`Dismissed` after `iterate`/`publish` (0 unresolved risk) | `done` | `✅` |
+| 4 | `🟢 Tip banner` (0 unresolved findings, complete panel — ready to approve/merge; stays open) | `clean` | `🟢` |
+| 5 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
 
 - Reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` awaiting author fixes) stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`) rather than transitioning to `done` (`✅`).
 - Invoke:

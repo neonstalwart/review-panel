@@ -11,7 +11,6 @@
       "done"
     ],
     "archivable_states": [
-      "clean",
       "done"
     ],
     "tags": {
@@ -110,11 +109,21 @@
   ],
   "auto_archive_eligible_cases": [
     {
-      "name": "meta auto clean idle",
+      "name": "meta auto clean idle stays open",
       "conv": {
         "id": "conv-1",
         "metadata": { "tags": ["review-panel:auto"] },
         "annotations": { "title": "🟢 PR #1", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "meta auto done idle",
+      "conv": {
+        "id": "conv-1b",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "✅ PR #1b", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": true
@@ -134,7 +143,7 @@
       "conv": {
         "id": "conv-3",
         "metadata": { "tags": ["review-panel:auto"] },
-        "annotations": { "title": "🟢 PR #3", "tags": [], "pinned": false, "starred": false, "archived": true },
+        "annotations": { "title": "✅ PR #3", "tags": [], "pinned": false, "starred": false, "archived": true },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -144,7 +153,7 @@
       "conv": {
         "id": "conv-4",
         "metadata": { "tags": ["review-panel:auto"] },
-        "annotations": { "title": "🟢 PR #4", "tags": [], "pinned": true, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #4", "tags": [], "pinned": true, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -164,7 +173,7 @@
       "conv": {
         "id": "conv-6",
         "metadata": { "tags": ["review-panel:auto"] },
-        "annotations": { "title": "🟢 PR #6", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #6", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_RUNNING" }
       },
       "want": false
@@ -184,7 +193,7 @@
       "conv": {
         "id": "conv-8",
         "metadata": { "tags": [] },
-        "annotations": { "title": "🟢 PR #8", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #8", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -194,7 +203,7 @@
       "conv": {
         "id": "conv-9",
         "metadata": { "tags": ["review-panel:auto"] },
-        "annotations": { "title": "🟢 PR #9", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #9", "tags": ["review-panel:manual"], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -204,7 +213,7 @@
       "conv": {
         "id": "conv-10",
         "metadata": { "tags": ["review-panel"] },
-        "annotations": { "title": "🟢 PR #10", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #10", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -214,7 +223,7 @@
       "conv": {
         "id": "conv-11",
         "metadata": { "tags": [] },
-        "annotations": { "title": "🟢 PR #11", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "✅ PR #11", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
@@ -280,11 +289,11 @@
       "want": false
     },
     {
-      "name": "stacked caution+clean blocked",
+      "name": "stacked caution+done blocked",
       "conv": {
         "id": "conv-18",
         "metadata": { "tags": ["review-panel:auto"] },
-        "annotations": { "title": "🔴 🟢 PR #18", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "annotations": { "title": "🔴 ✅ PR #18", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false
