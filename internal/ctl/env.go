@@ -29,7 +29,7 @@ var (
 const (
 	DefaultMinQuota5H            = 0.25
 	DefaultMinQuotaWeekly        = 0.20
-	DefaultMaxReviewRounds       = 5
+	DefaultMaxReviewRounds       = 10
 	DefaultMaxPendingReviews     = 0
 	DefaultMaxOpenAgentPRs       = 8
 	DefaultReviewMode            = "artifact"

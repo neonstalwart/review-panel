@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 )
@@ -28,6 +29,124 @@ type PRMergeClient interface {
 	MergePullRequest(ctx context.Context, prNum int, req MergePullRequestRequest) (*MergePullRequestResponse, error)
 	DeleteBranch(ctx context.Context, branch string) error
 	RemoveLabel(ctx context.Context, issueNum int, label string) error
+}
+
+// PRReviewStallClient is the GitHub subset required when escalating a stalled or oscillating review.
+type PRReviewStallClient interface {
+	AddLabels(ctx context.Context, issueNum int, labels []string) error
+	ListIssueComments(ctx context.Context, prNum int) ([]Comment, error)
+	CreateIssueComment(ctx context.Context, issueNum int, body string) (*Comment, error)
+}
+
+// EscalateStalledPRReviewOptions configures EscalateStalledPRReview.
+type EscalateStalledPRReviewOptions struct {
+	PRNum                 int
+	HeadSHA               string
+	Round                 int
+	Progress              string
+	ProgressReason        string
+	RepoOwner             string
+	AllowedAuthors        []string
+	AgentMarker           string
+	ReviewerMarkerPrefix  string
+	LabelNeedsHumanReview string
+}
+
+// EscalateStalledPRReviewResult reports non-fatal outcomes of applying the label and posting the stall comment.
+type EscalateStalledPRReviewResult struct {
+	LabelApplied   bool
+	LabelWarning   string
+	CommentPosted  bool
+	CommentSkipped bool
+	CommentWarning string
+}
+
+func reviewerStallMarkerRegexForPrefix(prefix string) *regexp.Regexp {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = DefaultReviewerMarkerPrefix
+	}
+	return regexp.MustCompile(`<!--\s*` + regexp.QuoteMeta(p) + `-stall\s+head=([A-Za-z0-9._-]+)\s*-->`)
+}
+
+// FormatReviewerStallMarker emits a stall comment deduplication marker using prefix (or DefaultReviewerMarkerPrefix).
+func FormatReviewerStallMarker(prefix, headSHA string) string {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = DefaultReviewerMarkerPrefix
+	}
+	return fmt.Sprintf("<!-- %s-stall head=%s -->", p, strings.TrimSpace(headSHA))
+}
+
+// HasReviewerStallMarker reports whether body contains a stall dedupe marker matching headSHA.
+func HasReviewerStallMarker(prefix, body, headSHA string) bool {
+	sha := strings.TrimSpace(headSHA)
+	if sha == "" {
+		return false
+	}
+	re := reviewerStallMarkerRegexForPrefix(prefix)
+	for _, m := range re.FindAllStringSubmatch(body, -1) {
+		if strings.EqualFold(m[1], sha) {
+			return true
+		}
+	}
+	return false
+}
+
+// EscalateStalledPRReview applies the configured needs_human_review label and posts
+// a deduplicated PR comment explaining why automated review paused. Failures are
+// recorded as non-fatal warnings in the returned result so local state registration
+// still succeeds.
+func EscalateStalledPRReview(ctx context.Context, gh PRReviewStallClient, opts EscalateStalledPRReviewOptions) EscalateStalledPRReviewResult {
+	var res EscalateStalledPRReviewResult
+	progress, reason, err := NormalizeReviewProgress(opts.Progress, opts.ProgressReason)
+	if err != nil || !IsReviewStalled(progress) || opts.PRNum <= 0 {
+		return res
+	}
+	label := strings.TrimSpace(opts.LabelNeedsHumanReview)
+	if label == "" {
+		label = DefaultLabelNeedsHumanReview
+	}
+	agentMarker, reviewerPrefix := resolveActionMarkers(opts.AgentMarker, opts.ReviewerMarkerPrefix)
+
+	if err := gh.AddLabels(ctx, opts.PRNum, []string{label}); err != nil {
+		res.LabelWarning = fmt.Sprintf("add %s label: %v", label, err)
+	} else {
+		res.LabelApplied = true
+	}
+
+	comments, err := gh.ListIssueComments(ctx, opts.PRNum)
+	if err != nil {
+		res.CommentWarning = fmt.Sprintf("list issue comments: %v", err)
+		return res
+	}
+	allowedSet := buildAllowedAuthorSet(opts.AllowedAuthors)
+	for _, c := range comments {
+		if opts.RepoOwner != "" && !isTrustedRepoActor(c.User.Login, c.AuthorAssociation, opts.RepoOwner, allowedSet) {
+			continue
+		}
+		if HasReviewerStallMarker(reviewerPrefix, c.Body, opts.HeadSHA) {
+			res.CommentSkipped = true
+			return res
+		}
+	}
+
+	shortSHA := strings.TrimSpace(opts.HeadSHA)
+	if len(shortSHA) > 12 {
+		shortSHA = shortSHA[:12]
+	}
+	cleanReason := strings.TrimSpace(stripSubstringCompletely(reason, agentMarker))
+	stallMarker := FormatReviewerStallMarker(reviewerPrefix, opts.HeadSHA)
+	body := fmt.Sprintf(
+		"Automated PR review paused (`%s` at round %d, `%s`): %s\n\nRemove the `%s` label once ready to resume automated reviews.\n\n%s\n%s",
+		progress, opts.Round, shortSHA, cleanReason, label, stallMarker, agentMarker,
+	)
+	if _, err := gh.CreateIssueComment(ctx, opts.PRNum, body); err != nil {
+		res.CommentWarning = fmt.Sprintf("create issue comment: %v", err)
+		return res
+	}
+	res.CommentPosted = true
+	return res
 }
 
 // PRReviewActionClient is the GitHub subset required by narrow PR reviewer action commands.

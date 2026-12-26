@@ -670,7 +670,7 @@ func TestRunPRReviewGateLaunchTrackingCooldownAndAttemptCap(t *testing.T) {
 		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
 		CmdArgs:           []string{"agentapi", "new-conversation", "--", "Prompt"},
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(launchArgs[4], "round=1/5") {
+	if err != nil || !shouldLaunch || !strings.Contains(launchArgs[4], "round=1/10") {
 		t.Fatalf("tick 3 retry = (shouldLaunch=%v, args=%#v, err=%v)", shouldLaunch, launchArgs, err)
 	}
 
@@ -1054,7 +1054,7 @@ func TestRunPRReviewGateBlackoutFlushIdentityAndArchiveExhaustion(t *testing.T) 
 		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
 		CmdArgs:           []string{"agentapi", "new-conversation", "--", "Prompt"},
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(args[4], "round=1/5") || len(gh.addedLabels[60]) != 0 {
+	if err != nil || !shouldLaunch || !strings.Contains(args[4], "round=1/10") || len(gh.addedLabels[60]) != 0 {
 		t.Fatalf("after blackout = (shouldLaunch=%v args=%#v labels=%v err=%v)", shouldLaunch, args, gh.addedLabels[60], err)
 	}
 
@@ -1160,7 +1160,7 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 		CmdArgs:           []string{"agentapi", "new-conversation", "--", "go"},
 		Stdout:            &stdout,
 	})
-	if err != nil || !shouldLaunch || !strings.Contains(stdout.String(), "selected PR #16 (round 1/5") {
+	if err != nil || !shouldLaunch || !strings.Contains(stdout.String(), "selected PR #16 (round 1/10") {
 		t.Fatalf("default cap = (shouldLaunch=%v, stdout=%q, err=%v)", shouldLaunch, stdout.String(), err)
 	}
 
@@ -1249,7 +1249,7 @@ func TestRunPRReviewGateWIPCapArchivingAndUpdatedHead(t *testing.T) {
 	if err != nil || !shouldLaunch || quotaCalls != 1 {
 		t.Fatalf("below cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
 	}
-	if !strings.Contains(stdout.String(), "selected PR #16 (round 1/5") {
+	if !strings.Contains(stdout.String(), "selected PR #16 (round 1/10") {
 		t.Fatalf("expected PR #16 selected, got %q", stdout.String())
 	}
 }
@@ -1293,8 +1293,8 @@ func TestRunPRReviewGatePendingCapNeverGatesReReviews(t *testing.T) {
 	if err != nil || !shouldLaunch || quotaCalls != 1 {
 		t.Fatalf("round 2 from state = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
 	}
-	if !strings.Contains(stdout.String(), "selected PR #11 (round 2/5") {
-		t.Fatalf("expected PR #11 (round 2/5) selected over round 1 PR #9, got %q", stdout.String())
+	if !strings.Contains(stdout.String(), "selected PR #11 (round 2/10") {
+		t.Fatalf("expected PR #11 (round 2/10) selected over round 1 PR #9, got %q", stdout.String())
 	}
 
 	// Round 2 inferred purely from trusted GitHub reviewer markers (no local pr-reviews.json entry) is also never gated.
@@ -1336,8 +1336,8 @@ func TestRunPRReviewGatePendingCapNeverGatesReReviews(t *testing.T) {
 	if err != nil || !shouldLaunch || quotaCalls != 1 {
 		t.Fatalf("round 2 from marker = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
 	}
-	if !strings.Contains(stdout.String(), "selected PR #17 (round 2/5") {
-		t.Fatalf("expected PR #17 (round 2/5) selected over round 1 PR #9, got %q", stdout.String())
+	if !strings.Contains(stdout.String(), "selected PR #17 (round 2/10") {
+		t.Fatalf("expected PR #17 (round 2/10) selected over round 1 PR #9, got %q", stdout.String())
 	}
 }
 

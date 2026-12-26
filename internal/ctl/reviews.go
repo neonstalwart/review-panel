@@ -19,6 +19,9 @@ const (
 	ReviewStatusLaunched                   = "launched"
 	ReviewStatusCompleted                  = "completed"
 	ReviewStatusDeferred                   = "deferred"
+	ReviewProgressProgressing              = "progressing"
+	ReviewProgressStalled                  = "stalled"
+	ReviewProgressOscillating              = "oscillating"
 	DefaultReviewLaunchCooldown            = 30 * time.Minute
 	DefaultMaxReviewAttempts               = 2
 	DefaultMaxArchiveAttempts              = 5
@@ -46,6 +49,8 @@ type ReviewEntry struct {
 	PriorConversationIDs []string `json:"prior_conversation_ids,omitempty"`
 	Round                int      `json:"round"`
 	Status               string   `json:"status,omitempty"`
+	Progress             string   `json:"progress,omitempty"`
+	ProgressReason       string   `json:"progress_reason,omitempty"`
 	StartedAt            string   `json:"started_at,omitempty"`
 	Attempts             int      `json:"attempts,omitempty"`
 	PendingArchiveIDs    []string `json:"pending_archive_ids,omitempty"`
@@ -281,11 +286,47 @@ func DeferReviewBlackout(reviewsPath string, pr int, headSHA string, until time.
 	return effective, rolledBack, deferCount, nil
 }
 
+// NormalizeReviewProgress validates and normalizes progress and progressReason.
+// Empty progress defaults to "progressing". "stalled" and "oscillating" require a
+// non-empty reason; "progressing" rejects a non-empty reason.
+func NormalizeReviewProgress(progress, reason string) (string, string, error) {
+	p := strings.ToLower(strings.TrimSpace(progress))
+	if p == "" {
+		p = ReviewProgressProgressing
+	}
+	r := strings.TrimSpace(reason)
+	switch p {
+	case ReviewProgressProgressing:
+		if r != "" {
+			return "", "", errors.New("progress-reason is not allowed when progress is progressing")
+		}
+		return p, "", nil
+	case ReviewProgressStalled, ReviewProgressOscillating:
+		if r == "" {
+			return "", "", fmt.Errorf("progress-reason is required when progress is %s", p)
+		}
+		return p, r, nil
+	default:
+		return "", "", fmt.Errorf("invalid progress %q (expected progressing, stalled, or oscillating)", progress)
+	}
+}
+
+// IsReviewStalled reports whether progress indicates a stalled or oscillating review loop.
+func IsReviewStalled(progress string) bool {
+	return progress == ReviewProgressStalled || progress == ReviewProgressOscillating
+}
+
 // RegisterReview records a completed PR review entry atomically under lock,
 // preserving earlier conversation IDs in PriorConversationIDs so close/merge
 // cleanup archives every review round for the PR. convID may be empty when the
 // runtime did not inject CONVERSATION_ID/ANTIGRAVITY_CONVERSATION_ID.
 func RegisterReview(reviewsPath string, pr int, headSHA string, round int, convID string) (*ReviewEntry, error) {
+	return RegisterReviewWithProgress(reviewsPath, pr, headSHA, round, convID, ReviewProgressProgressing, "")
+}
+
+// RegisterReviewWithProgress records a completed PR review entry with a validated
+// convergence assessment (progressing, stalled, or oscillating) and optional reason.
+func RegisterReviewWithProgress(reviewsPath string, pr int, headSHA string, round int, convID, progress, progressReason string) (*ReviewEntry, error) {
 	if pr <= 0 {
 		return nil, fmt.Errorf("invalid pr number: %d", pr)
 	}
@@ -296,10 +337,14 @@ func RegisterReview(reviewsPath string, pr int, headSHA string, round int, convI
 	if round < 1 {
 		return nil, fmt.Errorf("invalid review round: %d (must be >= 1)", round)
 	}
+	normProgress, normReason, err := NormalizeReviewProgress(progress, progressReason)
+	if err != nil {
+		return nil, err
+	}
 	convID = strings.TrimSpace(convID)
 
 	var entry *ReviewEntry
-	err := WithReviewsLock(reviewsPath, func() error {
+	err = WithReviewsLock(reviewsPath, func() error {
 		rf, _, err := LoadReviews(reviewsPath)
 		if err != nil {
 			return err
@@ -312,6 +357,8 @@ func RegisterReview(reviewsPath string, pr int, headSHA string, round int, convI
 			PriorConversationIDs: collectPriorConversationIDs(rf.Reviews[key], convID),
 			Round:                round,
 			Status:               ReviewStatusCompleted,
+			Progress:             normProgress,
+			ProgressReason:       normReason,
 		}
 		rf.Reviews[key] = entry
 		rf.BlackoutDeferCount = 0
