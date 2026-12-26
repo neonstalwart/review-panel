@@ -44,6 +44,8 @@ func main() {
 		err = runPRReviewPublishCmd(ctx, os.Args[2:])
 	case "pr-review-merge":
 		err = runPRReviewMergeCmd(ctx, os.Args[2:])
+	case "deploy-main":
+		err = runDeployMainCmd(ctx, os.Args[2:])
 	case "fleet":
 		err = runFleetCmd(ctx, os.Args[2:])
 	case "install":
@@ -74,7 +76,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|pr-review-*|fleet|install|install-all|uninstall|project> [options]")
+	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project> [options]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title <label>] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch register --pr <N> [--issue <N>] --worktree <path> [--branch <name>] [--repo <dir>]")
@@ -89,6 +91,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-submit --pr <N> --head-sha <sha> --round <k> --verdict <approve|comment|request-changes> (--body-file <path> | --body <text>) [--comments-file <path>] [--confirm-interactive] [--replace-draft] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-publish --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path> | --body <text>] [--head-sha <sha>] [--round <k>] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-merge --pr <N> --head-sha <sha> [--method <squash|merge|rebase>] [--commit-title <title>] [--commit-message <msg>] [--delete-branch=true] [--allow-pending] [--json] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl deploy-main [--repo <dir>] [--commands <csv>] [--all] [--skip-tests] [--dry-run] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet status [--project <name>] [--registry <path>] [--group all|reviewers|workers] [--no-ls] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet broadcast [--project <name>] [--registry <path>] --message <text> [--title <title>] [--group all|reviewers|workers] [--pr <csv>] [--status <filter>] [--exclude <csv>] [--include-self] [--include-archived] [--as-user] [--model <m>] [--dry-run] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet pause [--project <name>] [--registry <path>] [--reason <text>] [--until <RFC3339>] [--json] [--repo <dir>]")

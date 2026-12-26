@@ -715,7 +715,7 @@ func runPRReviewMergeCmd(ctx context.Context, args []string) error {
 		fmt.Fprintf(os.Stderr, "warn: pr-review-merge: could not inspect PR files for deploy hints: %s\n", res.DeployCheckWarning)
 	}
 	if len(res.DeployCommands) > 0 {
-		fmt.Printf("deploy reminder: run from main: git pull --ff-only origin main && %s\n", strings.Join(res.DeployCommands, " && "))
+		fmt.Printf("deploy reminder: run review-panel-ctl deploy-main --repo %s (will pull main and run: %s)\n", repoDir, strings.Join(res.DeployCommands, ", "))
 	}
 	return nil
 }

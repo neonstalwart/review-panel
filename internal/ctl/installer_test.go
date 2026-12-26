@@ -120,7 +120,7 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if err := json.Unmarshal(revBytes, &revCfg); err != nil {
 		t.Fatalf("invalid reviewer JSON: %v", err)
 	}
-	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish", "pr-review-merge", "conversation-lifecycle.py", "LIFECYCLE_SCRIPT="} {
+	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish", "pr-review-merge", "deploy-main", "conversation-lifecycle.py", "LIFECYCLE_SCRIPT="} {
 		if strings.Contains(revStr, forbidden) {
 			t.Errorf("artifact-mode reviewer sidecar unexpectedly contains %q", forbidden)
 		}
@@ -153,6 +153,16 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	}
 	if !strings.Contains(string(revDraftBytes), "pr-review-submit") || !strings.Contains(string(revDraftBytes), "pr-review-publish") || !strings.Contains(string(revDraftBytes), "pr-review-merge") {
 		t.Fatalf("expected draft-mode reviewer to include submit/publish/merge grants:\n%s", revDraftBytes)
+	}
+	if strings.Contains(string(revDraftBytes), "deploy-main") {
+		t.Fatalf("draft-mode reviewer sidecar must never grant deploy-main:\n%s", revDraftBytes)
+	}
+	workerDeployBytes, err := RenderSidecarJSON(proj, RoleIssueWorker, "/sidecars/demo-issue-worker/review-panel-ctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(workerDeployBytes), "deploy-main") {
+		t.Fatalf("issue-worker sidecar must never grant deploy-main:\n%s", workerDeployBytes)
 	}
 	proj.PRReviewMode = "artifact"
 
