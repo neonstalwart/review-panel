@@ -97,7 +97,7 @@ func (c GitHubIdentityConfig) Validate() error {
 			return errors.New("GitHub App identity requires bot_login (e.g. my-app[bot]) so gate, watcher, and reviewer trust bot-authored PRs and reviews")
 		}
 		if clientID != "" && !isValidClientID(clientID) {
-			return fmt.Errorf("invalid GitHub App client_id %q (expected ASCII letters, digits, '.', '_', or '-')", clientID)
+			return fmt.Errorf("invalid GitHub App client_id %q (expected 1-128 ASCII letters, digits, '.', '_', or '-', with at least one letter or digit)", clientID)
 		}
 		if appID != "" && !isPositiveDigits(appID) {
 			return fmt.Errorf("invalid GitHub App app_id %q (expected positive ASCII integer)", appID)
