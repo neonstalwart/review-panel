@@ -49,7 +49,7 @@ Each project may configure separate `identities.builder` and `identities.reviewe
 When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compare against the PR author without requiring `GET /user` (allowing distinct `builder[bot]` / `reviewer[bot]` `APPROVE` and `REQUEST_CHANGES` reviews). Configured `identities.{builder,reviewer}.bot_login` entries (and the resolved reviewer actor on `submit`/`publish`) are automatically added to the trusted-author allowlist so `author_association: "NONE"` bot actors are accepted.
 
 **Multi-project reuse & local git authorship:**
-- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `app_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry.
+- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `app_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry. *(Note: GitHub App permissions and minted installation tokens apply across every repository on the same `installation_id` because `ExchangeInstallationToken` posts `{}` without a `repositories` filter—for example, enabling `Contents: Read and write` on a shared reviewer app for `pr-review-merge` grants it to all installed repos; use a separate app when strict per-repo isolation matters.)*
 - **Local git commit authorship unchanged:** GitHub App identities only authenticate `autoworker` REST API calls (`gate`, `pr-watch`, `pr-review-*`). Local git commits created by `issue-worker` continue to use your configured `git config user.name` and `user.email`, and `git push` continues to use your local git/SSH credentials unless you separately inject an HTTPS token.
 
 ### Step-by-Step GitHub App Setup
@@ -76,8 +76,8 @@ When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compa
    On each app's **Install App** tab, click **Install** for your account, select **Only select repositories** (least-privilege), and choose every repository managed by `autoworker`. When onboarding a new project later, add that repository to the existing installation instead of creating new apps.
 
 4. **Read `app_id`, `installation_id`, and `bot_login`:**
-   - **`app_id`:** Positive integer labeled **App ID** on the app's **General** settings page.
-   - **`installation_id`:** Positive integer in the installation configuration URL: `https://github.com/settings/installations/<installation_id>` (also accessible via **Settings → Applications → Installed GitHub Apps → Configure**).
+   - **`app_id`:** Positive integer labeled **App ID** on the app's **General** settings page. Must be a quoted JSON string (e.g. `"123456"`) in `projects.json`.
+   - **`installation_id`:** Positive integer in the installation configuration URL: `https://github.com/settings/installations/<installation_id>` (also accessible via **Settings → Applications → Installed GitHub Apps → Configure**). Must be a quoted JSON string (e.g. `"98765432"`) in `projects.json`.
    - **`bot_login`:** `<app-slug>[bot]` (exact slug from `https://github.com/apps/<app-slug>`, with `[bot]` suffix).
 
 5. **Configure `~/.config/autoworker/projects.json`:**
@@ -135,7 +135,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    go build -o bin/autoworker ./cmd/autoworker
    ./bin/autoworker project validate
    ```
-   `project validate` checks registry permissions (`0600`, non-symlink), JSON schema, positive-integer `app_id` / `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`).
+   `project validate` checks that the registry is owned by the current user, non-symlink, and not group- or world-writable (mode `0600` recommended), validates strict JSON schema (including quoted string values for `app_id` / `installation_id`), checks positive-integer `app_id` / `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`). `.pem` file existence and owner-only (`0600`/`0400`) permissions are checked at runtime in step 3 rather than during `project validate`.
 
 2. **Preview and deploy across all projects:**
    ```bash
@@ -153,7 +153,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    # Reviewer identity (mints reviewer installation token and queries open PRs/reviews in dry-run mode)
    PR_REVIEW_DRY_RUN=1 ~/.gemini/config/sidecars/<project>-pr-reviewer/autoworker pr-review-gate --repo <repo-dir> -- /usr/bin/true
    ```
-   A clean exit (`0`) with normal `gate:` / `pr-review-gate:` status output confirms live token minting and repo permissions are working. If verification fails:
+   A clean exit (`0`) with normal `gate:` / `pr-review-gate:` status output confirms live token minting and read-only repo access are working. *(Caveats: both `gate` and `pr-review-gate` exit `0` before loading credentials or minting a token if the fleet is paused, so resume first when verifying; write endpoints and `/check-runs`/`/status` are exercised on the first live `pr-watch` / `pr-review-*` call.)* If verification fails:
    - `private key: ...` → ensure the `.pem` file is a non-symlink regular file owned by you with `chmod 600`.
    - `HTTP 401` on `/access_tokens` → recheck `app_id` and that the `.pem` matches that app (and system clock skew).
    - `HTTP 403` or `HTTP 404` on `/repos/...` → confirm the app is installed on the target repository (`installation_id`) with the permissions in the table above.
