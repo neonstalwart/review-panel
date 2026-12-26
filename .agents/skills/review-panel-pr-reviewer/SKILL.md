@@ -1,6 +1,6 @@
 ---
 name: review-panel-pr-reviewer
-description: Autonomous read-only GitHub PR reviewer for review-panel. Checks out the PR headRefOid in a user-private detached review worktree via review-panel-ctl, runs review-panel (code-review or doc-review, fast mode per shared/orchestrator.md), writes a review-pr-<N>.md artifact (and optional draft/auto GitHub review via Go-enforced review-panel-ctl subcommands), and cleans up.
+description: Autonomous read-only GitHub PR reviewer for review-panel. Checks out the PR headRefOid in a user-private detached review worktree via review-panel-ctl, runs review-panel (code-review or doc-review, fast mode per shared/orchestrator.md), writes a review-pr-<N>.md artifact with clickable PR commit blob line links (and optional direct GitHub review in auto mode or on explicit user confirmation via Go-enforced review-panel-ctl subcommands), and cleans up.
 ---
 
 # review-panel Autonomous PR Reviewer
@@ -22,7 +22,7 @@ Create these repository labels once if they do not exist yet:
 
 *Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<REVIEW_PANEL_CTL_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/review-panel-ctl`) for all mutations and non-fatal Antigravity conversation lifecycle prefix, `review-panel:auto` tagging, and `--archive-sweep` calls (`<REVIEW_PANEL_CTL_BIN> lifecycle ...`).*
 
-1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `5`), and `PR_REVIEW_MODE` (`artifact` default | `draft` | `auto`) from the prompt.
+1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `5`), and `PR_REVIEW_MODE` (`artifact` default | `auto`; `draft` is deprecated—do not create `PENDING` draft reviews) from the prompt.
 2. Inspect the live PR state before claiming:
    ```bash
    /opt/homebrew/bin/gh pr view <N> --json number,title,state,isDraft,headRefOid,author,labels,files,url
@@ -52,15 +52,17 @@ Create these repository labels once if they do not exist yet:
    - Otherwise, invoke **`code-review`**.
 2. Inspect the PR diff (`/opt/homebrew/bin/gh pr diff <N>`), check statuses (`/opt/homebrew/bin/gh pr checks <N>`), and inspect files inside `<REPO_DIR>/.review-panel/review-worktrees/pr-<N>`.
 3. Run the selected `review-panel` workflow in **fast mode** (per-persona model mapping defined in `shared/orchestrator.md`), strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). Never trigger `❓` clarification pauses during unattended runs.
-4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<REVIEW_PANEL_CTL_BIN> lifecycle`.
-   - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and draft review links).
+4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings linked directly to the reviewed commit blob on GitHub (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line) as the standard clickable context. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<REVIEW_PANEL_CTL_BIN> lifecycle`.
+   - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and commit blob line links).
 
 ## 4. Publish According to `PR_REVIEW_MODE`
 
-All GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-submit` (and interactive draft publishing through `<REVIEW_PANEL_CTL_BIN> pr-review-publish`), which enforce `PR_REVIEW_MODE`, self-authored HTTP-422 guards (`PENDING` in `draft`, `COMMENT` in `auto`/publish), `commit_id: <headRefOid>` anchoring, `PENDING` draft deduplication, and watcher/reviewer markers in Go:
+Do **not** create or re-sync `PENDING` draft reviews on GitHub—iterate on finding wording solely inside the local `review-pr-<N>.md` artifact with clickable commit blob line links (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line).
 
-- **`artifact`:** Do NOT invoke `pr-review-submit` or `pr-review-publish`. Deliver `review-pr-<N>.md` only.
-- **`draft` / `auto`:** Write the review body (and optional inline comments JSON array) as regular non-symlink files (<= 256 KiB each) inside `<REPO_DIR>/.review-panel/review-scratch/` (preferred; conversation `scratch/` is also allowed when `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONVERSATION_ID` are injected) and submit via:
+All automated GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-submit`, which enforces `PR_REVIEW_MODE`, self-authored HTTP-422 guards (`COMMENT` on self-authored PRs), `commit_id: <headRefOid>` anchoring, and watcher/reviewer markers in Go:
+
+- **`artifact` (default):** Do NOT invoke `pr-review-submit` during unattended runs. Deliver `review-pr-<N>.md` with clickable commit blob line links only.
+- **`auto`:** Write the review body (and optional inline comments JSON array) as regular non-symlink files (<= 256 KiB each) inside `<REPO_DIR>/.review-panel/review-scratch/` (preferred; conversation `scratch/` is also allowed when `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONVERSATION_ID` are injected) and submit directly via:
   ```bash
   <REVIEW_PANEL_CTL_BIN> pr-review-submit --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> --verdict <approve|comment|request-changes> --body-file <path> [--comments-file <path>] --json
   ```
@@ -70,24 +72,23 @@ All GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-submit` (a
     ```json
     [{"path": "internal/foo.go", "line": 42, "side": "RIGHT", "body": "Direct feedback explaining the issue and suggested fix."}]
     ```
-  - `--json` returns `review_id`, `html_url`, and `comments[]` (each with `path`, `line`/`original_line`, and `html_url` `#discussion_r...`). In **`draft`** mode, update `review-pr-<N>.md` to link the draft review `html_url` and attach each finding's draft comment `html_url` (note any `comments_warning` if fetching comment URLs failed).
+  - `--json` returns `review_id`, `html_url`, and posted `comments[]`. Record the returned `html_url` in `review-pr-<N>.md` (note any `comments_warning` if fetching comment URLs failed).
   - Always preserves `<!-- review-panel-reviewer head=<headRefOid> round=<k> -->` (stripping duplicates) and anchors `commit_id: <headRefOid>`.
   - Strips `<!-- review-panel-agent -->` (including nested reconstructions) from both `body` and inline `comments` when verdict is `request-changes`/`comment` (so `review-panel-pr-watcher` wakes `review-panel-issue-worker`), and appends `<!-- review-panel-agent -->` only when verdict is `approve`.
   - Rejects `--verdict approve` when inline comments are present; use `approve` only with zero inline comments, or `comment` / `request-changes` when posting findings/nits.
-  - **Existing `PENDING` draft deferral (unattended runs):** Never pass `--replace-draft` during unattended runs. If `pr-review-submit` reports `posted: false` / `deferred_pending_id`, note that warning (and its `html_url` if present) in `review-pr-<N>.md` and **do NOT call `pr-review-register`** (otherwise the round counter would advance without the new review ever reaching GitHub).
 
 ### Interactive Iteration, Publishing & Merging (User-Triggered Only)
 
-- **Iterate on draft comments:** When the user asks to revise, drop, or add findings in the review conversation, update `review-pr-<N>.md` and re-sync the GitHub `PENDING` draft with `--replace-draft --json` (deletes and recreates your existing `PENDING` draft), then refresh the draft review and `#discussion_r...` comment links in `review-pr-<N>.md`.
-- **Publish pending draft & approve+merge flow (NEVER unattended):** Before ending the turn to wait for confirmation, set lifecycle state to `✋` (`<REVIEW_PANEL_CTL_BIN> lifecycle --state approval --origin auto`) as a standalone final tool call after all artifact edits complete. When asking the user to confirm publishing a zero-finding `approve` on an open PR, offer and confirm **approve and squash-merge together** (unless the user explicitly asks to approve without merging). Only after **explicit user confirmation in chat**, flip to `⏳` (`--state running --origin auto`) and submit the pending draft review via:
+- **Iterate in the local artifact:** When the user asks to revise, drop, or add findings in the review conversation, update `review-pr-<N>.md` in place (`iterate` semantics), keeping clickable commit blob line links (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`). Do not create or re-sync GitHub `PENDING` draft reviews.
+- **Publish directly to GitHub & approve+merge flow (NEVER unattended):** Before ending the turn to wait for confirmation, set lifecycle state to `✋` (`<REVIEW_PANEL_CTL_BIN> lifecycle --state approval --origin auto`) as a standalone final tool call after all artifact edits complete. When asking the user to confirm publishing a zero-finding `approve` on an open PR, offer and confirm **approve and squash-merge together** (unless the user explicitly asks to approve without merging). Only after **explicit user confirmation in chat**, flip to `⏳` (`--state running --origin auto`) and submit the finalized findings directly via:
   ```bash
-  <REVIEW_PANEL_CTL_BIN> pr-review-publish --repo <REPO_DIR> --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path>] --json
+  <REVIEW_PANEL_CTL_BIN> pr-review-submit --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> --verdict <approve|comment|request-changes> --body-file <path> [--comments-file <path>] --json
   ```
-  `pr-review-publish` verifies PR eligibility, confirms the `PENDING` draft is owned by the authenticated user, rejects `--verdict approve` when the draft has inline comments (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move any published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`:
-  - **If approve + squash-merge was confirmed:** run `pr-review-merge` (below) immediately after `pr-review-publish --verdict approve` succeeds, update `review-pr-<N>.md` with the merge outcome, and only after merge succeeds run `<REVIEW_PANEL_CTL_BIN> lifecycle --state done --origin auto --archive-sweep` as a standalone final tool call (auto-archives the conversation).
+  `pr-review-submit` verifies PR eligibility, rejects `--verdict approve` when inline comments are present (use `comment` / `request-changes` when posting findings/nits), downgrades self-authored `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, and normalizes reviewer/agent markers. After publishing, move any published findings to the `review-pr-<N>.md` `Audit Trail → Closed & Deferred Findings` ledger with the returned `html_url`:
+  - **If approve + squash-merge was confirmed:** run `pr-review-merge` (below) immediately after `pr-review-submit --verdict approve` succeeds, update `review-pr-<N>.md` with the merge outcome, and only after merge succeeds run `<REVIEW_PANEL_CTL_BIN> lifecycle --state done --origin auto --archive-sweep` as a standalone final tool call (auto-archives the conversation).
   - **If approve-only, or if `pr-review-merge` is blocked** (pending/failing checks, merge conflicts, or another error): leave the conversation unarchived — sync `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call to `clean` (approve-only / ready to merge) or `warning` (if merge failed or needs attention) with `--origin auto --archive-sweep`, and clearly report why merge did not run.
   - **If publishing `comment` / `request-changes`:** sync `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call to `caution`/`degraded`/`warning` with `--origin auto --archive-sweep`.
-  - **If `pr-review-publish` fails:** perform a non-fatal standalone sync back from `⏳` to `approval` (if the `PENDING` draft still awaits recovery) or the review's unresolved state (`caution`/`degraded`/`warning`) before ending the turn.
+  - **If `pr-review-submit` fails:** perform a non-fatal standalone sync back from `⏳` to `approval` or the review's unresolved state (`caution`/`degraded`/`warning`) before ending the turn.
 - **Merge PR into `main` (NEVER unattended):** Only after **explicit user confirmation in chat** (standalone or as part of the approve + squash-merge confirmation above), merge the reviewed PR via:
   ```bash
   <REVIEW_PANEL_CTL_BIN> pr-review-merge --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> [--method <squash|merge|rebase>] --json
@@ -96,7 +97,7 @@ All GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-submit` (a
 
 ## 5. Register State & Always Clean Up (Unconditionally, Separate Steps)
 
-1. Unless deferred by an existing `PENDING` draft review in `draft` mode, record completion in `.review-panel/pr-reviews.json` (still succeeds with a warning if `CONVERSATION_ID`/`ANTIGRAVITY_CONVERSATION_ID` is unset):
+1. Record completion in `.review-panel/pr-reviews.json` (still succeeds with a warning if `CONVERSATION_ID`/`ANTIGRAVITY_CONVERSATION_ID` is unset):
    ```bash
    <REVIEW_PANEL_CTL_BIN> pr-review-register --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k>
    ```
@@ -111,5 +112,5 @@ All GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-submit` (a
    ```bash
    <REVIEW_PANEL_CTL_BIN> lifecycle --state <caution|degraded|warning|approval|clean|done> --origin auto --archive-sweep
    ```
-   Map final state as: `caution` (`request-changes` / `Critical`/`High` risk), `degraded` (incomplete/missing persona), `warning` (`comment`, unresolved findings, or deferred pending draft), `approval` (clean `approve` with an unpublished `PENDING` draft awaiting user confirmation in `draft` mode), `clean` (zero-finding `approve` or clean `round > 1` re-review on an open PR in `artifact`/`auto` mode — **stays open** until merged or explicitly finished), or `done` (PR merged or review explicitly completed with zero unresolved risk — **auto-archives immediately**).
-4. End with a concise status summary naming PR `#<N>`, `headRefOid`, round, mode, skill used (`code-review`/`doc-review`), artifact path, and whether a draft/live GitHub review was created or deferred.
+   Map final state as: `caution` (`request-changes` / `Critical`/`High` risk), `degraded` (incomplete/missing persona), `warning` (`comment` or unresolved findings), `approval` (awaiting explicit user confirmation in chat to publish or merge), `clean` (zero-finding `approve` or clean `round > 1` re-review on an open PR in `artifact`/`auto` mode — **stays open** until merged or explicitly finished), or `done` (PR merged or review explicitly completed with zero unresolved risk — **auto-archives immediately**).
+4. End with a concise status summary naming PR `#<N>`, `headRefOid`, round, mode, skill used (`code-review`/`doc-review`), artifact path, and whether a live GitHub review was published or artifact-only.

@@ -67,6 +67,9 @@ func runInstallCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if warn := ctl.ReviewModeDeprecationWarning(proj.PRReviewMode); warn != "" {
+		fmt.Fprintf(os.Stderr, "warn: project %q: %s\n", proj.Name, warn)
+	}
 	_, err = ctl.InstallProject(ctl.InstallOptions{
 		Project:     proj,
 		SidecarsDir: sidecarsDir,
@@ -111,6 +114,15 @@ func runInstallAllCmd(args []string) error {
 	reg, err := ctl.LoadProjectRegistry(regPath)
 	if err != nil {
 		return err
+	}
+	for _, n := range ctl.SortedProjectNames(reg) {
+		p, err := ctl.ResolveProject(reg, n, homeDir)
+		if err != nil {
+			return err
+		}
+		if warn := ctl.ReviewModeDeprecationWarning(p.PRReviewMode); warn != "" {
+			fmt.Fprintf(os.Stderr, "warn: project %q: %s\n", p.Name, warn)
+		}
 	}
 	_, err = ctl.InstallAllProjects(ctl.InstallAllOptions{
 		Registry:    reg,
@@ -274,8 +286,12 @@ func runProjectValidateCmd(args []string) error {
 		names = []string{p}
 	}
 	for _, n := range names {
-		if _, err := ctl.ResolveProject(reg, n, homeDir); err != nil {
+		p, err := ctl.ResolveProject(reg, n, homeDir)
+		if err != nil {
 			return err
+		}
+		if warn := ctl.ReviewModeDeprecationWarning(p.PRReviewMode); warn != "" {
+			fmt.Fprintf(os.Stderr, "warn: project %q: %s\n", p.Name, warn)
 		}
 	}
 	fmt.Printf("ok: validated %d project(s) from %s\n", len(names), regPath)

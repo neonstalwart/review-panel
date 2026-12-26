@@ -107,6 +107,9 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %s\n", warn)
+	}
 
 	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
 	agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
@@ -379,7 +382,7 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 	bodyText := fs.String("body", "", "Review summary body (mutually exclusive with --body-file)")
 	bodyFile := fs.String("body-file", "", "Path to review summary body file inside scratch dir (<=256 KiB, mutually exclusive with --body)")
 	commentsFile := fs.String("comments-file", "", `Optional JSON array file inside scratch dir (<=256 KiB) with items [{"path":"...","line":1,"side":"RIGHT","body":"..."}]`)
-	replaceDraft := fs.Bool("replace-draft", false, "In draft mode, delete and replace an existing PENDING draft review owned by the authenticated user")
+	replaceDraft := fs.Bool("replace-draft", false, "(deprecated) In draft mode, delete and replace an existing PENDING draft review owned by the authenticated user")
 	jsonOut := fs.Bool("json", false, "Emit JSON result including review and inline comment html_url links")
 	repoFlag := fs.String("repo", "", "Repository root directory")
 	if err := fs.Parse(args); err != nil {
@@ -405,6 +408,9 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 	reviewMode, err := ctl.ParseReviewModeEnv("PR_REVIEW_MODE")
 	if err != nil {
 		return err
+	}
+	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-submit: %s\n", warn)
 	}
 	if reviewMode == "artifact" {
 		return errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
@@ -525,6 +531,9 @@ func runPRReviewPublishCmd(ctx context.Context, args []string) error {
 	reviewMode, err := ctl.ParseReviewModeEnv("PR_REVIEW_MODE")
 	if err != nil {
 		return err
+	}
+	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-publish: %s\n", warn)
 	}
 	if reviewMode == "artifact" {
 		return errors.New("PR_REVIEW_MODE=artifact prohibits publishing GitHub reviews")

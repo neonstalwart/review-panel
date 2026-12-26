@@ -243,6 +243,34 @@ func TestParseReviewModeEnv(t *testing.T) {
 			t.Errorf("ParseReviewModeEnv(%q) expected error, got nil", invalid)
 		}
 	}
+
+	if warn := ReviewModeDeprecationWarning("draft"); warn == "" || !containsAll(warn, "deprecated", "artifact", "auto") {
+		t.Errorf("ReviewModeDeprecationWarning(draft) = %q, expected deprecation steering to artifact/auto", warn)
+	}
+	if warn := ReviewModeDeprecationWarning(" DRAFT "); warn == "" {
+		t.Errorf("ReviewModeDeprecationWarning( DRAFT ) expected non-empty warning")
+	}
+	for _, okMode := range []string{"", "artifact", "auto"} {
+		if warn := ReviewModeDeprecationWarning(okMode); warn != "" {
+			t.Errorf("ReviewModeDeprecationWarning(%q) = %q, want empty", okMode, warn)
+		}
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func TestValidateGitHubRepoSlugAndPinnedConfig(t *testing.T) {

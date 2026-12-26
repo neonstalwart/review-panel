@@ -304,6 +304,28 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	if out, err := run("uninstall", "--project", "demo", "--sidecars-dir", sidecarsDir); err != nil || !strings.Contains(out, "Removed demo-pr-reviewer") {
 		t.Fatalf("uninstall = (%q, %v)", out, err)
 	}
+
+	// Deprecated pr_review_mode=draft emits deprecation warning on validate and install --dry-run.
+	draftRegPath := filepath.Join(tmp, "draft-projects.json")
+	draftRegJSON := `{
+  "version": 1,
+  "projects": {
+    "legacy": {
+      "repo_dir": "` + repoDir + `",
+      "github_repo": "owner/legacy",
+      "pr_review_mode": "draft"
+    }
+  }
+}`
+	if err := os.WriteFile(draftRegPath, []byte(draftRegJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("project", "validate", "--registry", draftRegPath); err != nil || !strings.Contains(out, "PR_REVIEW_MODE=draft is deprecated") {
+		t.Fatalf("expected deprecation warning on project validate, got (%q, %v)", out, err)
+	}
+	if out, err := run("install", "--project", "legacy", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(out, "PR_REVIEW_MODE=draft is deprecated") {
+		t.Fatalf("expected deprecation warning on install --dry-run, got (%q, %v)", out, err)
+	}
 }
 
 func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {

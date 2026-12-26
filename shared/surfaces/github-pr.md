@@ -3,7 +3,7 @@
 Publishes confirmed findings from an existing review to a GitHub pull request using `gh`.
 
 ## Hard Safety Rules
-1. **Never auto-publish:** Only invoke this flow when the user explicitly requests publishing/drafting a PR review.
+1. **Never auto-publish:** Only invoke this flow when the user explicitly requests publishing a PR review.
 2. **Mandatory dry-run confirmation:** Always display the exact payload preview (PR URL, `headRefOid`, review event, inline comments, and top-level body) and wait for **explicit user confirmation** before executing `gh api ... POST`.
 3. **Never publish dismissed or resolved findings:** Only include findings explicitly named by the user or marked `Approved to publish` in the current review.
 4. **Mandatory secret redaction:** Never include unredacted API keys, tokens, private keys, or real secret/calendar IDs in inline comments or `body`.
@@ -27,7 +27,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 
 1. Preflight `command -v gh` and `gh auth status`.
 2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
-   - `REQUEST_CHANGES`, `COMMENT`, `APPROVE`, or `PENDING` (draft review — omit `"event"` from JSON payload). Note: GitHub allows only **one `PENDING` review per authenticated user per PR** and rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` (or `PENDING` draft) and note it in the dry-run preview.
+   - `REQUEST_CHANGES`, `COMMENT`, or `APPROVE`. Do not create `PENDING` draft reviews on GitHub for iteration—refine finding wording in the local review artifact (with clickable commit blob line links) before publishing directly. Note: GitHub rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` and note it in the dry-run preview.
    - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker` and the PR is not self-authored) only when proposing the dry-run preview; `APPROVE` is only valid when zero findings/inline comments are attached. Let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
    - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
@@ -48,7 +48,7 @@ Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / 
 Show the user:
 - **PR:** `<url>` (`{owner}/{repo}#<N>`)
 - **Commit (`commit_id`):** `<headRefOid>`
-- **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE | PENDING (draft)>`
+- **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE>`
 - **Inline comments (`comments[]`):** list each `F# -> path:line (side: RIGHT)` with its comment text *(the `F#` mapping is for local preview only and must not appear in `comments[].body`)*
 - **Body-only findings:** list `F#` IDs included in `body` *(local preview mapping only — do not include `F#` IDs in `body`)*
 - **Exact top-level `body`:** verbatim Markdown
@@ -59,9 +59,9 @@ Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`
 
 ## Step 4: Execute Only After Explicit Confirmation
 
-1. On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before posting (non-fatal; no-op on `agy` TUI/CLI). Build the payload JSON (`commit_id`, optional `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
+1. On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before posting (non-fatal; no-op on `agy` TUI/CLI). Build the payload JSON (`commit_id`, `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
    ```bash
    gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
    ```
 2. Print the returned review `html_url` (and `state`), and update the Antigravity review artifact (if one exists) per [antigravity-artifact.md](./antigravity-artifact.md) to mark published findings as `Published` and refresh the banner and revision log. Then sync the conversation lifecycle prefix and run `--archive-sweep` as a standalone final tool call per [conversation-lifecycle.md](../conversation-lifecycle.md): keep reviews with remaining `Published` risk at `🔴` / `⚠️` / `🟡`, use `🟢` (`clean`) for a zero-finding `APPROVE` (complete panel, 0 unresolved findings; stays open until merged or explicitly finished), and reserve `✅` (`done`, auto-archive eligible for `review-panel:auto`) for merged or explicitly completed reviews with zero unresolved risk remaining.
-3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch, an existing `PENDING` review for this user, or `REQUEST_CHANGES`/`APPROVE` on a self-authored PR), do **not** blindly retry or mutate the diff; on Antigravity, perform a non-fatal lifecycle sync back from `⏳` to the review's unresolved state (`caution`/`degraded`/`warning`, or `approval`/`clarify` while awaiting the user's recovery choice) before ending the turn, report the exact error and failing comment, and offer to move that comment into `body`, switch `event` to `COMMENT`/`PENDING`, resolve the existing draft, or refresh the diff.
+3. **Failure handling:** If GitHub returns HTTP 422 (for example, invalid `line`/hunk mismatch or `REQUEST_CHANGES`/`APPROVE` on a self-authored PR), do **not** blindly retry or mutate the diff; on Antigravity, perform a non-fatal lifecycle sync back from `⏳` to the review's unresolved state (`caution`/`degraded`/`warning`, or `approval`/`clarify` while awaiting the user's recovery choice) before ending the turn, report the exact error and failing comment, and offer to move that comment into `body`, switch `event` to `COMMENT`, or refresh the diff.
