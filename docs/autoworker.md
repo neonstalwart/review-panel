@@ -185,6 +185,13 @@ go build -o bin/autoworker ./cmd/autoworker
 
 If `~/.config/autoworker/projects.json` exists, `scripts/install_automation.sh` installs from it; otherwise it generates a temporary `0600` registry defaulting `pr_review_mode` to `artifact`.
 
+## Optional GitHub Issue Triage
+
+[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx` and timeout errors with exponential backoff, configures `thinkingConfig`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions.
+
+- **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable, default `gemini-3.5-flash-lite`).
+- **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
+
 ## Migrating `monitaur`
 
 1. Add a `monitaur` entry to `~/.config/autoworker/projects.json` based on `scripts/automations/projects.example.json` (preserving `state_dir: ".monitaur"`, `agent_marker: "<!-- monitaur-agent -->"`, `reviewer_marker_prefix: "monitaur-reviewer"`, `blackout.enabled: true`, and `blackout.calendar_id`).

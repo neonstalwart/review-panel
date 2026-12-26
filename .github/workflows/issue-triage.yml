@@ -1,0 +1,33 @@
+name: Issue Triage (Gemini)
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to triage"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        !contains(github.event.issue.labels.*.name, 'agent:spec-ready') &&
+        !contains(github.event.issue.labels.*.name, 'agent:approved') &&
+        !contains(github.event.issue.labels.*.name, 'agent:in-progress') &&
+        !contains(github.event.issue.labels.*.name, 'agent:pr-ready')
+      )
+    uses: ./.github/workflows/reusable-issue-triage.yml
+    with:
+      issue_number: ${{ github.event_name == 'workflow_dispatch' && inputs.issue_number || '' }}
+      model: ${{ vars.TRIAGE_MODEL || 'gemini-3.5-flash-lite' }}
+      repo_context: "the `review-panel` Antigravity plugin and multi-project autoworker repository"
+      context_files: "AGENTS.md,README.md,docs/autoworker.md"
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
