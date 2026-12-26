@@ -521,19 +521,13 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 		}
 
 		round := ms.completedRounds + 1
-		if entry != nil && entry.Status == ReviewStatusLaunched && strings.EqualFold(strings.TrimSpace(entry.HeadSHA), headSHA) {
+		isLaunchedSameSHA := entry != nil && entry.Status == ReviewStatusLaunched && strings.EqualFold(strings.TrimSpace(entry.HeadSHA), headSHA)
+		if isLaunchedSameSHA {
 			if startedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(entry.StartedAt)); err == nil {
 				if s.now.Sub(startedAt) < s.launchCooldown {
 					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d review launch still in cooldown (%s elapsed < %s); skipping.\n", pr.Number, s.now.Sub(startedAt).Round(time.Second), s.launchCooldown)
 					continue
 				}
-			}
-			if entry.Attempts >= s.maxLaunchAttempts {
-				reason := fmt.Sprintf("reached max launch attempts (%d/%d) on %s", entry.Attempts, s.maxLaunchAttempts, headSHA)
-				if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
-					return nil, deferredRound1, err
-				}
-				continue
 			}
 			round = entry.Round
 			if round < 1 {
@@ -566,13 +560,12 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping.\n", pr.Number, existingConvID, runState)
 					continue
 				}
-				if ExtractLeadingLifecycleState(info.Annotations.Title) == "clarify" {
-					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping.\n", pr.Number, existingConvID)
-					continue
-				}
 				if info.Annotations.Archived {
 					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; starting a fresh conversation.\n", pr.Number, existingConvID)
 					existingConvID = ""
+				} else if ExtractLeadingLifecycleState(info.Annotations.Title) == "clarify" {
+					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping.\n", pr.Number, existingConvID)
+					continue
 				}
 			} else if err != nil {
 				if IsConversationNotFoundError(err) {
@@ -582,6 +575,14 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 					fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d: %v (reusing via send-message)\n", existingConvID, pr.Number, err)
 				}
 			}
+		}
+
+		if isLaunchedSameSHA && entry.Attempts >= s.maxLaunchAttempts {
+			reason := fmt.Sprintf("reached max launch attempts (%d/%d) on %s", entry.Attempts, s.maxLaunchAttempts, headSHA)
+			if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
+				return nil, deferredRound1, err
+			}
+			continue
 		}
 
 		return &SelectedPR{
