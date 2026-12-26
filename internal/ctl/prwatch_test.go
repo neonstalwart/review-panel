@@ -927,3 +927,54 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		t.Fatalf("poll 5 woke=%v key=%q", woke, wf5.Watches["41"].LastConflictKey)
 	}
 }
+
+func TestPollWatchesSkipsNeedsHumanReviewLabel(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, ".review-panel", "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"36": {PR: 36, Issue: 35, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-35"), ConversationID: "conv-36"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			36: {
+				Number: 36,
+				State:  "open",
+				Head:   PullRequestHead{SHA: "abc1234"},
+				Labels: []Label{{Name: DefaultLabelNeedsHumanReview}},
+			},
+		},
+		reviews: map[int][]Review{
+			36: {{ID: 10, State: "CHANGES_REQUESTED", Body: "still blocked", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+	}
+	var woke []string
+	var stdout bytes.Buffer
+	quotaCalled := false
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalled = true
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			woke = append(woke, convID)
+			return nil
+		},
+		Stdout: &stdout,
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+	if len(woke) != 0 || quotaCalled || !strings.Contains(stdout.String(), "labeled "+DefaultLabelNeedsHumanReview) {
+		t.Fatalf("expected wakeup and quota skipped for needs-human-review PR, got woke=%v quotaCalled=%v stdout=%q", woke, quotaCalled, stdout.String())
+	}
+}

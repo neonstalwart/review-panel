@@ -204,14 +204,15 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 	defer cancel()
 
 	return ctl.PollWatches(pollCtx, ctl.PollOptions{
-		WatchesPath:    watchesPath,
-		RepoDir:        repoDir,
-		StateDir:       stateDir,
-		AgentMarker:    configuredAgentMarker(),
-		WorkerSkill:    os.Getenv("WORKER_SKILL"),
-		VerifyCmd:      os.Getenv("VERIFY_CMD"),
-		DryRun:         os.Getenv("PR_WATCH_DRY_RUN") == "1",
-		AllowedAuthors: ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
+		WatchesPath:           watchesPath,
+		RepoDir:               repoDir,
+		StateDir:              stateDir,
+		AgentMarker:           configuredAgentMarker(),
+		LabelNeedsHumanReview: configuredLabels().NeedsHumanReview,
+		WorkerSkill:           os.Getenv("WORKER_SKILL"),
+		VerifyCmd:             os.Getenv("VERIFY_CMD"),
+		DryRun:                os.Getenv("PR_WATCH_DRY_RUN") == "1",
+		AllowedAuthors:        ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
 		GitHubFactory: func(ctx context.Context) (ctl.PRWatchGitHubClient, error) {
 			gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
 			return gh, err
