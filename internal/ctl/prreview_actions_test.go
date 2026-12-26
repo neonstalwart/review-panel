@@ -244,6 +244,18 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 	if err != nil || !res.Posted || res.Event != "REQUEST_CHANGES" {
 		t.Fatalf("non-self auto request-changes = (%+v, %v)", res, err)
 	}
+
+	// artifact mode with ConfirmInteractive=true posts directly with reviewer/agent markers.
+	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
+		PRNum: 36, HeadSHA: "abc1234", Round: 1, Mode: "artifact", ConfirmInteractive: true, Verdict: "approve", Body: "Looks good",
+	})
+	if err != nil || !res.Posted || res.Event != "APPROVE" || res.DeprecationWarning != "" {
+		t.Fatalf("interactive artifact approve = (%+v, %v)", res, err)
+	}
+	req = gh.createdReqs[len(gh.createdReqs)-1]
+	if req.Event != "APPROVE" || !strings.Contains(req.Body, DefaultAgentMarker) || !strings.Contains(req.Body, "head=abc1234 round=1") {
+		t.Fatalf("unexpected interactive artifact payload: %+v", req)
+	}
 }
 
 func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
@@ -352,7 +364,7 @@ func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
 		PRNum: 18, Mode: "draft", Verdict: "request-changes", RepoOwner: "neonstalwart",
 	})
 	if err != nil || pubRes.ReviewID != 88 || pubRes.Event != "COMMENT" || pubRes.State != "COMMENTED" ||
-		pubRes.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" || pubRes.DeprecationWarning == "" {
+		pubRes.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" || pubRes.DeprecationWarning != PublishPendingDeprecationWarning {
 		t.Fatalf("self-authored publish request-changes = (%+v, %v)", pubRes, err)
 	}
 	ev := gh.submittedEvents[0]
@@ -396,6 +408,14 @@ func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
 	})
 	if err != nil || pubRes.Event != "APPROVE" || !strings.Contains(gh.submittedEvents[3].Body, DefaultAgentMarker) {
 		t.Fatalf("non-self publish approve = (%+v, %v)", pubRes, err)
+	}
+
+	// PublishPendingPRReview emits deprecation warning in auto mode as well.
+	pubAutoRes, err := PublishPendingPRReview(ctx, gh, PublishPRReviewOptions{
+		PRNum: 18, Mode: "auto", Verdict: "comment",
+	})
+	if err != nil || pubAutoRes.DeprecationWarning != PublishPendingDeprecationWarning {
+		t.Fatalf("auto-mode publish deprecation = (%+v, %v)", pubAutoRes, err)
 	}
 }
 

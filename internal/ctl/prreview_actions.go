@@ -176,15 +176,15 @@ func ReadBoundedScratchFile(allowedRoots []string, filePath string, maxBytes int
 	return data, nil
 }
 
-func validateReviewSubmission(rawMode, rawVerdict, body string) (string, string, error) {
+func validateReviewSubmission(rawMode, rawVerdict, body string, allowArtifactInteractive bool) (string, string, error) {
 	mode := strings.ToLower(strings.TrimSpace(rawMode))
 	if mode == "" {
 		mode = DefaultReviewMode
 	}
-	if mode == "artifact" {
+	if mode == "artifact" && !allowArtifactInteractive {
 		return "", "", errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
 	}
-	if mode != "draft" && mode != "auto" {
+	if mode != "artifact" && mode != "draft" && mode != "auto" {
 		return "", "", fmt.Errorf("invalid review mode %q (expected artifact, draft, or auto)", rawMode)
 	}
 	verdict := strings.ToLower(strings.TrimSpace(rawVerdict))
@@ -280,6 +280,7 @@ type SubmitPRReviewOptions struct {
 	Body                  string
 	Comments              []PullReviewCommentInput
 	ReplaceDraft          bool
+	ConfirmInteractive    bool
 	RepoOwner             string
 	AllowedAuthors        []string
 	ActorLogin            string
@@ -384,7 +385,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 	if opts.Round < 1 {
 		return nil, fmt.Errorf("invalid review round: %d (must be >= 1)", opts.Round)
 	}
-	mode, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
+	mode, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body, opts.ConfirmInteractive)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +429,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 	}
 
 	event := ""
-	if mode == "auto" {
+	if mode == "auto" || (mode == "artifact" && opts.ConfirmInteractive) {
 		event = resolveReviewEvent(authLogin, pr.User.Login, verdict)
 	}
 
@@ -481,7 +482,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 // authenticated user, enforcing PR eligibility, self-authored HTTP-422 guards,
 // and reviewer/agent marker polarity.
 func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts PublishPRReviewOptions) (*PublishPRReviewResult, error) {
-	mode, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
+	_, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body, false)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +585,7 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 		Event:              event,
 		State:              submitted.State,
 		HTMLURL:            htmlURL,
-		DeprecationWarning: ReviewModeDeprecationWarning(mode),
+		DeprecationWarning: PublishPendingDeprecationWarning,
 	}, nil
 }
 

@@ -86,7 +86,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-release --pr <N> [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-checkout --pr <N> --head-sha <sha> [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-cleanup --pr <N> [--repo <dir>]")
-	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-submit --pr <N> --head-sha <sha> --round <k> --verdict <approve|comment|request-changes> (--body-file <path> | --body <text>) [--comments-file <path>] [--replace-draft] [--json] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-submit --pr <N> --head-sha <sha> --round <k> --verdict <approve|comment|request-changes> (--body-file <path> | --body <text>) [--comments-file <path>] [--confirm-interactive] [--replace-draft] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-publish --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path> | --body <text>] [--head-sha <sha>] [--round <k>] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-merge --pr <N> --head-sha <sha> [--method <squash|merge|rebase>] [--commit-title <title>] [--commit-message <msg>] [--delete-branch=true] [--allow-pending] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet status [--project <name>] [--registry <path>] [--group all|reviewers|workers] [--no-ls] [--json] [--repo <dir>]")

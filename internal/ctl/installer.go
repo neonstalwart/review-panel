@@ -125,7 +125,10 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		skillDesc = "autonomous PR reviewer"
 	}
 	allowedCmds := "{pr-review-{claim,checkout,register,cleanup,release},lifecycle}"
-	if p.PRReviewMode != "artifact" {
+	switch p.PRReviewMode {
+	case "auto":
+		allowedCmds = "{pr-review-{claim,checkout,submit,merge,register,cleanup,release},lifecycle}"
+	case "draft":
 		allowedCmds = "{pr-review-{claim,checkout,submit,publish,merge,register,cleanup,release},lifecycle}"
 	}
 	if p.ReviewerSkillPath != "" {
@@ -135,7 +138,10 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "Execute the `%s` read-only PR review in `%s` with `CRON_TZ=%s`, `REVIEW_PANEL_CTL_BIN=%s`.\n\n", p.Name, p.RepoDir, p.CronTZ, binDest)
 		fmt.Fprintf(&b, "1. Use only `%s` (read-only) and `%s %s` for all state/worktree/review/lifecycle mutations.", p.GHBin, binDest, allowedCmds)
 	}
-	if p.PRReviewMode != "artifact" {
+	switch p.PRReviewMode {
+	case "auto":
+		b.WriteString(" NEVER call `pr-review-merge` during unattended runs.")
+	case "draft":
 		b.WriteString(" NEVER call `pr-review-publish` or `pr-review-merge` during unattended runs.")
 	}
 	b.WriteString("\n")
@@ -244,12 +250,14 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 			"command(git show)",
 			"command(git rev-parse)",
 		}
-		if p.PRReviewMode != "artifact" {
+		if p.PRReviewMode == "auto" || p.PRReviewMode == "draft" {
 			grants = append(grants,
 				fmt.Sprintf("command(%s pr-review-submit)", binDest),
-				fmt.Sprintf("command(%s pr-review-publish)", binDest),
 				fmt.Sprintf("command(%s pr-review-merge)", binDest),
 			)
+		}
+		if p.PRReviewMode == "draft" {
+			grants = append(grants, fmt.Sprintf("command(%s pr-review-publish)", binDest))
 		}
 		if p.Blackout.Enabled {
 			grants = append(grants, fmt.Sprintf("command(%s pr-review-defer-blackout)", binDest))
@@ -486,11 +494,21 @@ func copyFileAtomic(src, dest string, perm os.FileMode) error {
 
 // InstallOptions configures InstallProject.
 type InstallOptions struct {
+<<<<<<< HEAD:internal/ctl/installer.go
 	Project     *ResolvedProject
 	SidecarsDir string
 	BinaryPath  string
 	DryRun      bool
 	Stdout      io.Writer
+=======
+	Project             *ResolvedProject
+	SidecarsDir         string
+	BinaryPath          string
+	LifecycleScriptPath string
+	DryRun              bool
+	Stdout              io.Writer
+	Stderr              io.Writer
+>>>>>>> 81a0b99 (Add interactive artifact submit flag, gate pr-review-publish grants, and align link rules):internal/autoworker/installer.go
 }
 
 // InstalledSidecar describes one installed (or dry-run previewed) sidecar directory.
@@ -519,6 +537,13 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = io.Discard
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if warn := ReviewModeDeprecationWarning(opts.Project.PRReviewMode); warn != "" {
+		fmt.Fprintf(stderr, "warn: project %q: %s\n", opts.Project.Name, warn)
 	}
 
 	var results []InstalledSidecar
@@ -608,6 +633,7 @@ type InstallAllOptions struct {
 	BinaryPath  string
 	DryRun      bool
 	Stdout      io.Writer
+	Stderr      io.Writer
 }
 
 // InstallAllProjects pre-resolves every project in opts.Registry before mutating
@@ -633,6 +659,7 @@ func InstallAllProjects(opts InstallAllOptions) ([]InstalledSidecar, error) {
 			BinaryPath:  opts.BinaryPath,
 			DryRun:      opts.DryRun,
 			Stdout:      opts.Stdout,
+			Stderr:      opts.Stderr,
 		})
 		if err != nil {
 			return nil, err
