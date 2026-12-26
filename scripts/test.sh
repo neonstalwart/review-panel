@@ -115,8 +115,9 @@ set +e; HOME="$FAKE_HOME" "$INSTALL" --uninstall --force >/dev/null 2>&1; rc=$?;
 assert_rc 1 "$rc" "uninstall --force refuses unmanaged directory"
 [ -d "$TARGET" ] || fail "unmanaged directory was removed"
 
-# 3. Manifest, doc contract, parity fixture, and Python lifecycle unit tests
+# 3. Manifest, doc contract, parity fixture, and Python lifecycle/triage unit tests
 python3 -B "$ROOT/scripts/test_conversation_lifecycle.py"
+python3 -B "$ROOT/scripts/test_issue_triage.py"
 
 echo "PASS: all install.sh checks passed"
 
