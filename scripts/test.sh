@@ -55,7 +55,9 @@ TARGET="$FAKE_HOME/.gemini/config/plugins/review-panel"
 [ -f "$TARGET/skills/doc-review/SKILL.md" ] || fail "missing skills/doc-review/SKILL.md"
 [ -f "$TARGET/shared/surfaces/antigravity-artifact.md" ] || fail "missing shared/surfaces/antigravity-artifact.md"
 [ -f "$TARGET/shared/conversation-lifecycle.md" ] || fail "missing shared/conversation-lifecycle.md"
-[ -x "$TARGET/shared/scripts/conversation-lifecycle.py" ] || fail "missing executable shared/scripts/conversation-lifecycle.py"
+[ -x "$TARGET/bin/review-panel-ctl" ] || fail "missing executable bin/review-panel-ctl"
+"$TARGET/bin/review-panel-ctl" lifecycle --help >/dev/null 2>&1 || fail "review-panel-ctl lifecycle --help failed"
+[ ! -e "$TARGET/shared/scripts/conversation-lifecycle.py" ] || fail "legacy conversation-lifecycle.py should not be installed"
 [ "$(cat "$TARGET/.review-panel-installed-from")" = "$ROOT" ] || fail "ownership marker mismatch"
 [ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/evals" ] && [ ! -e "$TARGET/scripts" ] && [ ! -e "$TARGET/AGENTS.md" ] || fail "unexpected repo metadata copied"
 
@@ -115,8 +117,17 @@ set +e; HOME="$FAKE_HOME" "$INSTALL" --uninstall --force >/dev/null 2>&1; rc=$?;
 assert_rc 1 "$rc" "uninstall --force refuses unmanaged directory"
 [ -d "$TARGET" ] || fail "unmanaged directory was removed"
 
-# 3. Manifest, doc contract, parity fixture, and Python lifecycle/triage unit tests
-python3 -B "$ROOT/scripts/test_conversation_lifecycle.py"
+# 3. Manifest, doc contract, verdict taxonomy tests (Go), and issue-triage unit tests
+if [ -n "${GO_BIN:-}" ]; then
+  :
+elif [ -x /opt/homebrew/bin/go ]; then
+  GO_BIN=/opt/homebrew/bin/go
+elif command -v go >/dev/null 2>&1; then
+  GO_BIN="$(command -v go)"
+else
+  fail "go binary not found (checked GO_BIN, /opt/homebrew/bin/go, and PATH)"
+fi
+(cd "$ROOT" && "$GO_BIN" test ./internal/ctl -run 'TestPluginManifest|TestLifecycleDoc|TestVerdictTaxonomy')
 python3 -B "$ROOT/scripts/test_issue_triage.py"
 
 echo "PASS: all install.sh checks passed"
@@ -127,8 +138,12 @@ if [ -n "${HOME:-}" ] && [ -d "$LIVE_TARGET" ] && [ ! -L "$LIVE_TARGET" ] &&
    [ -r "$LIVE_TARGET/.review-panel-installed-from" ] &&
    [ "$(cat "$LIVE_TARGET/.review-panel-installed-from" 2>/dev/null || true)" = "$ROOT" ]; then
   STALE=0
-  for item in plugin.json skills shared; do
-    if ! diff -rq "$ROOT/$item" "$LIVE_TARGET/$item" >/dev/null 2>&1; then
+  for item in plugin.json skills shared bin/review-panel-ctl; do
+    if [ ! -e "$LIVE_TARGET/$item" ]; then
+      STALE=1
+      break
+    fi
+    if [ -e "$ROOT/$item" ] && ! diff -rq "$ROOT/$item" "$LIVE_TARGET/$item" >/dev/null 2>&1; then
       STALE=1
       break
     fi

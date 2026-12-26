@@ -117,8 +117,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [ -n "${GO_BIN:-}" ]; then
+  :
+elif [ -x /opt/homebrew/bin/go ]; then
+  GO_BIN=/opt/homebrew/bin/go
+elif command -v go >/dev/null 2>&1; then
+  GO_BIN="$(command -v go)"
+else
+  echo "Error: go binary not found (checked GO_BIN, /opt/homebrew/bin/go, and PATH)." >&2
+  exit 1
+fi
+
 chmod 755 "$STAGE"
 cp -RP "$PLUGIN_DIR/plugin.json" "$PLUGIN_DIR/skills" "$PLUGIN_DIR/shared" "$STAGE/"
+mkdir -p "$STAGE/bin"
+(cd "$PLUGIN_DIR" && "$GO_BIN" build -trimpath -o "$STAGE/bin/review-panel-ctl" ./cmd/review-panel-ctl)
+chmod 755 "$STAGE/bin/review-panel-ctl"
 printf '%s\n' "$PLUGIN_DIR" > "$STAGE/$MARKER_NAME"
 
 case "$ACTION" in

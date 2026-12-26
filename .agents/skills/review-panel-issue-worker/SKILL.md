@@ -7,10 +7,10 @@ description: Autonomous GitHub Issue builder for review-panel. Checks live quota
 
 Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` queue-drain runs. Pre-approved `agent:approved` issues do not require interactive plan confirmation, but **must never push directly to `main`**.
 
-*(Schedule, gate, and permissions are rendered from `cmd/autoworker` and `~/.config/autoworker/projects.json` (non-privileged defaults in `.autoworker.json`); deploy changes only from `main` via `autoworker install --project review-panel` or `./scripts/install_automation.sh`.)*
+*(Schedule, gate, and permissions are rendered from `cmd/review-panel-ctl` and `~/.config/review-panel-ctl/projects.json` (with read-through fallback to `~/.config/autoworker/projects.json` and non-privileged defaults in `.review-panel-ctl.json`); deploy changes only from `main` via `review-panel-ctl install --project review-panel` or `./scripts/install_automation.sh`.)*
 
 ## 1. Quota Low-Water-Mark Check
-- Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `autoworker gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, pinned in sidecar `config.env` from `~/.config/autoworker/projects.json` / `.autoworker.json`; `local/automation.env` applies only during local dev with `AUTOWORKER_ALLOW_UNPINNED=1`).
+- Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `review-panel-ctl gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, pinned in sidecar `config.env` from `~/.config/review-panel-ctl/projects.json` / `.review-panel-ctl.json`; `local/automation.env` applies only during local dev with `REVIEW_PANEL_CTL_ALLOW_UNPINNED=1`).
 - For manual `/goal` runs, check `/Users/neonstalwart/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
 
 ## 2. Poll Approved GitHub Issues
@@ -67,7 +67,7 @@ Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` 
 5. Update labels and register the PR for reactive feedback wakeups (uses `$ANTIGRAVITY_CONVERSATION_ID`):
    ```bash
    /opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress" --add-label "agent:pr-ready"
-   ~/.gemini/config/sidecars/review-panel-issue-worker/autoworker pr-watch register --repo <REPO_DIR> --pr <PR_NUM> --issue <N> --worktree .review-panel/worktrees/issue-<N>
+   ~/.gemini/config/sidecars/review-panel-issue-worker/review-panel-ctl pr-watch register --repo <REPO_DIR> --pr <PR_NUM> --issue <N> --worktree .review-panel/worktrees/issue-<N>
    ```
 
 ## 5. Addressing PR Feedback (Follow-Up Wakeups)

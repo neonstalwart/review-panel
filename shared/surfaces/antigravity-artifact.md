@@ -232,7 +232,7 @@ flowchart LR
 
 ## Conversation Lifecycle Sync
 
-All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and [conversation-lifecycle.py](../scripts/conversation-lifecycle.py).
+All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and the installed `review-panel-ctl lifecycle` Go CLI.
 
 - **When to run:** As a standalone final tool call **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (never in parallel with artifact edits; Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` creating a `PENDING` draft review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate `done` update does not prematurely archive the conversation.
 - **Banner-to-state mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above):
@@ -246,10 +246,10 @@ All `ConversationService` operations (single-slot prefix precedence, origin tagg
 | 5 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
 
 - Reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` awaiting author fixes) stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`) rather than transitioning to `done` (`✅`).
-- Invoke:
+- **Invoke** (`$REVIEW_PANEL_CTL_BIN` when set, otherwise the installed plugin binary):
 
 ```bash
-python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
+~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle --state <caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
 ```
 
 ## Chat Reply Rule

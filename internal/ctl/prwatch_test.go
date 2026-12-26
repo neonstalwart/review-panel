@@ -1,0 +1,827 @@
+package ctl
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type fakePRWatchGH struct {
+	prs            map[int]*PullRequestInfo
+	prErrs         map[int]error
+	issueComments  map[int][]Comment
+	reviews        map[int][]Review
+	reviewComments map[int][]Comment
+	failedChecks   map[string][]string
+	onGetPR        func(prNum int)
+}
+
+func (f *fakePRWatchGH) GetPullRequest(_ context.Context, prNum int) (*PullRequestInfo, error) {
+	if f.onGetPR != nil {
+		f.onGetPR(prNum)
+	}
+	if err, ok := f.prErrs[prNum]; ok {
+		return nil, err
+	}
+	pr, ok := f.prs[prNum]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return pr, nil
+}
+
+func (f *fakePRWatchGH) ListIssueComments(_ context.Context, prNum int) ([]Comment, error) {
+	return f.issueComments[prNum], nil
+}
+
+func (f *fakePRWatchGH) ListPullReviews(_ context.Context, prNum int) ([]Review, error) {
+	return f.reviews[prNum], nil
+}
+
+func (f *fakePRWatchGH) ListPullReviewComments(_ context.Context, prNum int) ([]Comment, error) {
+	return f.reviewComments[prNum], nil
+}
+
+func (f *fakePRWatchGH) ListFailedChecks(_ context.Context, sha string) ([]string, error) {
+	return f.failedChecks[sha], nil
+}
+
+func TestPollWatchesMissingOrEmptySkipsEverything(t *testing.T) {
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "missing.json")
+	ghCalled := false
+	quotaCalled := false
+
+	var stdout bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: missingPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			ghCalled = true
+			return nil, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalled = true
+			return nil, nil
+		},
+		Stdout: &stdout,
+	})
+	if err != nil {
+		t.Fatalf("PollWatches missing: %v", err)
+	}
+	if ghCalled || quotaCalled {
+		t.Fatalf("expected 0 GitHub/agy calls, got gh=%v quota=%v", ghCalled, quotaCalled)
+	}
+	if !strings.Contains(stdout.String(), "no watched PRs") {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
+	}
+
+	emptyPath := filepath.Join(dir, "empty.json")
+	if err := SaveWatchesAtomic(emptyPath, &WatchesFile{}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	err = PollWatches(context.Background(), PollOptions{
+		WatchesPath: emptyPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			ghCalled = true
+			return nil, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalled = true
+			return nil, nil
+		},
+		Stdout: &stdout,
+	})
+	if err != nil || ghCalled || quotaCalled {
+		t.Fatalf("empty watches failed: err=%v gh=%v quota=%v", err, ghCalled, quotaCalled)
+	}
+}
+
+func TestArchiveConversationRequest(t *testing.T) {
+	var gotHeader, gotProto, gotCT, gotPath string
+	var gotBody map[string]any
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotHeader = r.Header.Get("x-antigravity-csrf-token")
+		gotProto = r.Header.Get("Connect-Protocol-Version")
+		gotCT = r.Header.Get("Content-Type")
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &gotBody)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	if err := ArchiveConversation(context.Background(), newTestHTTPClient(handler), "127.0.0.1:8080", "csrf-xyz", "conv-123"); err != nil {
+		t.Fatalf("ArchiveConversation: %v", err)
+	}
+	if gotPath != "/product.v1.ConversationService/UpdateConversation" {
+		t.Fatalf("path = %q", gotPath)
+	}
+	if gotHeader != "csrf-xyz" || gotProto != "1" || gotCT != "application/json" {
+		t.Fatalf("unexpected headers: csrf=%q proto=%q ct=%q", gotHeader, gotProto, gotCT)
+	}
+	if gotBody["conversationId"] != "conv-123" {
+		t.Fatalf("unexpected body: %+v", gotBody)
+	}
+	anns, _ := gotBody["annotations"].(map[string]any)
+	if anns["archived"] != true {
+		t.Fatalf("expected annotations.archived=true, got %+v", gotBody)
+	}
+}
+
+func TestMissingLSEnvVarsAndArchiveConversationErrors(t *testing.T) {
+	if got := MissingLSEnvVars("", ""); len(got) != 2 || got[0] != "ANTIGRAVITY_LS_ADDRESS" || got[1] != "ANTIGRAVITY_CSRF_TOKEN" {
+		t.Fatalf("both missing = %v", got)
+	}
+	if got := MissingLSEnvVars("127.0.0.1:9999", " "); len(got) != 1 || got[0] != "ANTIGRAVITY_CSRF_TOKEN" {
+		t.Fatalf("csrf missing = %v", got)
+	}
+	if got := MissingLSEnvVars("127.0.0.1:9999", "secret"); len(got) != 0 {
+		t.Fatalf("none missing = %v", got)
+	}
+
+	if err := ArchiveConversation(context.Background(), nil, "127.0.0.1:9999", "secret-tok", " "); err == nil || !strings.Contains(err.Error(), "empty conversation ID") {
+		t.Fatalf("expected empty convID error, got %v", err)
+	}
+	err := ArchiveConversation(context.Background(), nil, "", "secret-tok", "conv-1")
+	if err == nil || !strings.Contains(err.Error(), "ANTIGRAVITY_LS_ADDRESS") || strings.Contains(err.Error(), "secret-tok") {
+		t.Fatalf("unexpected missing env error: %v", err)
+	}
+
+	var gotURL string
+	client := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.String()
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("backend unavailable"))
+	}))
+	err = ArchiveConversation(context.Background(), client, "https://127.0.0.1:8443/", "secret-tok", "conv-1")
+	if gotURL != "https://127.0.0.1:8443/product.v1.ConversationService/UpdateConversation" {
+		t.Fatalf("unexpected endpoint URL %q", gotURL)
+	}
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500: backend unavailable") {
+		t.Fatalf("expected HTTP 500 snippet, got %v", err)
+	}
+}
+
+func TestPollWatchesMergedClosedFilteringAndDryRun(t *testing.T) {
+	dir := t.TempDir()
+	wt := func(name string) string { return filepath.Join(dir, ".review-panel", "worktrees", name) }
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"10": {PR: 10, Issue: 1, Branch: "auto/issue-1", Worktree: wt("issue-1"), ConversationID: "conv-10"},
+			"11": {PR: 11, Issue: 2, Branch: "auto/issue-2", Worktree: wt("issue-2"), ConversationID: "conv-11"},
+			"12": {PR: 12, Issue: 3, Branch: "auto/issue-3", Worktree: wt("issue-3"), ConversationID: "conv-12", LastIssueCommentID: 5},
+			"13": {PR: 13, Issue: 4, Branch: "auto/issue-4", Worktree: wt("issue-4"), ConversationID: "conv-13"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			10: {Number: 10, State: "closed", Merged: true},
+			11: {Number: 11, State: "closed", Merged: false},
+			12: {Number: 12, State: "open", HTMLURL: "https://github.com/o/r/pull/12", Head: PullRequestHead{SHA: "sha12"}},
+			13: {Number: 13, State: "open", HTMLURL: "https://github.com/o/r/pull/13", Head: PullRequestHead{SHA: "sha13abcdef"}},
+		},
+		issueComments: map[int][]Comment{
+			12: {{ID: 6, Body: "Bot update\n\n<!-- review-panel-ctl-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+			13: {{ID: 20, Body: "Please fix lint", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+		reviews: map[int][]Review{
+			12: {{ID: 7, State: "APPROVED", Body: "LGTM!", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+			13: {{ID: 30, State: "CHANGES_REQUESTED", Body: "", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+		reviewComments: map[int][]Comment{
+			12: {{ID: 8, Body: "Self reply <!-- review-panel-ctl-agent -->", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+			13: {{ID: 40, Body: "Rename variable", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+		failedChecks: map[string][]string{
+			"sha13abcdef": {"go-test", "go-vet"},
+		},
+	}
+
+	var dryOut bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		DryRun:      true,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			return &QuotaResult{OK: true, Summary: "5h=90.0% (min 25%), weekly=90.0% (min 20%)"}, nil
+		},
+		Archive: func(context.Context, string) error {
+			t.Fatal("Archive should not run in dry-run")
+			return nil
+		},
+		CleanupWorktree: func(context.Context, string, string, io.Writer) {
+			t.Fatal("CleanupWorktree should not run in dry-run")
+		},
+		SendMessage: func(context.Context, string, string) error {
+			t.Fatal("SendMessage should not run in dry-run")
+			return nil
+		},
+		Stdout: &dryOut,
+	})
+	if err != nil {
+		t.Fatalf("dry-run PollWatches: %v", err)
+	}
+	if !strings.Contains(dryOut.String(), "DRY_RUN: PR #10 is MERGED") ||
+		!strings.Contains(dryOut.String(), "DRY_RUN: PR #11 is CLOSED") ||
+		!strings.Contains(dryOut.String(), "PR #12 has no new feedback") ||
+		!strings.Contains(dryOut.String(), "DRY_RUN: would wake conv-13 for PR #13") {
+		t.Fatalf("unexpected dry-run stdout:\n%s", dryOut.String())
+	}
+	wfDry, _, _ := LoadWatches(watchesPath)
+	if len(wfDry.Watches) != 4 || wfDry.Watches["12"].LastIssueCommentID != 5 || wfDry.Watches["13"].LastIssueCommentID != 0 {
+		t.Fatalf("dry-run mutated watches file: %+v", wfDry.Watches)
+	}
+
+	var archivedIDs, cleanedWorktrees []string
+	var sentConv, sentPrompt string
+	quotaCalls := 0
+	var out, errBuf bytes.Buffer
+
+	err = PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		DryRun:      false,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "5h=80.0% (min 25%), weekly=75.0% (min 20%)"}, nil
+		},
+		Archive: func(_ context.Context, convID string) error {
+			if convID == "conv-11" {
+				return errors.New("env unset")
+			}
+			archivedIDs = append(archivedIDs, convID)
+			return nil
+		},
+		CleanupWorktree: func(_ context.Context, _, wt string, _ io.Writer) {
+			cleanedWorktrees = append(cleanedWorktrees, wt)
+		},
+		SendMessage: func(_ context.Context, convID, prompt string) error {
+			sentConv = convID
+			sentPrompt = prompt
+			return nil
+		},
+		Stdout: &out,
+		Stderr: &errBuf,
+	})
+	if err != nil {
+		t.Fatalf("live PollWatches: %v", err)
+	}
+	if quotaCalls != 1 {
+		t.Fatalf("quotaCalls = %d, want 1", quotaCalls)
+	}
+	if len(archivedIDs) != 1 || archivedIDs[0] != "conv-10" {
+		t.Fatalf("archivedIDs = %v", archivedIDs)
+	}
+	if !strings.Contains(errBuf.String(), "warn: cannot archive conv-11") {
+		t.Fatalf("expected archive warning on stderr, got %q", errBuf.String())
+	}
+	if len(cleanedWorktrees) != 2 || cleanedWorktrees[0] != wt("issue-1") || cleanedWorktrees[1] != wt("issue-2") {
+		t.Fatalf("cleanedWorktrees = %v", cleanedWorktrees)
+	}
+	if sentConv != "conv-13" || !strings.Contains(sentPrompt, "1 review(s) (CHANGES_REQUESTED); 1 PR comment(s); 1 inline review comment(s); failing checks on sha13ab: go-test, go-vet") {
+		t.Fatalf("unexpected wakeup conv=%q prompt=%q", sentConv, sentPrompt)
+	}
+	// Empty WorkerSkill/VerifyCmd omit review-panel-specific fallbacks.
+	if strings.Contains(sentPrompt, "review-panel-issue-worker") || strings.Contains(sentPrompt, "./scripts/test.sh") {
+		t.Fatalf("unexpected hardcoded review-panel fallback in wakeup prompt: %q", sentPrompt)
+	}
+	if !strings.Contains(sentPrompt, "run the project's test suite") || !strings.Contains(sentPrompt, DefaultAgentMarker) {
+		t.Fatalf("expected generic wakeup prompt, got %q", sentPrompt)
+	}
+
+	wfAfter, _, err := LoadWatches(watchesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wfAfter.Watches) != 2 || wfAfter.Watches["10"] != nil || wfAfter.Watches["11"] != nil {
+		t.Fatalf("merged/closed watches not deleted: %+v", wfAfter.Watches)
+	}
+	if wfAfter.Watches["12"].LastIssueCommentID != 6 || wfAfter.Watches["12"].LastReviewID != 7 || wfAfter.Watches["12"].LastReviewCommentID != 8 {
+		t.Fatalf("PR #12 watermarks did not advance past ignored items: %+v", wfAfter.Watches["12"])
+	}
+	w13 := wfAfter.Watches["13"]
+	if w13.LastIssueCommentID != 20 || w13.LastReviewID != 30 || w13.LastReviewCommentID != 40 || w13.LastFailedCheckKey != "sha13abcdef:go-test,go-vet" {
+		t.Fatalf("PR #13 watermarks incorrect: %+v", w13)
+	}
+}
+
+func TestPollWatchesSendFailureDoesNotAdvanceWatermarksAndQuotaCached(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"20": {PR: 20, Issue: 1, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-1"), ConversationID: "conv-20"},
+			"21": {PR: 21, Issue: 2, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-2"), ConversationID: "conv-21"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			20: {Number: 20, State: "open", Head: PullRequestHead{SHA: "aaa111"}},
+			21: {Number: 21, State: "open", Head: PullRequestHead{SHA: "bbb222"}},
+		},
+		issueComments: map[int][]Comment{
+			20: {{ID: 10, Body: "Comment 1", User: GitHubUser{Login: "alice"}, AuthorAssociation: "OWNER"}},
+			21: {{ID: 11, Body: "Comment 2", User: GitHubUser{Login: "bob"}, AuthorAssociation: "COLLABORATOR"}},
+		},
+	}
+
+	quotaCalls := 0
+	var errBuf bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalls++
+			return &QuotaResult{OK: true, Summary: "5h=80.0% (min 25%), weekly=75.0% (min 20%)"}, nil
+		},
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			if convID == "conv-20" {
+				return errors.New("send failed")
+			}
+			return nil
+		},
+		Stderr: &errBuf,
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+	if quotaCalls != 1 {
+		t.Fatalf("expected quota check cached (1 call), got %d", quotaCalls)
+	}
+	if !strings.Contains(errBuf.String(), "agentapi send-message failed for PR #20") {
+		t.Fatalf("expected send-message error on stderr, got %q", errBuf.String())
+	}
+
+	wfAfter, _, _ := LoadWatches(watchesPath)
+	if wfAfter.Watches["20"].LastIssueCommentID != 0 {
+		t.Fatalf("PR #20 watermark advanced despite send failure: %+v", wfAfter.Watches["20"])
+	}
+	if wfAfter.Watches["21"].LastIssueCommentID != 11 {
+		t.Fatalf("PR #21 watermark did not advance on success: %+v", wfAfter.Watches["21"])
+	}
+}
+
+func TestPollWatchesAuthorAllowlistAndApprovedSuppression(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"30": {PR: 30, Issue: 3, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-3"), ConversationID: "conv-30"},
+			"31": {PR: 31, Issue: 4, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-4"), ConversationID: "conv-31"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			30: {Number: 30, State: "open", Head: PullRequestHead{SHA: "aaa"}},
+			31: {Number: 31, State: "open", Head: PullRequestHead{SHA: "bbb"}},
+		},
+		issueComments: map[int][]Comment{
+			30: {{ID: 1, Body: "drive-by", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE"}},
+			31: {{ID: 2, Body: "allowed bot", User: GitHubUser{Login: "TrustedBot"}, AuthorAssociation: "NONE"}},
+		},
+		reviews: map[int][]Review{
+			30: {{ID: 3, State: "APPROVED", Body: "Looks great!", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+	}
+
+	var woke []string
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath:    watchesPath,
+		RepoDir:        dir,
+		AllowedAuthors: ParseAllowedAuthorsEnv(" trustedbot , other "),
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			woke = append(woke, convID)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+	if len(woke) != 1 || woke[0] != "conv-31" {
+		t.Fatalf("woke = %v, want [conv-31]", woke)
+	}
+
+	wfAfter, _, _ := LoadWatches(watchesPath)
+	if wfAfter.Watches["30"].LastIssueCommentID != 1 || wfAfter.Watches["30"].LastReviewID != 3 {
+		t.Fatalf("PR #30 watermarks did not advance past ignored comment/approval: %+v", wfAfter.Watches["30"])
+	}
+}
+
+func TestPollWatchesLowQuotaContinuesCleanupAndErrorResilience(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"1": {PR: 1, Issue: 1, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-1"), ConversationID: "conv-1"},
+			"2": {PR: 2, Issue: 2, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-2"), ConversationID: "conv-2"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	// Low quota on PR #1 must NOT prevent PR #2 MERGED cleanup.
+	ghLow := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			1: {Number: 1, State: "open", Head: PullRequestHead{SHA: "aaa"}},
+			2: {Number: 2, State: "closed", Merged: true},
+		},
+		issueComments: map[int][]Comment{
+			1: {{ID: 10, Body: "Fix", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"}},
+		},
+	}
+	var cleaned []string
+	var stdout bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return ghLow, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			return &QuotaResult{OK: false, Summary: "5h=5.0% (min 25%)"}, nil
+		},
+		Archive: func(context.Context, string) error { return nil },
+		CleanupWorktree: func(_ context.Context, _, wt string, _ io.Writer) {
+			cleaned = append(cleaned, wt)
+		},
+		SendMessage: func(context.Context, string, string) error {
+			t.Fatal("should not send message on low quota")
+			return nil
+		},
+		Stdout: &stdout,
+	})
+	if err != nil {
+		t.Fatalf("low-quota PollWatches: %v", err)
+	}
+	if len(cleaned) != 1 || !strings.Contains(stdout.String(), "deferring PR #1") {
+		t.Fatalf("expected PR #2 cleanup despite low quota on PR #1: cleaned=%v stdout=%q", cleaned, stdout.String())
+	}
+	wfAfter, _, _ := LoadWatches(watchesPath)
+	if wfAfter.Watches["1"] == nil || wfAfter.Watches["1"].LastIssueCommentID != 0 || wfAfter.Watches["2"] != nil {
+		t.Fatalf("unexpected state after low quota: %+v", wfAfter.Watches)
+	}
+
+	// Per-PR HTTP 500 continues to PR #4 cleanup and returns joined error.
+	wfErr := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"3": {PR: 3, Issue: 3, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-3"), ConversationID: "conv-3"},
+			"4": {PR: 4, Issue: 4, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-4"), ConversationID: "conv-4"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wfErr); err != nil {
+		t.Fatal(err)
+	}
+	ghErr := &fakePRWatchGH{
+		prErrs: map[int]error{3: &GitHubHTTPError{StatusCode: http.StatusInternalServerError, Body: "boom"}},
+		prs:    map[int]*PullRequestInfo{4: {Number: 4, State: "closed", Merged: true}},
+	}
+	err = PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return ghErr, nil
+		},
+		Archive:         func(context.Context, string) error { return nil },
+		CleanupWorktree: func(context.Context, string, string, io.Writer) {},
+	})
+	if err == nil || !strings.Contains(err.Error(), "PR #3") {
+		t.Fatalf("expected joined PR #3 error, got %v", err)
+	}
+	wfErrAfter, _, _ := LoadWatches(watchesPath)
+	if wfErrAfter.Watches["3"] == nil || wfErrAfter.Watches["4"] != nil {
+		t.Fatalf("expected PR #4 removed despite PR #3 500: %+v", wfErrAfter.Watches)
+	}
+
+	// Global HTTP 403 aborts remaining PRs while flushing earlier cleanup.
+	wfAuth := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"5": {PR: 5, Issue: 5, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-5"), ConversationID: "conv-5"},
+			"6": {PR: 6, Issue: 6, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-6"), ConversationID: "conv-6"},
+			"7": {PR: 7, Issue: 7, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-7"), ConversationID: "conv-7"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wfAuth); err != nil {
+		t.Fatal(err)
+	}
+	visited7 := false
+	ghAuth := &fakePRWatchGH{
+		prs:    map[int]*PullRequestInfo{5: {Number: 5, State: "closed", Merged: true}, 7: {Number: 7, State: "closed", Merged: true}},
+		prErrs: map[int]error{6: &GitHubHTTPError{StatusCode: http.StatusForbidden, Body: "bad token"}},
+		onGetPR: func(prNum int) {
+			if prNum == 7 {
+				visited7 = true
+			}
+		},
+	}
+	err = PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return ghAuth, nil
+		},
+		Archive:         func(context.Context, string) error { return nil },
+		CleanupWorktree: func(context.Context, string, string, io.Writer) {},
+	})
+	if err == nil || !IsGlobalGitHubAuthError(err) {
+		t.Fatalf("expected global auth error, got %v", err)
+	}
+	if visited7 {
+		t.Fatal("expected PR #7 to be skipped after global 403")
+	}
+	wfAuthAfter, _, _ := LoadWatches(watchesPath)
+	if wfAuthAfter.Watches["5"] != nil || wfAuthAfter.Watches["6"] == nil || wfAuthAfter.Watches["7"] == nil {
+		t.Fatalf("expected PR #5 cleanup flushed on 403 abort: %+v", wfAuthAfter.Watches)
+	}
+}
+
+func TestPollWatchesReloadMergePreservesConcurrentRegisterWatch(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"10": {PR: 10, Issue: 1, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-1"), ConversationID: "conv-10"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	registered := false
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{10: {Number: 10, State: "closed", Merged: true}},
+		onGetPR: func(int) {
+			if !registered {
+				registered = true
+				if _, err := RegisterWatch(watchesPath, dir, ".review-panel", 99, 99, ".review-panel/worktrees/issue-99", "", DefaultBranchPrefix, "conv-99"); err != nil {
+					t.Errorf("concurrent RegisterWatch: %v", err)
+				}
+			}
+		},
+	}
+
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		Archive:         func(context.Context, string) error { return nil },
+		CleanupWorktree: func(context.Context, string, string, io.Writer) {},
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+
+	wfAfter, _, err := LoadWatches(watchesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wfAfter.Watches["10"] != nil {
+		t.Fatalf("expected merged PR #10 deleted: %+v", wfAfter.Watches)
+	}
+	if wfAfter.Watches["99"] == nil || wfAfter.Watches["99"].ConversationID != "conv-99" {
+		t.Fatalf("concurrently registered PR #99 was lost: %+v", wfAfter.Watches)
+	}
+}
+
+func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
+	repoDir := t.TempDir()
+	outside := t.TempDir()
+	marker := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	CleanupWorktree(context.Background(), repoDir, ".custom", outside, &stderr)
+	if !strings.Contains(stderr.String(), "refusing to remove worktree") {
+		t.Fatalf("expected refusal warning on stderr, got %q", stderr.String())
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("outside directory marker missing: %v", err)
+	}
+
+	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
+	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "custom-worker", "make test", "<!-- custom-agent -->")
+	if !strings.Contains(prompt, "New feedback on PR #9 (https://github.com/o/r/pull/9, issue #4): 1 PR comment(s).") || !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") || !strings.Contains(prompt, "git rebase origin/main") || !strings.Contains(prompt, "--force-with-lease") {
+		t.Fatalf("unexpected custom wakeup prompt: %q", prompt)
+	}
+	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
+	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") {
+		t.Fatalf("unexpected generic wakeup prompt: %q", generic)
+	}
+	standalone := buildWakeupPrompt(74, "https://github.com/o/r/pull/74", 0, "1 review(s) (COMMENTED)", "/wt", "", "", DefaultAgentMarker)
+	if !strings.Contains(standalone, "New feedback on PR #74 (https://github.com/o/r/pull/74): 1 review(s) (COMMENTED).") || strings.Contains(standalone, "issue #") {
+		t.Fatalf("unexpected standalone wakeup prompt: %q", standalone)
+	}
+}
+
+func TestPollWatchesSkipsPendingAndDismissedReviews(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"36": {PR: 36, Issue: 34, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-34"), ConversationID: "conv-36"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			36: {Number: 36, State: "open", HTMLURL: "https://github.com/o/r/pull/36", Head: PullRequestHead{SHA: "aaa"}},
+		},
+		reviews: map[int][]Review{
+			36: {
+				{ID: 9, State: "DISMISSED", Body: "Old dismissed note", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"},
+				{ID: 10, State: "PENDING", Body: "Draft review not submitted", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"},
+			},
+		},
+	}
+
+	var woke []string
+	opts := PollOptions{
+		WatchesPath:   watchesPath,
+		RepoDir:       dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			woke = append(woke, convID)
+			return nil
+		},
+	}
+
+	// Poll 1: DISMISSED advances watermark to 9; PENDING does not wake or advance to 10.
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 1: %v", err)
+	}
+	if len(woke) != 0 {
+		t.Fatalf("expected no wakeup for DISMISSED/PENDING reviews, got %v", woke)
+	}
+	wfAfter1, _, _ := LoadWatches(watchesPath)
+	if wfAfter1.Watches["36"].LastReviewID != 9 {
+		t.Fatalf("LastReviewID = %d, want 9 (must not advance past PENDING review 10)", wfAfter1.Watches["36"].LastReviewID)
+	}
+
+	// Poll 2: once review 10 is submitted as COMMENTED, watcher wakes and advances to 10.
+	gh.reviews[36][1].State = "COMMENTED"
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 2: %v", err)
+	}
+	if len(woke) != 1 || woke[0] != "conv-36" {
+		t.Fatalf("expected wakeup once PENDING draft was submitted, got %v", woke)
+	}
+	wfAfter2, _, _ := LoadWatches(watchesPath)
+	if wfAfter2.Watches["36"].LastReviewID != 10 {
+		t.Fatalf("LastReviewID = %d, want 10", wfAfter2.Watches["36"].LastReviewID)
+	}
+}
+
+func TestPollWatchesInterleavedPendingDraftReview(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"36": {PR: 36, Issue: 34, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-34"), ConversationID: "conv-36"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			36: {Number: 36, State: "open", HTMLURL: "https://github.com/o/r/pull/36", Head: PullRequestHead{SHA: "aaa"}},
+		},
+		reviews: map[int][]Review{
+			36: {
+				{ID: 10, State: "PENDING", Body: "Draft review", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"},
+				{ID: 12, State: "APPROVED", Body: "LGTM", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"},
+			},
+		},
+	}
+	var woke []string
+	opts := PollOptions{
+		WatchesPath:   watchesPath,
+		RepoDir:       dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			woke = append(woke, convID)
+			return nil
+		},
+	}
+
+	// Poll 1: review 12 advances LastReviewID to 12 while review 10 stays in PendingReviewIDs.
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 1: %v", err)
+	}
+	if len(woke) != 0 {
+		t.Fatalf("expected 0 wakeups in poll 1, got %v", woke)
+	}
+	wf1, _, _ := LoadWatches(watchesPath)
+	if wf1.Watches["36"].LastReviewID != 12 || !reflect.DeepEqual(wf1.Watches["36"].PendingReviewIDs, []int64{10}) {
+		t.Fatalf("poll 1 state = %+v, want LastReviewID=12 PendingReviewIDs=[10]", wf1.Watches["36"])
+	}
+
+	// Poll 2: review 10 submitted as COMMENTED despite LastReviewID=12 -> MUST wake.
+	gh.reviews[36][0].State = "COMMENTED"
+	gh.reviews[36][0].Body = "Fix issue"
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 2: %v", err)
+	}
+	if !reflect.DeepEqual(woke, []string{"conv-36"}) {
+		t.Fatalf("expected wakeup for interleaved submitted draft 10, got %v", woke)
+	}
+	wf2, _, _ := LoadWatches(watchesPath)
+	if wf2.Watches["36"].LastReviewID != 12 || len(wf2.Watches["36"].PendingReviewIDs) != 0 {
+		t.Fatalf("poll 2 state = %+v, want LastReviewID=12 PendingReviewIDs=[]", wf2.Watches["36"])
+	}
+
+	// Poll 3: review 15 appears as PENDING then disappears (deleted draft) -> pruned with 0 wakeups.
+	woke = nil
+	gh.reviews[36] = append(gh.reviews[36], Review{ID: 15, State: "PENDING", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"})
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 3a: %v", err)
+	}
+	wf3a, _, _ := LoadWatches(watchesPath)
+	if !reflect.DeepEqual(wf3a.Watches["36"].PendingReviewIDs, []int64{15}) {
+		t.Fatalf("poll 3a state = %+v, want PendingReviewIDs=[15]", wf3a.Watches["36"])
+	}
+	gh.reviews[36] = gh.reviews[36][:2]
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 3b: %v", err)
+	}
+	wf3b, _, _ := LoadWatches(watchesPath)
+	if len(woke) != 0 || len(wf3b.Watches["36"].PendingReviewIDs) != 0 {
+		t.Fatalf("poll 3b woke=%v state=%+v", woke, wf3b.Watches["36"])
+	}
+
+	// Poll 4: concurrent update to PendingReviewIDs must not be clobbered by stale flush.
+	woke = nil
+	gh.reviews[36] = append(gh.reviews[36], Review{ID: 20, State: "PENDING", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER"})
+	mutated := false
+	gh.onGetPR = func(prNum int) {
+		if prNum == 36 && !mutated {
+			mutated = true
+			if err := WithWatchesLock(watchesPath, func() error {
+				cur, _, err := LoadWatches(watchesPath)
+				if err != nil {
+					return err
+				}
+				cur.Watches["36"].PendingReviewIDs = []int64{99}
+				return SaveWatchesAtomic(watchesPath, cur)
+			}); err != nil {
+				t.Errorf("concurrent pending update: %v", err)
+			}
+		}
+	}
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 4: %v", err)
+	}
+	wf4, _, _ := LoadWatches(watchesPath)
+	if !reflect.DeepEqual(wf4.Watches["36"].PendingReviewIDs, []int64{99}) {
+		t.Fatalf("concurrent PendingReviewIDs overwritten: got %v, want [99]", wf4.Watches["36"].PendingReviewIDs)
+	}
+}

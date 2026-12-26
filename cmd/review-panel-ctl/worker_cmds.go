@@ -1,0 +1,231 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"review-panel/internal/ctl"
+)
+
+func runGateCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		return errors.New("usage: review-panel-ctl gate [--repo <dir>] -- <cmd...>")
+	}
+
+	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleIssueWorker, roleConfigOptions{loadUnpinnedQuota: true, chdir: true})
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	pausePath, err := ctl.PausePath(repoDir, stateDir)
+	if err != nil {
+		return err
+	}
+	if paused, err := ctl.CheckPauseNotice(pausePath, "gate", time.Now(), os.Stdout); err != nil {
+		return err
+	} else if paused {
+		return nil
+	}
+	min5h, minWeekly, err := loadQuotaThresholds()
+	if err != nil {
+		return err
+	}
+	maxOpen, err := ctl.ParseNonNegativeIntEnv("MAX_OPEN_AGENT_PRS", ctl.DefaultMaxOpenAgentPRs)
+	if err != nil {
+		return err
+	}
+	branchPrefix, err := configuredBranchPrefix()
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+	agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+
+	gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	skipQueue := os.Getenv("GATE_SKIP_QUEUE") == "1"
+	var owner, repo string
+	if !skipQueue {
+		owner, repo, err = ctl.ResolveRepoSlug(gateCtx, repoDir)
+		if err != nil {
+			return err
+		}
+	}
+
+	launchArgs, shouldLaunch, err := ctl.RunGate(gateCtx, ctl.GateOptions{
+		SkipQueue:       skipQueue,
+		MaxOpenAgentPRs: maxOpen,
+		BranchPrefix:    branchPrefix,
+		Labels:          configuredLabels(),
+		RepoOwner:       owner,
+		RepoName:        repo,
+		AllowedAuthors:  ctl.ParseAllowedAuthorsEnv(os.Getenv("ALLOWED_AUTHORS")),
+		QueueClientFactory: func(ctx context.Context) (ctl.IssueQueueClient, error) {
+			gh, _, err := newGitHubClientWithActor(ctx, owner, repo, ghBin)
+			return gh, err
+		},
+		CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
+			return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+		},
+		CmdArgs: cmdArgs,
+		Stdout:  os.Stdout,
+	})
+	cancel()
+	if err != nil {
+		return err
+	}
+	if !shouldLaunch {
+		return nil
+	}
+	return execCommand(launchArgs)
+}
+
+func runPRWatchCmd(ctx context.Context, args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: review-panel-ctl pr-watch <register|poll> [options]")
+	}
+	switch args[0] {
+	case "register":
+		return runPRWatchRegister(args[1:])
+	case "poll":
+		return runPRWatchPoll(ctx, args[1:])
+	default:
+		return fmt.Errorf("unknown pr-watch subcommand %q (expected register or poll)", args[0])
+	}
+}
+
+func runPRWatchRegister(args []string) error {
+	fs := flag.NewFlagSet("pr-watch register", flag.ContinueOnError)
+	prNum := fs.Int("pr", 0, "Pull request number")
+	issueNum := fs.Int("issue", 0, "Issue number (optional; 0 for standalone PR)")
+	worktree := fs.String("worktree", "", "Isolated worktree path")
+	branch := fs.String("branch", "", "Git branch name (defaults to <branch_prefix>issue-<N> or <branch_prefix>pr-<PR>)")
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	_, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleIssueWorker, roleConfigOptions{})
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	branchPrefix, err := configuredBranchPrefix()
+	if err != nil {
+		return err
+	}
+	convID := envOrDefault("CONVERSATION_ID", os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	watchesPath := envOrDefault("WATCHES_FILE", filepath.Join(repoDir, stateDir, "pr-watches.json"))
+
+	entry, err := ctl.RegisterWatch(watchesPath, repoDir, stateDir, *prNum, *issueNum, *worktree, *branch, branchPrefix, convID)
+	if err != nil {
+		return err
+	}
+	if entry.Issue > 0 {
+		fmt.Printf("pr-watch: registered PR #%d (issue #%d) -> %s\n", entry.PR, entry.Issue, entry.ConversationID)
+	} else {
+		fmt.Printf("pr-watch: registered PR #%d -> %s\n", entry.PR, entry.ConversationID)
+	}
+	return nil
+}
+
+func runPRWatchPoll(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("pr-watch poll", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RolePRWatcher, roleConfigOptions{nonPrivKeys: nonPrivilegedWatcherEnvKeys, loadUnpinnedQuota: true, chdir: true})
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	pausePath, err := ctl.PausePath(repoDir, stateDir)
+	if err != nil {
+		return err
+	}
+	if paused, err := ctl.CheckPauseNotice(pausePath, "pr-watch", time.Now(), os.Stdout); err != nil {
+		return err
+	} else if paused {
+		return nil
+	}
+	min5h, minWeekly, err := loadQuotaThresholds()
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+	agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+	agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(homeDir))
+	model := envOrDefault("MODEL", ctl.DefaultModel)
+	watchesPath := envOrDefault("WATCHES_FILE", filepath.Join(repoDir, stateDir, "pr-watches.json"))
+	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	warnMissingLSEnv("pr-watch", lsAddr, csrfToken, "conversation archiving on PR merge/close")
+
+	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	return ctl.PollWatches(pollCtx, ctl.PollOptions{
+		WatchesPath:    watchesPath,
+		RepoDir:        repoDir,
+		StateDir:       stateDir,
+		AgentMarker:    configuredAgentMarker(),
+		WorkerSkill:    os.Getenv("WORKER_SKILL"),
+		VerifyCmd:      os.Getenv("VERIFY_CMD"),
+		DryRun:         os.Getenv("PR_WATCH_DRY_RUN") == "1",
+		AllowedAuthors: ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
+		GitHubFactory: func(ctx context.Context) (ctl.PRWatchGitHubClient, error) {
+			gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
+			return gh, err
+		},
+		CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
+			return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+		},
+		Archive: func(ctx context.Context, convID string) error {
+			return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
+		},
+		SendMessage: func(ctx context.Context, convID, prompt string) error {
+			return ctl.SendAgentMessage(ctx, repoDir, agentAPIBin, model, convID, prompt)
+		},
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+	})
+}
