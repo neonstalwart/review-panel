@@ -213,11 +213,33 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	}
 
 	// Pinned pr-watch register writes to custom state_dir (.demo/pr-watches.json).
-	if regOut, err := runEnv([]string{"CONVERSATION_ID=conv-demo-1", "AUTOWORKER_STATE_DIR=.wrong"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "12", "--issue", "4", "--worktree", ".demo/worktrees/issue-4"); err != nil || !strings.Contains(regOut, "registered PR #12") {
+	if regOut, err := runEnv([]string{"CONVERSATION_ID=conv-demo-1", "AUTOWORKER_STATE_DIR=.wrong"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "12", "--issue", "4", "--worktree", ".demo/worktrees/issue-4"); err != nil || !strings.Contains(regOut, "registered PR #12 (issue #4) -> conv-demo-1") {
 		t.Fatalf("pr-watch register = (%q, %v)", regOut, err)
 	}
 	if _, err := os.Stat(filepath.Join(repoDir, ".demo", "pr-watches.json")); err != nil {
 		t.Fatalf("expected .demo/pr-watches.json written, err=%v", err)
+	}
+
+	// Standalone PR registration (no --issue) omits "issue #0" in output and defaults branch to auto/pr-<N>.
+	if regOut, err := runEnv([]string{"CONVERSATION_ID=conv-standalone-74"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "74", "--worktree", ".demo/worktrees/pr-74"); err != nil || !strings.Contains(regOut, "registered PR #74 -> conv-standalone-74") || strings.Contains(regOut, "issue #") {
+		t.Fatalf("standalone pr-watch register = (%q, %v)", regOut, err)
+	}
+	// Standalone PR with explicit --branch preserves branch; negative --issue is rejected.
+	if regOut, err := runEnv([]string{"CONVERSATION_ID=conv-standalone-75"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "75", "--worktree", ".demo/worktrees/eval", "--branch", "feat/eval-harness"); err != nil || !strings.Contains(regOut, "registered PR #75 -> conv-standalone-75") {
+		t.Fatalf("standalone pr-watch register explicit branch = (%q, %v)", regOut, err)
+	}
+	if badOut, err := runEnv([]string{"CONVERSATION_ID=conv-bad"}, demoGateBin, "pr-watch", "register", "--repo", repoDir, "--pr", "76", "--issue", "-1", "--worktree", ".demo/worktrees/pr-76"); err == nil || !strings.Contains(badOut, "invalid issue number: -1") {
+		t.Fatalf("expected negative --issue rejected, got (%q, %v)", badOut, err)
+	}
+	wfDemo, _, err := autoworker.LoadWatches(filepath.Join(repoDir, ".demo", "pr-watches.json"))
+	if err != nil {
+		t.Fatalf("LoadWatches demo: %v", err)
+	}
+	if wfDemo.Watches["74"] == nil || wfDemo.Watches["74"].Issue != 0 || wfDemo.Watches["74"].Branch != "auto/pr-74" {
+		t.Fatalf("unexpected standalone PR #74 entry: %+v", wfDemo.Watches["74"])
+	}
+	if wfDemo.Watches["75"] == nil || wfDemo.Watches["75"].Issue != 0 || wfDemo.Watches["75"].Branch != "feat/eval-harness" {
+		t.Fatalf("unexpected standalone PR #75 entry: %+v", wfDemo.Watches["75"])
 	}
 
 	// Pinned fleet status targeting its own pinned repo (directly or via symlink) retains pinned AUTOWORKER_STATE_DIR.

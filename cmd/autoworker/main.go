@@ -66,7 +66,7 @@ func main() {
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: autoworker <gate|pr-watch|pr-review-*|fleet|install|install-all|uninstall|project> [options]")
 	fmt.Fprintln(os.Stderr, "  autoworker gate [--repo <dir>] -- <cmd...>")
-	fmt.Fprintln(os.Stderr, "  autoworker pr-watch register --pr <N> --issue <N> --worktree <path> [--branch <name>] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  autoworker pr-watch register --pr <N> [--issue <N>] --worktree <path> [--branch <name>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker pr-watch poll [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  autoworker pr-review-gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  autoworker pr-review-defer-blackout [--pr <N>] [--head-sha <sha>] [--until <RFC3339>] [--repo <dir>]")

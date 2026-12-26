@@ -116,9 +116,9 @@ func runPRWatchCmd(ctx context.Context, args []string) error {
 func runPRWatchRegister(args []string) error {
 	fs := flag.NewFlagSet("pr-watch register", flag.ContinueOnError)
 	prNum := fs.Int("pr", 0, "Pull request number")
-	issueNum := fs.Int("issue", 0, "Issue number")
+	issueNum := fs.Int("issue", 0, "Issue number (optional; 0 for standalone PR)")
 	worktree := fs.String("worktree", "", "Isolated worktree path")
-	branch := fs.String("branch", "", "Git branch name (defaults to <branch_prefix>issue-<N>)")
+	branch := fs.String("branch", "", "Git branch name (defaults to <branch_prefix>issue-<N> or <branch_prefix>pr-<PR>)")
 	repoFlag := fs.String("repo", "", "Repository root directory")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -149,7 +149,11 @@ func runPRWatchRegister(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("pr-watch: registered PR #%d (issue #%d) -> %s\n", entry.PR, entry.Issue, entry.ConversationID)
+	if entry.Issue > 0 {
+		fmt.Printf("pr-watch: registered PR #%d (issue #%d) -> %s\n", entry.PR, entry.Issue, entry.ConversationID)
+	} else {
+		fmt.Printf("pr-watch: registered PR #%d -> %s\n", entry.PR, entry.ConversationID)
+	}
 	return nil
 }
 

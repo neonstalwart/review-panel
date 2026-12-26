@@ -643,12 +643,16 @@ func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
 
 	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
 	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "custom-worker", "make test", "<!-- custom-agent -->")
-	if !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") || !strings.Contains(prompt, "git rebase origin/main") || !strings.Contains(prompt, "--force-with-lease") {
+	if !strings.Contains(prompt, "New feedback on PR #9 (https://github.com/o/r/pull/9, issue #4): 1 PR comment(s).") || !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") || !strings.Contains(prompt, "git rebase origin/main") || !strings.Contains(prompt, "--force-with-lease") {
 		t.Fatalf("unexpected custom wakeup prompt: %q", prompt)
 	}
 	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
 	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") {
 		t.Fatalf("unexpected generic wakeup prompt: %q", generic)
+	}
+	standalone := buildWakeupPrompt(74, "https://github.com/o/r/pull/74", 0, "1 review(s) (COMMENTED)", "/wt", "", "", DefaultAgentMarker)
+	if !strings.Contains(standalone, "New feedback on PR #74 (https://github.com/o/r/pull/74): 1 review(s) (COMMENTED).") || strings.Contains(standalone, "issue #") {
+		t.Fatalf("unexpected standalone wakeup prompt: %q", standalone)
 	}
 }
 
