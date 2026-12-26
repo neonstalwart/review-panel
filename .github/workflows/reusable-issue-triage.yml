@@ -44,6 +44,10 @@ permissions:
 jobs:
   triage:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: issue-triage-${{ inputs.issue_number || github.event.issue.number }}
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -59,10 +63,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue_number || github.event.issue.number }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
           python3 - <<'PY'
+          import http.client
           import json
           import os
           import random
@@ -73,48 +79,76 @@ jobs:
           import urllib.error
           import urllib.request
 
-          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-          if not api_key:
-              print("GEMINI_API_KEY secret is not set; skipping triage.")
-              sys.exit(0)
-
-          model = os.environ.get("TRIAGE_MODEL", "").strip() or "gemini-3.5-flash-lite"
-          thinking_level = os.environ.get("THINKING_LEVEL", "").strip().upper()
-          repo_context = os.environ.get("REPO_CONTEXT", "").strip() or "this repository"
-          context_files_raw = os.environ.get("CONTEXT_FILES", "").strip()
-          spec_ready_label = os.environ.get("SPEC_READY_LABEL", "").strip()
-          repo = os.environ["GITHUB_REPOSITORY"]
-          issue_num = os.environ.get("ISSUE_NUMBER", "").strip()
-          gh_token = os.environ["GITHUB_TOKEN"]
-
-          if not issue_num:
-              print("No issue number available; skipping triage.", file=sys.stderr)
-              sys.exit(1)
+          RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+          TRANSPORT_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
+          DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
-          def gh_req(path, obj=None, method="GET"):
+          def validate_issue_number(raw):
+              issue_num = (raw or "").strip()
+              if not re.fullmatch(r"[1-9]\d*", issue_num):
+                  raise ValueError(f"Invalid issue number: {raw!r}")
+              return issue_num
+
+
+          def validate_model(raw):
+              model = (raw or "").strip() or DEFAULT_MODEL
+              if not re.fullmatch(r"[A-Za-z0-9._-]+", model) or ".." in model:
+                  raise ValueError(f"Invalid model name: {raw!r}")
+              return model
+
+
+          def backoff_delay(attempt):
+              return min(20.0, (2 ** attempt) + random.uniform(0.0, 1.0))
+
+
+          def gh_req(repo, gh_token, path, obj=None, method="GET", max_attempts=4):
               gh_url = f"https://api.github.com/repos/{repo}{path}"
               data = json.dumps(obj).encode("utf-8") if obj is not None else None
-              req = urllib.request.Request(
-                  gh_url,
-                  data=data,
-                  headers={
-                      "Authorization": f"Bearer {gh_token}",
-                      "Accept": "application/vnd.github+json",
-                      "Content-Type": "application/json",
-                  },
-                  method=method,
-              )
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  return json.loads(r.read().decode("utf-8"))
+              headers = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+              }
+              last_err = None
+              for attempt in range(max_attempts):
+                  req = urllib.request.Request(
+                      gh_url, data=data, headers=headers, method=method
+                  )
+                  retryable = False
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as r:
+                          raw = r.read().decode("utf-8")
+                          return json.loads(raw) if raw else {}
+                  except urllib.error.HTTPError as e:
+                      err_body = e.read().decode("utf-8", "ignore")
+                      last_err = f"GitHub API {method} {path} error {e.code}: {err_body}"
+                      retryable = e.code in RETRYABLE_HTTP_CODES
+                  except TRANSPORT_ERRORS as e:
+                      last_err = f"GitHub API {method} {path} request error: {e}"
+                      retryable = True
+                  if retryable and attempt < max_attempts - 1:
+                      delay = backoff_delay(attempt)
+                      print(
+                          f"{last_err}; retrying in {delay:.1f}s ({attempt + 1}/{max_attempts})",
+                          file=sys.stderr,
+                      )
+                      time.sleep(delay)
+                      continue
+                  raise RuntimeError(last_err)
+              raise RuntimeError(last_err or f"GitHub API {method} {path} failed")
 
 
-          title = os.environ.get("ISSUE_TITLE", "").strip()
-          body = os.environ.get("ISSUE_BODY", "").strip()
-          if not title:
-              issue = gh_req(f"/issues/{issue_num}")
-              title = issue.get("title", "")
-              body = issue.get("body") or ""
+          def resolve_issue(repo, gh_token, issue_num, event_issue_num, title, body):
+              title = (title or "").strip()
+              body = (body or "").strip()
+              event_issue_num = (event_issue_num or "").strip()
+              if title and issue_num == event_issue_num:
+                  return title, body
+              issue = gh_req(repo, gh_token, f"/issues/{issue_num}")
+              if "pull_request" in issue:
+                  raise ValueError(f"#{issue_num} is a pull request, not an issue.")
+              return issue.get("title", ""), issue.get("body") or ""
 
 
           def read_file(path, limit=32000):
@@ -145,18 +179,107 @@ jobs:
               return tree
 
 
-          context_sections = []
-          for raw in context_files_raw.split(","):
-              path = raw.strip()
-              if not path:
-                  continue
-              text = read_file(path)
-              if text:
-                  context_sections.append(f"## Context: {path}\n{text}")
-          context_block = "\n\n".join(context_sections) or "(no context files found)"
-          file_tree = get_file_tree()
+          def call_gemini(api_key, model, prompt, thinking_level, max_attempts=4):
+              use_thinking = bool(thinking_level)
+              url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+              headers = {
+                  "Content-Type": "application/json",
+                  "x-goog-api-key": api_key,
+              }
+              last_err = None
+              for attempt in range(max_attempts):
+                  gen_cfg = {
+                      "temperature": 0.2,
+                      "maxOutputTokens": 4096,
+                  }
+                  if use_thinking:
+                      gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+                  payload = json.dumps(
+                      {
+                          "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                          "generationConfig": gen_cfg,
+                      }
+                  ).encode("utf-8")
+                  req = urllib.request.Request(
+                      url, data=payload, headers=headers, method="POST"
+                  )
+                  retryable = False
+                  try:
+                      with urllib.request.urlopen(req, timeout=120) as resp:
+                          return json.loads(resp.read().decode("utf-8"))
+                  except urllib.error.HTTPError as e:
+                      err_body = e.read().decode("utf-8", "ignore")
+                      if (
+                          e.code == 400
+                          and use_thinking
+                          and "thinking" in err_body.lower()
+                      ):
+                          print(
+                              "Model rejected thinkingConfig; retrying without it.",
+                              file=sys.stderr,
+                          )
+                          use_thinking = False
+                          continue
+                      last_err = f"Gemini API error {e.code}: {err_body}"
+                      retryable = e.code in RETRYABLE_HTTP_CODES
+                  except TRANSPORT_ERRORS as e:
+                      last_err = f"Gemini request error: {e}"
+                      retryable = True
+                  if retryable and attempt < max_attempts - 1:
+                      delay = backoff_delay(attempt)
+                      print(
+                          f"{last_err}; retrying in {delay:.1f}s ({attempt + 1}/{max_attempts})",
+                          file=sys.stderr,
+                      )
+                      time.sleep(delay)
+                      continue
+                  raise RuntimeError(last_err)
+              raise RuntimeError(last_err or "Gemini request failed")
 
-          prompt = f"""You are a senior software engineer triaging a new GitHub Issue for {repo_context}.
+
+          def extract_candidate_text(data):
+              candidates = data.get("candidates") or []
+              if not candidates or not isinstance(candidates[0], dict):
+                  return "", ""
+              candidate = candidates[0]
+              finish_reason = str(candidate.get("finishReason") or "")
+              parts = (candidate.get("content") or {}).get("parts") or []
+              text = "".join(
+                  p.get("text", "")
+                  for p in parts
+                  if isinstance(p, dict) and "text" in p and not p.get("thought")
+              ).strip()
+              return text, finish_reason
+
+
+          def has_open_questions(markdown_text):
+              match = re.search(
+                  r"###\s+Open Questions\s*/\s*Decisions Needed\s*\n(.*?)(?:\n###\s+|\Z)",
+                  markdown_text,
+                  flags=re.DOTALL | re.IGNORECASE,
+              )
+              if not match:
+                  return True
+              section = match.group(1).strip()
+              if not section:
+                  return False
+              lowered = section.lower()
+              if re.match(r"^[-*]?\s*none\b", lowered) and "?" not in section:
+                  return False
+              return True
+
+
+          def build_prompt(repo_context, context_files_raw, file_tree, issue_num, title, body):
+              context_sections = []
+              for raw in context_files_raw.split(","):
+                  path = raw.strip()
+                  if not path:
+                      continue
+                  text = read_file(path)
+                  if text:
+                      context_sections.append(f"## Context: {path}\n{text}")
+              context_block = "\n\n".join(context_sections) or "(no context files found)"
+              return f"""You are a senior software engineer triaging a new GitHub Issue for {repo_context}.
           Be concise, concrete, and direct (no filler).
 
           {context_block}
@@ -191,121 +314,105 @@ jobs:
           """
 
 
-          def call_gemini(use_thinking):
-              gen_cfg = {
-                  "temperature": 0.2,
-                  "maxOutputTokens": 1400,
-              }
-              if use_thinking and thinking_level:
-                  gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
-              payload = json.dumps(
-                  {
-                      "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                      "generationConfig": gen_cfg,
-                  }
-              ).encode("utf-8")
-              url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-              headers = {
-                  "Content-Type": "application/json",
-                  "x-goog-api-key": api_key,
-              }
-              retryable = {429, 500, 502, 503, 504}
-              last_err = None
-              for attempt in range(4):
-                  req = urllib.request.Request(
-                      url, data=payload, headers=headers, method="POST"
+          def main():
+              api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+              if not api_key:
+                  print("GEMINI_API_KEY secret is not set; skipping triage.")
+                  return 0
+
+              try:
+                  model = validate_model(os.environ.get("TRIAGE_MODEL", ""))
+                  issue_num = validate_issue_number(os.environ.get("ISSUE_NUMBER", ""))
+              except ValueError as e:
+                  print(str(e), file=sys.stderr)
+                  return 1
+
+              thinking_level = os.environ.get("THINKING_LEVEL", "").strip().upper()
+              repo_context = os.environ.get("REPO_CONTEXT", "").strip() or "this repository"
+              context_files_raw = os.environ.get("CONTEXT_FILES", "").strip()
+              spec_ready_label = os.environ.get("SPEC_READY_LABEL", "").strip()
+              repo = os.environ["GITHUB_REPOSITORY"]
+              gh_token = os.environ["GITHUB_TOKEN"]
+
+              try:
+                  title, body = resolve_issue(
+                      repo,
+                      gh_token,
+                      issue_num,
+                      os.environ.get("EVENT_ISSUE_NUMBER", ""),
+                      os.environ.get("ISSUE_TITLE", ""),
+                      os.environ.get("ISSUE_BODY", ""),
                   )
-                  try:
-                      with urllib.request.urlopen(req, timeout=120) as resp:
-                          return json.loads(resp.read().decode("utf-8"))
-                  except urllib.error.HTTPError as e:
-                      err_body = e.read().decode("utf-8", "ignore")
-                      if (
-                          e.code == 400
-                          and use_thinking
-                          and "thinking" in err_body.lower()
-                      ):
-                          print(
-                              "Model rejected thinkingConfig; retrying without it.",
-                              file=sys.stderr,
-                          )
-                          return call_gemini(False)
-                      last_err = f"Gemini API error {e.code}: {err_body}"
-                      if e.code in retryable and attempt < 3:
-                          delay = min(20.0, (2 ** attempt) + random.uniform(0.0, 1.0))
-                          print(
-                              f"{last_err}; retrying in {delay:.1f}s (attempt {attempt + 1}/4)",
-                              file=sys.stderr,
-                          )
-                          time.sleep(delay)
-                          continue
-                      print(last_err, file=sys.stderr)
-                      sys.exit(1)
-                  except (urllib.error.URLError, TimeoutError) as e:
-                      last_err = f"Gemini request error: {e}"
-                      if attempt < 3:
-                          delay = min(20.0, (2 ** attempt) + random.uniform(0.0, 1.0))
-                          print(
-                              f"{last_err}; retrying in {delay:.1f}s (attempt {attempt + 1}/4)",
-                              file=sys.stderr,
-                          )
-                          time.sleep(delay)
-                          continue
-                      print(last_err, file=sys.stderr)
-                      sys.exit(1)
-              print(last_err or "Gemini request failed", file=sys.stderr)
-              sys.exit(1)
+                  file_tree = get_file_tree()
+                  prompt = build_prompt(
+                      repo_context, context_files_raw, file_tree, issue_num, title, body
+                  )
+                  data = call_gemini(api_key, model, prompt, thinking_level)
+              except (RuntimeError, ValueError) as e:
+                  print(str(e), file=sys.stderr)
+                  return 1
 
+              text, finish_reason = extract_candidate_text(data)
+              if not text:
+                  print(
+                      f"Empty response from Gemini (finishReason={finish_reason!r}): "
+                      f"{json.dumps(data)[:500]}",
+                      file=sys.stderr,
+                  )
+                  return 1
 
-          def has_open_questions(markdown_text):
-              match = re.search(
-                  r"###\s+Open Questions\s*/\s*Decisions Needed\s*\n(.*?)(?:\n###\s+|\Z)",
-                  markdown_text,
-                  flags=re.DOTALL | re.IGNORECASE,
+              truncated = finish_reason == "MAX_TOKENS"
+              ready = (
+                  bool(spec_ready_label)
+                  and not truncated
+                  and not has_open_questions(text)
               )
-              if not match:
-                  return True
-              section = match.group(1).strip()
-              if not section:
-                  return False
-              lowered = section.lower()
-              if re.match(r"^[-*]?\s*none\b", lowered) and "?" not in section:
-                  return False
-              return True
+              if ready:
+                  footer = (
+                      f"_Triaged by `{model}`. No blocking open questions detected — added "
+                      f"**`{spec_ready_label}`**. Add **`agent:approved`** when ready for autonomous PR implementation._"
+                  )
+              elif truncated and spec_ready_label:
+                  footer = (
+                      f"_Triaged by `{model}` (truncated: `MAX_TOKENS`). **`{spec_ready_label}`** "
+                      f"was not added. Review manually or re-run triage._"
+                  )
+              elif spec_ready_label:
+                  footer = (
+                      f"_Triaged by `{model}`. Open questions remain, so **`{spec_ready_label}`** "
+                      f"was not added. Reply with answers or add **`agent:approved`** when ready._"
+                  )
+              else:
+                  footer = f"_Triaged by `{model}`._"
+
+              comment_body = f"{text}\n\n---\n{footer}"
+              try:
+                  gh_req(
+                      repo,
+                      gh_token,
+                      f"/issues/{issue_num}/comments",
+                      {"body": comment_body},
+                      method="POST",
+                  )
+                  if ready:
+                      gh_req(
+                          repo,
+                          gh_token,
+                          f"/issues/{issue_num}/labels",
+                          {"labels": [spec_ready_label]},
+                          method="POST",
+                      )
+              except RuntimeError as e:
+                  print(str(e), file=sys.stderr)
+                  return 1
+
+              if ready:
+                  print(f"Triaged issue #{issue_num} with {model} (labeled {spec_ready_label})")
+              else:
+                  print(f"Triaged issue #{issue_num} with {model} (no label added)")
+              return 0
 
 
-          data = call_gemini(bool(thinking_level))
-          parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-          text = "".join(
-              p.get("text", "") for p in parts if "text" in p and not p.get("thought")
-          ).strip()
-          if not text:
-              print("Empty response from Gemini:", json.dumps(data)[:500], file=sys.stderr)
-              sys.exit(1)
-
-          ready = bool(spec_ready_label) and not has_open_questions(text)
-          if ready:
-              footer = (
-                  f"_Triaged by `{model}`. No blocking open questions detected — added "
-                  f"**`{spec_ready_label}`**. Add **`agent:approved`** when ready for autonomous PR implementation._"
-              )
-          elif spec_ready_label:
-              footer = (
-                  f"_Triaged by `{model}`. Open questions remain, so **`{spec_ready_label}`** "
-                  f"was not added. Reply with answers or add **`agent:approved`** when ready._"
-              )
-          else:
-              footer = f"_Triaged by `{model}`._"
-
-          comment_body = f"{text}\n\n---\n{footer}"
-          gh_req(f"/issues/{issue_num}/comments", {"body": comment_body}, method="POST")
-          if ready:
-              gh_req(
-                  f"/issues/{issue_num}/labels",
-                  {"labels": [spec_ready_label]},
-                  method="POST",
-              )
-              print(f"Triaged issue #{issue_num} with {model} (labeled {spec_ready_label})")
-          else:
-              print(f"Triaged issue #{issue_num} with {model} (no label added)")
+          if __name__ == "__main__":
+              sys.exit(main())
           PY

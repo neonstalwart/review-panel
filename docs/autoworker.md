@@ -187,9 +187,18 @@ If `~/.config/autoworker/projects.json` exists, `scripts/install_automation.sh` 
 
 ## Optional GitHub Issue Triage
 
-[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx` and timeout errors with exponential backoff, configures `thinkingConfig`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions.
+[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx`/transport errors with exponential backoff, configures `thinkingConfig`, checks `finishReason`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions and output was not truncated.
 
-- **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable, default `gemini-3.5-flash-lite`).
+| Input | Default | Description |
+| --- | --- | --- |
+| `issue_number` | `""` | Issue number to triage (defaults to event issue number) |
+| `model` | `gemini-3.5-flash-lite` | Gemini model name |
+| `thinking_level` | `LOW` | `LOW`, `MEDIUM`, `HIGH`, or `""` to omit |
+| `repo_context` | `this repository` | Short domain description for the prompt |
+| `context_files` | `AGENTS.md,docs/ARCHITECTURE.md,README.md` | Comma-separated repo-relative context files (override if your repo lacks `docs/ARCHITECTURE.md`) |
+| `spec_ready_label` | `agent:spec-ready` | Label applied when clear (`""` disables labeling) |
+
+- **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable).
 - **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
 
 ## Migrating `monitaur`
