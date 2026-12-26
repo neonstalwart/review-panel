@@ -256,6 +256,20 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 	if req.Event != "APPROVE" || !strings.Contains(req.Body, DefaultAgentMarker) || !strings.Contains(req.Body, "head=abc1234 round=1") {
 		t.Fatalf("unexpected interactive artifact payload: %+v", req)
 	}
+
+	// deprecated draft mode with ConfirmInteractive=true skips PENDING handling and posts a live event with the deprecation warning.
+	gh.reviews = []Review{{ID: 99, State: "PENDING", User: GitHubUser{Login: "neonstalwart"}}}
+	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
+		PRNum: 36, HeadSHA: "abc1234", Round: 2, Mode: "draft", ConfirmInteractive: true, Verdict: "approve", Body: "Ship it",
+	})
+	if err != nil || !res.Posted || res.Event != "APPROVE" || res.DeferredPendingID != 0 || res.ReplacedPendingID != 0 || res.DeprecationWarning == "" {
+		t.Fatalf("interactive draft approve = (%+v, %v)", res, err)
+	}
+	req = gh.createdReqs[len(gh.createdReqs)-1]
+	if req.Event != "APPROVE" || !strings.Contains(req.Body, DefaultAgentMarker) || !strings.Contains(req.Body, "head=abc1234 round=2") || len(gh.deletedIDs) != 0 {
+		t.Fatalf("unexpected interactive draft payload: %+v deleted=%v", req, gh.deletedIDs)
+	}
+	gh.reviews = nil
 }
 
 func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
