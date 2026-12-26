@@ -519,8 +519,14 @@ func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure boo
 	return strings.Join(parts, "; ")
 }
 
+func quoteShellArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Keep rebase-conflict instructions in sync with .agents/skills/review-panel-issue-worker/SKILL.md Section 5.
 func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker string) string {
 	var b strings.Builder
+	qwt := quoteShellArg(worktree)
 	if issue > 0 {
 		fmt.Fprintf(&b, "New feedback on PR #%d (%s, issue #%d): %s.\n\n", pr, prURL, issue, summary)
 	} else {
@@ -532,11 +538,11 @@ func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, worke
 		b.WriteString("Address the PR feedback:\n")
 	}
 	fmt.Fprintf(&b, "1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n", worktree)
-	b.WriteString("2. Rebase onto `origin/main` (`git fetch origin main && git rebase origin/main`). If conflicts cannot be resolved cleanly, run `git rebase --abort`, post a blocker comment on the PR, and add the `needs-human-review` label.\n")
+	fmt.Fprintf(&b, "2. Rebase onto `origin/main` using standalone commands (`git -C %s fetch origin main`, then `git -C %s rebase origin/main`). If conflicts occur, resolve them and continue with standalone commands staging only the resolved files: `git -C %s add -- <resolved-files>`, `git -C %s commit --no-edit`, and `git -C %s rebase --continue` (avoid `git add -A`, and never use `GIT_EDITOR=...`, `-c core.editor=...`, or shell-chaining with env-var prefixes). If conflict resolution leaves an empty commit, run `git -C %s rebase --skip`; if conflicts cannot be resolved cleanly, run `git -C %s rebase --abort`, post a blocker comment on the PR, and add the `needs-human-review` label.\n", qwt, qwt, qwt, qwt, qwt, qwt, qwt)
 	if verifyCmd != "" {
-		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push with `git push --force-with-lease`.\n", verifyCmd)
+		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push with `git -C %s push --force-with-lease`.\n", verifyCmd, qwt)
 	} else {
-		b.WriteString("3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push with `git push --force-with-lease`.\n")
+		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push with `git -C %s push --force-with-lease`.\n", qwt)
 	}
 	fmt.Fprintf(&b, "4. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.", pr, agentMarker)
 	return b.String()
