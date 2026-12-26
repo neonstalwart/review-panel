@@ -412,6 +412,34 @@ func TestLifecycleNormalizationPrecedenceAndBaseTitle(t *testing.T) {
 	if b := ResolveBaseTitle("🔴", "  ", ""); b != "" {
 		t.Errorf("ResolveBaseTitle(empty) = %q", b)
 	}
+	if b := ResolveBaseTitle("👤 🟡 Review PR #42", "ignored", ""); b != "Review PR #42" {
+		t.Errorf("ResolveBaseTitle(manual prefix) = %q", b)
+	}
+	if b := ResolveBaseTitle("👤 👤 🔴 🟡 Review PR #42", "ignored", ""); b != "Review PR #42" {
+		t.Errorf("ResolveBaseTitle(duplicate manual prefix) = %q", b)
+	}
+	if b := ResolveBaseTitle("🟡 👤 Review PR #42", "ignored", ""); b != "Review PR #42" {
+		t.Errorf("ResolveBaseTitle(reordered manual prefix) = %q", b)
+	}
+	if b := ResolveBaseTitle("👤", "Summary title", ""); b != "Summary title" {
+		t.Errorf("ResolveBaseTitle(bare manual icon) = %q", b)
+	}
+	if b := ResolveBaseTitle("👤 🟡", "  ", "Fallback PR #42"); b != "Fallback PR #42" {
+		t.Errorf("ResolveBaseTitle(bare manual prefix) = %q", b)
+	}
+	if b := ResolveBaseTitle("🚀 Review PR #42 👤", "ignored", ""); b != "🚀 Review PR #42 👤" {
+		t.Errorf("ResolveBaseTitle(unrelated leading + trailing manual icon) = %q", b)
+	}
+
+	if got := FormatLifecyclePrefix("warning", "manual"); got != "👤 🟡" {
+		t.Errorf("FormatLifecyclePrefix(warning, manual) = %q, want %q", got, "👤 🟡")
+	}
+	if got := FormatLifecyclePrefix("warning", "auto"); got != "🟡" {
+		t.Errorf("FormatLifecyclePrefix(warning, auto) = %q, want %q", got, "🟡")
+	}
+	if got := FormatLifecyclePrefix("unknown", "manual"); got != "" {
+		t.Errorf("FormatLifecyclePrefix(unknown, manual) = %q, want empty", got)
+	}
 }
 
 func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
@@ -436,7 +464,7 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		States:         []string{"running"},
 		FallbackTitle:  "Review: PR #42",
 	})
-	if err != nil || !res.Updated || res.Archived || res.Origin != "manual" || res.Title != "⏳ 🚀 Review PR #42 🔴" {
+	if err != nil || !res.Updated || res.Archived || res.Origin != "manual" || res.Prefix != "👤 ⏳" || res.Title != "👤 ⏳ 🚀 Review PR #42 🔴" {
 		t.Fatalf("manual transition = (%+v, %v)", res, err)
 	}
 	if len(updates) != 1 || !strings.Contains(updates[0], `"tags":["user-tag","review-panel","review-panel:manual"]`) {
@@ -583,5 +611,103 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		ArchiveSweep: true,
 	}); err == nil || !strings.Contains(err.Error(), "non-loopback") {
 		t.Fatalf("expected non-loopback rejection with custom Transport, got %v", err)
+	}
+}
+
+func TestRunLifecycleManualOriginPrefixAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Idempotent re-sync on already-formatted manual conversation emits no UpdateConversation.
+	var updates []string
+	idempotentClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			_, _ = w.Write([]byte(`{"conversation":{"metadata":{},"annotations":{"title":"👤 🟡 Review PR #42","tags":["review-panel","review-panel:manual"]},"state":{}}}`))
+			return
+		}
+		updates = append(updates, string(raw))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	res, err := RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     idempotentClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"warning"},
+	})
+	if err != nil || res.Updated || res.Prefix != "👤 🟡" || res.Title != "👤 🟡 Review PR #42" || len(updates) != 0 {
+		t.Fatalf("idempotent manual re-sync = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	// 2. Manual state transition updates state icon without duplicating 👤.
+	updates = nil
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     idempotentClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"clean"},
+	})
+	if err != nil || !res.Updated || res.Archived || res.Prefix != "👤 🟢" || res.Title != "👤 🟢 Review PR #42" || len(updates) != 1 {
+		t.Fatalf("manual state transition = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	// 3. Manual protection always wins even when --origin auto is passed.
+	updates = nil
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     idempotentClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"done"},
+		Origin:         "auto",
+	})
+	if err != nil || !res.Updated || res.Archived || res.Origin != "manual" || res.Prefix != "👤 ✅" || res.Title != "👤 ✅ Review PR #42" || len(updates) != 1 || strings.Contains(updates[0], `"archived"`) {
+		t.Fatalf("manual protection with --origin auto = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	// 4. Auto conversation uses single-slot prefix and strips any stray leading 👤.
+	updates = nil
+	autoClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			_, _ = w.Write([]byte(`{"metadata":{"tags":["review-panel","review-panel:auto"]},"annotations":{"title":"👤 ⏳ Review PR #42"},"state":{}}`))
+			return
+		}
+		updates = append(updates, string(raw))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     autoClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"warning"},
+		Origin:         "auto",
+	})
+	if err != nil || !res.Updated || res.Archived || res.Origin != "auto" || res.Prefix != "🟡" || res.Title != "🟡 Review PR #42" || len(updates) != 1 {
+		t.Fatalf("auto single-slot formatting = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	// 5. Bare manual prefix with empty summary/fallback skips title update.
+	updates = nil
+	bareManualClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			_, _ = w.Write([]byte(`{"metadata":{},"annotations":{"title":"👤 🔴","tags":["review-panel","review-panel:manual"]},"state":{"summary":" "}}`))
+			return
+		}
+		updates = append(updates, string(raw))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     bareManualClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"warning"},
+	})
+	if err != nil || res.Updated || res.Title != "" || len(updates) != 0 {
+		t.Fatalf("bare manual title skip = (%+v, %v) updates=%v", res, err, updates)
 	}
 }
