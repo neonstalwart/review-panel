@@ -107,7 +107,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+	if warn := ctl.ReviewModeDeprecationWarning(reviewMode); warn != "" {
 		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %s\n", warn)
 	}
 
@@ -410,7 +410,7 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+	if warn := ctl.ReviewModeDeprecationWarning(reviewMode); warn != "" {
 		fmt.Fprintf(os.Stderr, "warn: pr-review-submit: %s\n", warn)
 	}
 	if reviewMode == "artifact" && !*confirmInteractive {
@@ -534,7 +534,7 @@ func runPRReviewPublishCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "warn: pr-review-publish: %s\n", autoworker.PublishPendingDeprecationWarning)
+	fmt.Fprintf(os.Stderr, "warn: pr-review-publish: %s\n", ctl.PublishPendingDeprecationWarning)
 	if reviewMode == "artifact" {
 		return errors.New("PR_REVIEW_MODE=artifact prohibits publishing GitHub reviews")
 	}

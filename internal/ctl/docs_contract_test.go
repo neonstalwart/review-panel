@@ -231,14 +231,21 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"standalone final tool call",
 		"Never trigger `❓` clarification pauses",
 		"<caution|degraded|warning|approval|clean|done>",
-		"If `pr-review-publish` fails",
+		"If `pr-review-submit` fails",
+		"https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>",
+		"--confirm-interactive",
 	} {
 		if !strings.Contains(reviewerSkill, tok) {
 			t.Errorf("review-panel-pr-reviewer/SKILL.md missing %q", tok)
 		}
 	}
-	if strings.Contains(reviewerSkill, "conversation-lifecycle.py") {
-		t.Errorf("review-panel-pr-reviewer/SKILL.md still references conversation-lifecycle.py")
+	for _, banned := range []string{"conversation-lifecycle.py", "--replace-draft", "#discussion_r"} {
+		if strings.Contains(reviewerSkill, banned) {
+			t.Errorf("review-panel-pr-reviewer/SKILL.md still references %q", banned)
+		}
+	}
+	if !strings.Contains(art, "https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>") {
+		t.Errorf("antigravity-artifact.md missing commit blob link template")
 	}
 }
 

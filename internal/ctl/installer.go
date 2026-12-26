@@ -494,21 +494,12 @@ func copyFileAtomic(src, dest string, perm os.FileMode) error {
 
 // InstallOptions configures InstallProject.
 type InstallOptions struct {
-<<<<<<< HEAD:internal/ctl/installer.go
 	Project     *ResolvedProject
 	SidecarsDir string
 	BinaryPath  string
 	DryRun      bool
 	Stdout      io.Writer
-=======
-	Project             *ResolvedProject
-	SidecarsDir         string
-	BinaryPath          string
-	LifecycleScriptPath string
-	DryRun              bool
-	Stdout              io.Writer
-	Stderr              io.Writer
->>>>>>> 81a0b99 (Add interactive artifact submit flag, gate pr-review-publish grants, and align link rules):internal/autoworker/installer.go
+	Stderr      io.Writer
 }
 
 // InstalledSidecar describes one installed (or dry-run previewed) sidecar directory.
