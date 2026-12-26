@@ -5,7 +5,7 @@ Centralized protocol for tracking live `review-panel` workflow state, origin tag
 ## Scope & Failure Handling
 
 - **Antigravity surface only:** Strictly a no-op on `agy` TUI/CLI or whenever `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is unset or empty (and skips single-conversation updates when `ANTIGRAVITY_CONVERSATION_ID` is unset or empty). The target conversation ID is read strictly from `ANTIGRAVITY_CONVERSATION_ID` (no CLI override flag) so allowlisted sidecars cannot mutate other conversations.
-- **Non-fatal:** Run title/tag/archive hooks **after** primary artifacts or state writes so `ConversationService` errors can never block or abort a review.
+- **Non-fatal & standalone:** Run title/tag/archive hooks as a standalone final tool call **after** all primary artifacts or state writes complete (never in parallel with artifact edits, which can cancel the hook) so `ConversationService` errors can never block or abort a review.
 - **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `conversation-lifecycle.py` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
 
 ## Single-Slot Prefix Precedence
@@ -20,10 +20,10 @@ Every review conversation carries at most **one** leading lifecycle indicator pr
 | 4 | `caution` | `🔴` | `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unresolved `Published`/`Deferred` risk). | No |
 | 5 | `degraded` | `⚠️` | Degraded panel (`Incomplete` / missing persona; wins over `warning`/`clean`/`done`). | No |
 | 6 | `warning` | `🟡` | `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or unresolved `Published`/`Deferred` `blocker`/`high` finding. | No |
-| 7 | `clean` | `🟢` | `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (complete panel only). | Yes (`review-panel:auto` only) |
-| 8 | `done` | `✅` | All findings resolved/closed (`Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
+| 7 | `clean` | `🟢` | `Approve` (0 unresolved findings, ready to approve & merge) or `🟢 Healthy` sweep (complete panel only). | No (stays open) |
+| 8 | `done` | `✅` | Merged or explicitly finished (all findings `Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
 
-After `publish`, reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` waiting on the author) remain `🔴`, `⚠️`, or `🟡` rather than transitioning to `✅`. Transition to `✅` (`done`) only when zero unresolved risk remains.
+After `publish`, reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` waiting on the author) remain `🔴`, `⚠️`, or `🟡` rather than transitioning to `✅`. A zero-finding `Approve` on an open PR stays `🟢` (`clean`, unarchived) so the user can approve/merge; transition to `✅` (`done`) only after merge or explicit completion with zero unresolved risk remaining.
 
 ## Clarification-Pause Protocol (`❓`)
 
@@ -46,13 +46,13 @@ After `publish`, reviews with remaining `Published` risk (e.g., `Request changes
 
 ## Auto-Archive Rules
 
-- **Immediate archive (`0` delay):** When an eligible `review-panel:auto` conversation transitions to `clean` (`🟢`) or `done` (`✅`), archive it immediately by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update).
+- **Immediate archive (`0` delay):** When an eligible `review-panel:auto` conversation transitions to `done` (`✅`), archive it immediately by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update). Conversations in `clean` (`🟢`) stay open so the user can review, approve, and merge.
 - **Protected (never auto-archived):**
   - `annotations.pinned: true` or `annotations.starred: true`
-  - Any state higher than `clean`/`done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
+  - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
   - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during `--archive-sweep`
   - All `"review-panel:manual"` and untagged conversations (never match by emoji or title alone)
-- **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `🟢` or `✅`. Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `autoworker`.
+- **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `✅` (`done`). Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `autoworker`.
 
 ## Command Reference
 

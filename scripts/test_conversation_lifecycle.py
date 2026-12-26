@@ -287,6 +287,8 @@ class ManifestAndDocsTest(unittest.TestCase):
             "Never trigger `❓` clarification pauses",
             "<caution|degraded|warning|approval|clean|done>",
             "If `pr-review-publish` fails",
+            "standalone final tool call",
+            "pr-review-merge",
         ):
             self.assertIn(tok, reviewer_skill)
 
@@ -383,7 +385,7 @@ class LifecycleHelpersTest(unittest.TestCase):
                 lc.call_service("http://127.0.0.1:4242", "tok", "ListConversations", {}, max_bytes=64)
 
     def test_sync_conversation_bare_title_skips_auto_archive(self):
-        for raw_title, target_state in (("🔴", "clean"), ("🟢", "caution")):
+        for raw_title, target_state in (("🔴", "done"), ("🟢", "caution")):
             with self.subTest(raw_title=raw_title, target_state=target_state):
                 calls, proxy_args = [], []
                 fake_proxy, fake_opener = make_fake_opener(
@@ -434,14 +436,15 @@ class LifecycleHelpersTest(unittest.TestCase):
         pages = [
             {
                 "conversations": [
-                    mk_conv("dup-id", "🟢 PR 1", meta_tags=["review-panel:auto"]),
+                    mk_conv("dup-id", "✅ PR 1", meta_tags=["review-panel:auto"]),
+                    mk_conv("clean-id", "🟢 PR clean", meta_tags=["review-panel:auto"]),
                     mk_conv("drop-id", "✅ PR 2", ann_tags=["review-panel:auto"]),
                 ],
                 "nextPageToken": "tok-2",
             },
             {
                 "conversations": [
-                    mk_conv("dup-id", "🟢 PR 1", meta_tags=["review-panel:auto"]),
+                    mk_conv("dup-id", "✅ PR 1", meta_tags=["review-panel:auto"]),
                     mk_conv("ok-2", "✅ PR 3", ann_tags=["review-panel:auto"]),
                 ],
             },
@@ -533,6 +536,7 @@ class LifecycleCLITest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_immediate_auto_archive_and_protections(self):
+        # clean stays open (never auto-archived).
         rc, calls, _, _ = run_cli(
             ["--state", "clean", "--origin", "auto"],
             get_resp={
@@ -544,7 +548,22 @@ class LifecycleCLITest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             calls[1][1],
-            {"conversationId": "conv-1", "annotations": {"title": "🟢 Review PR #42", "archived": True}},
+            {"conversationId": "conv-1", "annotations": {"title": "🟢 Review PR #42"}},
+        )
+
+        # done auto-archives immediately for review-panel:auto.
+        rc, calls, _, _ = run_cli(
+            ["--state", "done", "--origin", "auto"],
+            get_resp={
+                "metadata": {"tags": ["review-panel", "review-panel:auto"]},
+                "annotations": {"title": "⏳ Review PR #42"},
+                "state": {"runState": "RUN_STATE_RUNNING"},
+            },
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            calls[1][1],
+            {"conversationId": "conv-1", "annotations": {"title": "✅ Review PR #42", "archived": True}},
         )
 
         rc, calls, _, _ = run_cli(
@@ -560,7 +579,7 @@ class LifecycleCLITest(unittest.TestCase):
 
         for extra in ({"pinned": True}, {"starred": True}):
             rc, calls, _, _ = run_cli(
-                ["--state", "clean", "--origin", "auto"],
+                ["--state", "done", "--origin", "auto"],
                 get_resp={"metadata": {"tags": ["review-panel:auto"]}, "annotations": {"title": "⏳ PR", **extra}, "state": {}},
             )
             self.assertEqual(rc, 0)
@@ -571,19 +590,20 @@ class LifecycleCLITest(unittest.TestCase):
             {
                 "conversations": [
                     mk_conv("conv-1", "✅ Current", ann_tags=["review-panel", "review-panel:auto"]),
-                    mk_conv("auto-ok-meta", "🟢 PR 1", meta_tags=["review-panel:auto"]),
+                    mk_conv("auto-ok-meta", "✅ PR 1", meta_tags=["review-panel:auto"]),
+                    mk_conv("auto-clean", "🟢 PR clean", meta_tags=["review-panel:auto"]),
                     mk_conv("auto-fail", "✅ PR 2", ann_tags=["review-panel:auto"]),
-                    mk_conv("auto-pinned", "🟢 PR 3", meta_tags=["review-panel:auto"], pinned=True),
-                    mk_conv("manual-ok", "🟢 PR 4", ann_tags=["review-panel:manual"]),
-                    mk_conv("auto-running", "🟢 PR 5", meta_tags=["review-panel:auto"], run_state="RUN_STATE_RUNNING"),
-                    mk_conv("auto-caution", "🔴 🟢 PR 6", meta_tags=["review-panel:auto"]),
+                    mk_conv("auto-pinned", "✅ PR 3", meta_tags=["review-panel:auto"], pinned=True),
+                    mk_conv("manual-ok", "✅ PR 4", ann_tags=["review-panel:manual"]),
+                    mk_conv("auto-running", "✅ PR 5", meta_tags=["review-panel:auto"], run_state="RUN_STATE_RUNNING"),
+                    mk_conv("auto-caution", "🔴 ✅ PR 6", meta_tags=["review-panel:auto"]),
                 ],
                 "nextPageToken": "tok-2",
             },
             {
                 "conversations": [
                     mk_conv("auto-ok-ann", "✅ PR 7", ann_tags=["review-panel:auto"]),
-                    mk_conv("untagged", "🟢 PR 8"),
+                    mk_conv("untagged", "✅ PR 8"),
                 ],
                 "nextPageToken": "tok-2",
             },
@@ -650,7 +670,7 @@ class LifecycleCLITest(unittest.TestCase):
         rc, calls, out, _ = run_cli(
             ["--state", "running", "--archive-sweep", "--json"],
             env=no_cid,
-            list_pages=[{"conversations": [mk_conv("auto-only", "🟢 PR 9", ann_tags=["review-panel:auto"])]}],
+            list_pages=[{"conversations": [mk_conv("auto-only", "✅ PR 9", ann_tags=["review-panel:auto"])]}],
         )
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["swept"], ["auto-only"])

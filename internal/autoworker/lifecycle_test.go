@@ -84,6 +84,9 @@ func TestLifecycleParityFixture(t *testing.T) {
 			t.Errorf("lifecycleStateRank[%q] = %d, want %d", name, got, i)
 		}
 	}
+	if !reflect.DeepEqual(c.ArchivableStates, []string{"done"}) {
+		t.Fatalf("archivable_states = %v, want [done]", c.ArchivableStates)
+	}
 
 	for _, tc := range fx.ExtractLeadingStateCases {
 		if got := ExtractLeadingLifecycleState(tc.Title); got != tc.Want {
@@ -218,17 +221,18 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 	pages := []*ListConversationsResponse{
 		{
 			Conversations: []ConversationInfo{
-				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #1"}},
+				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #1"}},
+				{ID: "auto-clean", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #clean"}},
 				{ID: "auto-fail", Annotations: ConversationAnnotations{Title: "✅ PR #2", Tags: []string{TagReviewPanelAuto}}},
-				{ID: "bad/id", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #3"}},
-				{ID: "manual-1", Annotations: ConversationAnnotations{Title: "🟢 PR #4", Tags: []string{TagReviewPanelManual}}},
+				{ID: "bad/id", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #3"}},
+				{ID: "manual-1", Annotations: ConversationAnnotations{Title: "✅ PR #4", Tags: []string{TagReviewPanelManual}}},
 			},
 			NextPageToken: "tok-2",
 		},
 		{
 			Conversations: []ConversationInfo{
 				// Duplicate ID across overlapping cursor pages must not be archived twice.
-				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #1"}},
+				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #1"}},
 				{ID: "auto-ok-2", Annotations: ConversationAnnotations{Title: "✅ PR #5", Tags: []string{TagReviewPanelAuto}}},
 			},
 			NextPageToken: "tok-2", // repeated token stops loop
@@ -289,7 +293,7 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 			if callIdx == 1 {
 				return &ListConversationsResponse{
 					Conversations: []ConversationInfo{
-						{ID: "p1-ok", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #1"}},
+						{ID: "p1-ok", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #1"}},
 					},
 					NextPageToken: "tok-2",
 				}, nil
