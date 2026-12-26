@@ -202,11 +202,10 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatalf("unexpected watcher config.env:\n%s", watchEnv)
 	}
 
-	// RenderPinnedConfigEnv writes GITHUB_APP_CLIENT_ID when configured on a GitHub App identity.
+	// RenderPinnedConfigEnv writes GITHUB_APP_CLIENT_ID and omits deprecated GITHUB_APP_ID.
 	projWithApp := *proj
 	projWithApp.Identities.Reviewer = GitHubIdentityConfig{
 		ClientID:       "Iv23liDemoReviewer",
-		AppID:          "12345",
 		InstallationID: "67890",
 		PrivateKeyPath: "/tmp/reviewer.pem",
 		BotLogin:       "demo-reviewer[bot]",
@@ -215,8 +214,11 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(appRevEnv), `GITHUB_APP_CLIENT_ID="Iv23liDemoReviewer"`) || !strings.Contains(string(appRevEnv), `GITHUB_APP_ID="12345"`) {
-		t.Fatalf("expected GITHUB_APP_CLIENT_ID and GITHUB_APP_ID in reviewer config.env:\n%s", appRevEnv)
+	if !strings.Contains(string(appRevEnv), `GITHUB_APP_CLIENT_ID="Iv23liDemoReviewer"`) {
+		t.Fatalf("expected GITHUB_APP_CLIENT_ID in reviewer config.env:\n%s", appRevEnv)
+	}
+	if strings.Contains(string(appRevEnv), "GITHUB_APP_ID=") {
+		t.Fatalf("unexpected deprecated GITHUB_APP_ID in reviewer config.env:\n%s", appRevEnv)
 	}
 
 	// Disabled role skipped on install.

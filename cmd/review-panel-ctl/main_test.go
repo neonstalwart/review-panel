@@ -489,17 +489,23 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 
 func TestConfiguredGitHubIdentity(t *testing.T) {
 	t.Setenv("GITHUB_APP_CLIENT_ID", " Iv23liTestClient ")
-	t.Setenv("GITHUB_APP_ID", " 12345 ")
 	t.Setenv("GITHUB_APP_INSTALLATION_ID", " 67890 ")
 	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", " /tmp/app.pem ")
 	t.Setenv("GITHUB_TOKEN_ENV", "")
 	t.Setenv("GITHUB_BOT_LOGIN", " demo[bot] ")
 
 	got := configuredGitHubIdentity()
-	if got.ClientID != "Iv23liTestClient" || got.AppID != "12345" || got.InstallationID != "67890" || got.PrivateKeyPath != "/tmp/app.pem" || got.BotLogin != "demo[bot]" {
+	if got.ClientID != "Iv23liTestClient" || got.InstallationID != "67890" || got.PrivateKeyPath != "/tmp/app.pem" || got.BotLogin != "demo[bot]" {
 		t.Fatalf("configuredGitHubIdentity() = %+v", got)
 	}
-	if got.JWTIssuer() != "Iv23liTestClient" {
-		t.Fatalf("JWTIssuer() = %q, want Iv23liTestClient", got.JWTIssuer())
+
+	// Deprecated GITHUB_APP_ID alone is ignored and does not configure a GitHub App identity.
+	t.Setenv("GITHUB_APP_CLIENT_ID", "")
+	t.Setenv("GITHUB_APP_ID", "12345")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
+	t.Setenv("GITHUB_BOT_LOGIN", "")
+	if legacy := configuredGitHubIdentity(); legacy.IsAppConfigured() {
+		t.Fatalf("expected deprecated GITHUB_APP_ID to be ignored, got %+v", legacy)
 	}
 }
