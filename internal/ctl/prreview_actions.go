@@ -99,7 +99,7 @@ func ReadBoundedScratchFile(allowedRoots []string, filePath string, maxBytes int
 			continue
 		}
 		// Validate the ancestor directory for dot-prefixed project state dirs
-		// (e.g. .autoworker, .review-panel, .monitaur) and review-scratch roots
+		// (e.g. .autoworker, .review-panel, .example-app) and review-scratch roots
 		// without rejecting system parents (e.g. /var) or brain/<conv>/scratch.
 		if parent := filepath.Dir(absRoot); strings.HasPrefix(filepath.Base(parent), ".") || filepath.Base(absRoot) == "review-scratch" {
 			if err := verifyNonSymlinkOwnedDir(parent); err != nil {

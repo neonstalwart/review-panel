@@ -11,7 +11,7 @@ Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` 
 
 ## 1. Quota Low-Water-Mark Check
 - Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `review-panel-ctl gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, pinned in sidecar `config.env` from `~/.config/review-panel-ctl/projects.json` / `.review-panel-ctl.json`; `local/automation.env` applies only during local dev with `REVIEW_PANEL_CTL_ALLOW_UNPINNED=1`).
-- For manual `/goal` runs, check `/Users/neonstalwart/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
+- For manual `/goal` runs, check `~/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
 
 ## 2. Poll Approved GitHub Issues
 *Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH` when running with access to `~/.config/gh` and the network.*

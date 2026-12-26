@@ -38,14 +38,14 @@
         "enabled": false
       }
     },
-    "monitaur": {
-      "repo_dir": "~/code/monitaur",
-      "github_repo": "neonstalwart/monitaur",
-      "allowed_authors": ["neonstalwart"],
+    "example-app": {
+      "repo_dir": "~/code/example-app",
+      "github_repo": "example-org/example-app",
+      "allowed_authors": ["example-user"],
       "pr_review_mode": "artifact",
-      "state_dir": ".monitaur",
-      "agent_marker": "<!-- monitaur-agent -->",
-      "reviewer_marker_prefix": "monitaur-reviewer",
+      "state_dir": ".example-app",
+      "agent_marker": "<!-- example-app-agent -->",
+      "reviewer_marker_prefix": "example-app-reviewer",
       "verify_cmd": "/opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...",
       "verify_access_grants": [
         "command(/opt/homebrew/bin/go test)",
@@ -53,10 +53,10 @@
         "command(go test)",
         "command(go vet)"
       ],
-      "worker_skill": "monitaur-issue-worker",
-      "worker_skill_path": ".agents/skills/monitaur-issue-worker/SKILL.md",
-      "reviewer_skill": "monitaur-pr-reviewer",
-      "reviewer_skill_path": ".agents/skills/monitaur-pr-reviewer/SKILL.md",
+      "worker_skill": "example-app-issue-worker",
+      "worker_skill_path": ".agents/skills/example-app-issue-worker/SKILL.md",
+      "reviewer_skill": "example-app-pr-reviewer",
+      "reviewer_skill_path": ".agents/skills/example-app-pr-reviewer/SKILL.md",
       "blackout": {
         "enabled": true,
         "calendar_id": "shows@example.com",
@@ -65,12 +65,12 @@
       },
       "identities": {
         "builder": {
-          "token_env": "MONITAUR_BUILDER_TOKEN",
-          "bot_login": "monitaur-builder[bot]"
+          "token_env": "EXAMPLE_APP_BUILDER_TOKEN",
+          "bot_login": "example-app-builder[bot]"
         },
         "reviewer": {
-          "token_env": "MONITAUR_REVIEWER_TOKEN",
-          "bot_login": "monitaur-reviewer[bot]"
+          "token_env": "EXAMPLE_APP_REVIEWER_TOKEN",
+          "bot_login": "example-app-reviewer[bot]"
         }
       }
     }

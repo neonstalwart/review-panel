@@ -180,7 +180,7 @@ func TestParseNonNegativeIntEnvAndValidators(t *testing.T) {
 	if got, err := NormalizeStateDirName("", ".review-panel"); err != nil || got != ".review-panel" {
 		t.Fatalf("NormalizeStateDirName fallback = (%q, %v)", got, err)
 	}
-	if got, err := NormalizeStateDirName(".monitaur", ""); err != nil || got != ".monitaur" {
+	if got, err := NormalizeStateDirName(".example-app", ""); err != nil || got != ".example-app" {
 		t.Fatalf("NormalizeStateDirName = (%q, %v)", got, err)
 	}
 	for _, bad := range []string{".", "..", "a/b", `a\b`, "bad dir"} {
@@ -198,7 +198,7 @@ func TestParseNonNegativeIntEnvAndValidators(t *testing.T) {
 		}
 	}
 
-	if got, err := ValidateReviewerMarkerPrefix("monitaur-reviewer"); err != nil || got != "monitaur-reviewer" {
+	if got, err := ValidateReviewerMarkerPrefix("example-app-reviewer"); err != nil || got != "example-app-reviewer" {
 		t.Fatalf("ValidateReviewerMarkerPrefix = (%q, %v)", got, err)
 	}
 	for _, bad := range []string{"bad prefix", "a/b", "a<!--"} {
