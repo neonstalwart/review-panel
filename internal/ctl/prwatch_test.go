@@ -640,14 +640,37 @@ func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("outside directory marker missing: %v", err)
 	}
+}
 
+func TestBuildWakeupPrompt(t *testing.T) {
 	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
-	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "custom-worker", "make test", "<!-- custom-agent -->")
-	if !strings.Contains(prompt, "New feedback on PR #9 (https://github.com/o/r/pull/9, issue #4): 1 PR comment(s).") || !strings.Contains(prompt, "Follow `custom-worker` SKILL.md") || !strings.Contains(prompt, "`make test`") || !strings.Contains(prompt, "<!-- custom-agent -->") || !strings.Contains(prompt, "git rebase origin/main") || !strings.Contains(prompt, "--force-with-lease") {
-		t.Fatalf("unexpected custom wakeup prompt: %q", prompt)
+	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/path with spaces/wt", "custom-worker", "make test", "<!-- custom-agent -->")
+	for _, want := range []string{
+		"New feedback on PR #9 (https://github.com/o/r/pull/9, issue #4): 1 PR comment(s).",
+		"Follow `custom-worker` SKILL.md",
+		"`make test`",
+		"<!-- custom-agent -->",
+		"git -C '/path with spaces/wt' fetch origin main",
+		"git -C '/path with spaces/wt' rebase origin/main",
+		"git -C '/path with spaces/wt' add -- <resolved-files>",
+		"git -C '/path with spaces/wt' commit --no-edit",
+		"git -C '/path with spaces/wt' rebase --continue",
+		"git -C '/path with spaces/wt' rebase --skip",
+		"git -C '/path with spaces/wt' rebase --abort",
+		"git -C '/path with spaces/wt' push --force-with-lease",
+		"avoid `git add -A`",
+		"needs-human-review",
+		"never use `GIT_EDITOR=...`, `-c core.editor=...`",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("custom wakeup prompt missing %q: %q", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "git -C '/path with spaces/wt' add -A") {
+		t.Fatalf("custom wakeup prompt should not recommend `git -C ... add -A`: %q", prompt)
 	}
 	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
-	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") {
+	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") || !strings.Contains(generic, "git -C '/wt' push --force-with-lease") {
 		t.Fatalf("unexpected generic wakeup prompt: %q", generic)
 	}
 	standalone := buildWakeupPrompt(74, "https://github.com/o/r/pull/74", 0, "1 review(s) (COMMENTED)", "/wt", "", "", DefaultAgentMarker)
