@@ -132,6 +132,19 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatalf("expected reviewer sidecar prompt to delegate fast-mode model selection to shared/orchestrator.md:\n%s", revStr)
 	}
 
+	// Auto mode includes pr-review-submit and pr-review-merge, but omits deprecated pr-review-publish.
+	proj.PRReviewMode = "auto"
+	revAutoBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/sidecars/demo-pr-reviewer/autoworker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(revAutoBytes), "pr-review-submit") || !strings.Contains(string(revAutoBytes), "pr-review-merge") {
+		t.Fatalf("expected auto-mode reviewer to include submit/merge grants:\n%s", revAutoBytes)
+	}
+	if strings.Contains(string(revAutoBytes), "pr-review-publish") {
+		t.Fatalf("expected auto-mode reviewer to omit deprecated pr-review-publish grant:\n%s", revAutoBytes)
+	}
+
 	// Draft mode includes pr-review-submit, pr-review-publish, and pr-review-merge grants.
 	proj.PRReviewMode = "draft"
 	revDraftBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/sidecars/demo-pr-reviewer/autoworker")

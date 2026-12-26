@@ -473,6 +473,10 @@ func ValidateAgentMarker(marker string) (string, error) {
 	return val, nil
 }
 
+// PublishPendingDeprecationWarning is emitted whenever the deprecated
+// pr-review-publish command or PublishPendingPRReview helper is invoked.
+const PublishPendingDeprecationWarning = `pr-review-publish is deprecated (GitHub App PENDING draft reviews cannot be viewed by humans in the GitHub UI); iterate in review-pr-<N>.md and publish directly with pr-review-submit instead`
+
 // ReviewModeDeprecationWarning returns a deprecation warning message when mode
 // is the deprecated "draft" mode, or "" otherwise.
 func ReviewModeDeprecationWarning(mode string) string {

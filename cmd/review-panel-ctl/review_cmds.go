@@ -383,6 +383,7 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 	bodyFile := fs.String("body-file", "", "Path to review summary body file inside scratch dir (<=256 KiB, mutually exclusive with --body)")
 	commentsFile := fs.String("comments-file", "", `Optional JSON array file inside scratch dir (<=256 KiB) with items [{"path":"...","line":1,"side":"RIGHT","body":"..."}]`)
 	replaceDraft := fs.Bool("replace-draft", false, "(deprecated) In draft mode, delete and replace an existing PENDING draft review owned by the authenticated user")
+	confirmInteractive := fs.Bool("confirm-interactive", false, "Allow direct review submission in artifact mode after explicit interactive user confirmation (never pre-granted in artifact sidecars)")
 	jsonOut := fs.Bool("json", false, "Emit JSON result including review and inline comment html_url links")
 	repoFlag := fs.String("repo", "", "Repository root directory")
 	if err := fs.Parse(args); err != nil {
@@ -412,8 +413,8 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
 		fmt.Fprintf(os.Stderr, "warn: pr-review-submit: %s\n", warn)
 	}
-	if reviewMode == "artifact" {
-		return errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews")
+	if reviewMode == "artifact" && !*confirmInteractive {
+		return errors.New("PR_REVIEW_MODE=artifact prohibits posting GitHub reviews (pass --confirm-interactive only after explicit user confirmation)")
 	}
 
 	stateDir, err := configuredStateDir()
@@ -458,6 +459,7 @@ func runPRReviewSubmitCmd(ctx context.Context, args []string) error {
 		Body:                  body,
 		Comments:              comments,
 		ReplaceDraft:          *replaceDraft,
+		ConfirmInteractive:    *confirmInteractive,
 		RepoOwner:             gh.Owner,
 		AllowedAuthors:        allowed,
 		ActorLogin:            actorLogin,
@@ -532,9 +534,7 @@ func runPRReviewPublishCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if warn := autoworker.ReviewModeDeprecationWarning(reviewMode); warn != "" {
-		fmt.Fprintf(os.Stderr, "warn: pr-review-publish: %s\n", warn)
-	}
+	fmt.Fprintf(os.Stderr, "warn: pr-review-publish: %s\n", autoworker.PublishPendingDeprecationWarning)
 	if reviewMode == "artifact" {
 		return errors.New("PR_REVIEW_MODE=artifact prohibits publishing GitHub reviews")
 	}

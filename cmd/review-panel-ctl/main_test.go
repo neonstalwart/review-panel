@@ -305,7 +305,7 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 		t.Fatalf("uninstall = (%q, %v)", out, err)
 	}
 
-	// Deprecated pr_review_mode=draft emits deprecation warning on validate and install --dry-run.
+	// Deprecated pr_review_mode=draft emits deprecation warning on validate, install --dry-run, and install-all --dry-run.
 	draftRegPath := filepath.Join(tmp, "draft-projects.json")
 	draftRegJSON := `{
   "version": 1,
@@ -320,11 +320,63 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	if err := os.WriteFile(draftRegPath, []byte(draftRegJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run("project", "validate", "--registry", draftRegPath); err != nil || !strings.Contains(out, "PR_REVIEW_MODE=draft is deprecated") {
-		t.Fatalf("expected deprecation warning on project validate, got (%q, %v)", out, err)
+	runSplit := func(env []string, exe string, args ...string) (string, string, error) {
+		t.Helper()
+		cmd := exec.Command(exe, args...)
+		cmd.Env = append(os.Environ(), env...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
 	}
-	if out, err := run("install", "--project", "legacy", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(out, "PR_REVIEW_MODE=draft is deprecated") {
-		t.Fatalf("expected deprecation warning on install --dry-run, got (%q, %v)", out, err)
+	if out, errOut, err := runSplit(nil, bin, "project", "validate", "--registry", draftRegPath); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+		t.Fatalf("expected stderr deprecation warning on project validate, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+	if out, errOut, err := runSplit(nil, bin, "install", "--project", "legacy", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+		t.Fatalf("expected stderr deprecation warning on install --dry-run, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+	if out, errOut, err := runSplit(nil, bin, "install-all", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+		t.Fatalf("expected stderr deprecation warning on install-all --dry-run, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+
+	// CLI pr-review-{gate,submit,publish} emit deprecation warnings to stderr without polluting stdout (--json).
+	draftEnv := []string{
+		"AUTOWORKER_ALLOW_UNPINNED=1",
+		"PR_REVIEW_MODE=draft",
+		"GITHUB_REPOSITORY=owner/legacy",
+		"GITHUB_TOKEN=",
+		"GH_TOKEN=",
+		"GH_BIN=" + fakeGH,
+	}
+	if out, errOut, err := runSplit(draftEnv, bin, "pr-review-gate", "--repo", repoDir, "--", "echo", "hi"); err == nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+		t.Fatalf("expected stderr deprecation warning on pr-review-gate, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+	if out, errOut, err := runSplit(draftEnv, bin, "pr-review-submit", "--repo", repoDir, "--pr", "1", "--head-sha", "abc1234", "--round", "1", "--verdict", "comment", "--body", "hi", "--json"); err == nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || out != "" {
+		t.Fatalf("expected stderr deprecation warning and clean stdout on pr-review-submit --json, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+	autoEnv := []string{
+		"AUTOWORKER_ALLOW_UNPINNED=1",
+		"PR_REVIEW_MODE=auto",
+		"GITHUB_REPOSITORY=owner/legacy",
+		"GITHUB_TOKEN=",
+		"GH_TOKEN=",
+		"GH_BIN=" + fakeGH,
+	}
+	if out, errOut, err := runSplit(autoEnv, bin, "pr-review-publish", "--repo", repoDir, "--pr", "1", "--verdict", "comment", "--json"); err == nil || !strings.Contains(errOut, "pr-review-publish is deprecated") || out != "" {
+		t.Fatalf("expected unconditional stderr deprecation warning and clean stdout on pr-review-publish --json, got stdout=%q stderr=%q err=%v", out, errOut, err)
+	}
+	// Interactive --confirm-interactive in artifact mode passes the artifact mode guard (reaches GitHub auth rather than refusing artifact mode).
+	artifactEnv := []string{
+		"AUTOWORKER_ALLOW_UNPINNED=1",
+		"PR_REVIEW_MODE=artifact",
+		"GITHUB_REPOSITORY=owner/legacy",
+		"GITHUB_TOKEN=",
+		"GH_TOKEN=",
+		"GH_BIN=" + fakeGH,
+	}
+	if _, errOut, err := runSplit(artifactEnv, bin, "pr-review-submit", "--repo", repoDir, "--pr", "1", "--head-sha", "abc1234", "--round", "1", "--verdict", "comment", "--body", "hi", "--confirm-interactive"); err == nil || strings.Contains(errOut, "PR_REVIEW_MODE=artifact prohibits") {
+		t.Fatalf("expected --confirm-interactive to pass artifact mode guard, got stderr=%q err=%v", errOut, err)
 	}
 }
 
