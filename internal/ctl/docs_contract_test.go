@@ -148,12 +148,15 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"allowlist only `<binary> lifecycle`",
 		"⏳", "❓", "✋", "🔴", "⚠️", "🟡", "🟢", "✅",
 		"review-panel", "review-panel:manual", "review-panel:auto",
-		"--archive-sweep", "--project-id <id>", "ask_question", "Published",
+		"--archive-sweep", "--project-id <id>", "ask_question", "❓ Question", "--state clarify", "Published",
 		"annotations.tags", "metadata.tags", "no CLI override flag",
 	} {
 		if !strings.Contains(lcDoc, tok) {
 			t.Errorf("shared/conversation-lifecycle.md missing %q", tok)
 		}
+	}
+	if strings.Contains(lcDoc, "never for code/doc `❓ Question` findings") {
+		t.Errorf("shared/conversation-lifecycle.md still forbids pausing for Question findings")
 	}
 	if strings.Contains(lcDoc, "conversation-lifecycle.py") {
 		t.Errorf("shared/conversation-lifecycle.md still references conversation-lifecycle.py")
@@ -171,11 +174,19 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"review-panel-ctl lifecycle",
 		"$REVIEW_PANEL_CTL_BIN",
 		"standalone final tool call",
+		"clarify",
+		"ask_question",
 		"--no-auto-archive",
 		`[--fallback-title "<safe label>"]`,
 	} {
 		if !strings.Contains(sec, tok) {
 			t.Errorf("antigravity-artifact.md Conversation Lifecycle Sync missing %q", tok)
+		}
+	}
+	chatReply := extractH2Section(t, art, "Chat Reply Rule")
+	for _, tok := range []string{"ask_question", "--state clarify"} {
+		if !strings.Contains(chatReply, tok) {
+			t.Errorf("antigravity-artifact.md Chat Reply Rule missing %q", tok)
 		}
 	}
 	if strings.Contains(sec, "conversation-lifecycle.py") || strings.Contains(art, "<<'PY'") {
@@ -195,7 +206,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		}
 	}
 	step6 := extractH2Section(t, orch, "Step 6: Render to Active Surface")
-	for _, tok := range []string{"antigravity-artifact.md", "tui-cli.md", "conversation-lifecycle.md", "standalone final tool call"} {
+	for _, tok := range []string{"antigravity-artifact.md", "tui-cli.md", "conversation-lifecycle.md", "standalone final tool call", "ask_question", "--state clarify"} {
 		if !strings.Contains(step6, tok) {
 			t.Errorf("orchestrator.md Step 6 missing %q", tok)
 		}
@@ -204,7 +215,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		t.Errorf("orchestrator.md Step 6 missing conversation title rule")
 	}
 	step7 := extractH2Section(t, orch, "Step 7: Iterate & Optional PR Publishing")
-	for _, tok := range []string{"antigravity-artifact.md", "conversation-lifecycle.md", "Published", "✅", "standalone final tool call", "stay open for approval/merge"} {
+	for _, tok := range []string{"antigravity-artifact.md", "conversation-lifecycle.md", "--state clarify", "Published", "✅", "standalone final tool call", "stay open for approval/merge"} {
 		if !strings.Contains(step7, tok) {
 			t.Errorf("orchestrator.md Step 7 missing %q", tok)
 		}
@@ -229,8 +240,9 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"--no-auto-archive",
 		"approve and squash-merge together",
 		"standalone final tool call",
-		"Never trigger `❓` clarification pauses",
-		"<caution|degraded|warning|approval|clean|done>",
+		"ask_question",
+		"--state clarify",
+		"<clarify|caution|degraded|warning|approval|clean|done>",
 		"If `pr-review-submit` fails",
 		"https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>",
 		"--confirm-interactive",
@@ -239,7 +251,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 			t.Errorf("review-panel-pr-reviewer/SKILL.md missing %q", tok)
 		}
 	}
-	for _, banned := range []string{"conversation-lifecycle.py", "--replace-draft", "#discussion_r"} {
+	for _, banned := range []string{"conversation-lifecycle.py", "--replace-draft", "#discussion_r", "Never trigger `❓` clarification pauses"} {
 		if strings.Contains(reviewerSkill, banned) {
 			t.Errorf("review-panel-pr-reviewer/SKILL.md still references %q", banned)
 		}
