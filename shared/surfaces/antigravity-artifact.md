@@ -19,7 +19,7 @@ On initial artifact creation (`Rev 1`) and every subsequent `iterate` or `publis
 ## Visual & Density Conventions
 
 ### Verdict / Health Alert Banner
-Place **one** GFM alert immediately below the compact metadata strip (and mirror its tier icon via **Conversation Lifecycle Sync**). Evaluate rules top-to-bottom from the **unresolved risk set** and use the **first** match:
+Place **one** GFM alert immediately below the compact metadata strip (and mirror its tier icon via **Conversation Lifecycle Sync** — unless unresolved `❓ Question` findings or blocking/clarifying questions await user input via `ask_question`, in which case the conversation title prefix overrides to `❓` / `--state clarify`). Evaluate rules top-to-bottom from the **unresolved risk set** and use the **first** match:
 1. `> [!CAUTION]` (title prefix `🔴`) — `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (wins even when degraded; include a `⚠️ Degraded panel: <missing persona>` line inside the banner).
 2. `> [!IMPORTANT]` (title prefix `⚠️`) — Degraded panel (`Incomplete` / missing persona; forbids `🟢 Tip` banner, `🟢` title prefix, `Approve`, and `🟢 Healthy`).
 3. `> [!WARNING]` (title prefix `🟡`) — `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or any unresolved `Published`/`Deferred` `blocker` or `high` finding.
@@ -235,25 +235,28 @@ flowchart LR
 All `ConversationService` operations (single-slot prefix precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and the installed `review-panel-ctl lifecycle` Go CLI.
 
 - **When to run:** As a standalone final tool call **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (never in parallel with artifact edits; Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` posting a review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate `done` update does not prematurely archive the conversation.
-- **Banner-to-state mapping** (mirrors **Verdict / Health Alert Banner** rules 1–4 above):
+- **Banner-to-state mapping** (evaluates `clarify` first, then mirrors **Verdict / Health Alert Banner** rules 1–4 above):
 
-| Priority | Banner Tier | `--state` | Prefix |
+| Priority | Condition / Banner Tier | `--state` | Prefix |
 | :--- | :--- | :--- | :--- |
-| 1 | `🔴 Caution banner` | `caution` | `🔴` |
-| 2 | `🟣 Important banner` | `degraded` | `⚠️` |
-| 3 | `🟡 Warning banner` | `warning` | `🟡` |
-| 4 | `🟢 Tip banner` (0 unresolved findings, complete panel — ready to approve/merge; stays open) | `clean` | `🟢` |
-| 5 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
+| 1 | Unresolved `❓ Question` finding or blocking/clarifying question awaiting user input via `ask_question` | `clarify` | `❓` |
+| 2 | `🔴 Caution banner` | `caution` | `🔴` |
+| 3 | `🟣 Important banner` | `degraded` | `⚠️` |
+| 4 | `🟡 Warning banner` | `warning` | `🟡` |
+| 5 | `🟢 Tip banner` (0 unresolved findings, complete panel — ready to approve/merge; stays open) | `clean` | `🟢` |
+| 6 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
 
+- Because `clarify` (`❓`, rank 2 in [conversation-lifecycle.md](../conversation-lifecycle.md)) outranks `approval`/`caution`/`degraded`/`warning`/`clean`/`done`, do not overwrite `❓` with a lower-precedence banner state when ending a turn to wait for user answers (and it is never auto-archived). On user reply, flip back to `⏳` (`--state running`), process the answers, update `review-<slug>.md`, and transition to the resulting state.
 - Reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` awaiting author fixes) stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`) rather than transitioning to `done` (`✅`).
 - **Invoke** (`$REVIEW_PANEL_CTL_BIN` when set, otherwise the installed plugin binary):
 
 ```bash
-~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle --state <caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
+~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle --state <clarify|caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
 ```
 
 ## Chat Reply Rule
 After creating or updating the artifact, **do not re-summarize its contents in chat**. Reply concisely (3–5 lines max) with:
 - Clickable link to the artifact (`review-<slug>.md`)
 - Current Verdict/Risk (or Overall Health) + active severity counts (on `iterate` or `publish`, include a short delta, e.g., `Rev 2: F1 resolved`)
-- 1-line next-step prompt (e.g., iterate on `F#`, apply approved fixes, or confirm to publish PR review)
+- If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended)
+- Otherwise, a 1-line next-step prompt (e.g., iterate on `F#`, apply approved fixes, or confirm to publish PR review)

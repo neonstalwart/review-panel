@@ -355,6 +355,46 @@ func TestRunPRReviewGateReusesExistingConversationAndHandlesLSStates(t *testing.
 		}
 	})
 
+	t.Run("clarify conversation is skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		reviewsPath := filepath.Join(dir, "pr-reviews.json")
+		if _, err := RegisterReview(reviewsPath, 1, "sha1-r1", 1, "conv-clarify"); err != nil {
+			t.Fatal(err)
+		}
+		gh := &fakePRReviewGH{
+			openPRs: []PullRequestInfo{
+				{Number: 1, State: "open", CreatedAt: "2026-12-18T01:00:00Z", Title: "Clarify PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha1-r2"}},
+				{Number: 2, State: "open", CreatedAt: "2026-12-18T02:00:00Z", Title: "Next PR", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha2-r1"}},
+			},
+		}
+		var stdout bytes.Buffer
+		args, shouldLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   reviewsPath,
+			RepoDir:       dir,
+			RepoOwner:     "owner",
+			MaxRounds:     2,
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+			CheckQuota:    quotaOK,
+			InspectConversation: func(_ context.Context, _ string) (*ConversationInfo, error) {
+				return &ConversationInfo{
+					Annotations: ConversationAnnotations{Title: "❓ Review PR #1: Clarify PR"},
+					State:       ConversationState{RunState: "RUN_STATE_IDLE"},
+				}, nil
+			},
+			CmdArgs: baseCmd,
+			Stdout:  &stdout,
+		})
+		if err != nil || !shouldLaunch {
+			t.Fatalf("RunPRReviewGate = (shouldLaunch=%v, err=%v)", shouldLaunch, err)
+		}
+		if args[1] != "new-conversation" || args[2] != "--title=Review PR #2: Next PR" {
+			t.Fatalf("expected fallback to PR #2, got %#v", args)
+		}
+		if !strings.Contains(stdout.String(), "awaiting clarification") {
+			t.Fatalf("expected clarification skip log, got %q", stdout.String())
+		}
+	})
+
 	t.Run("archived conversation falls back to new-conversation", func(t *testing.T) {
 		dir := t.TempDir()
 		reviewsPath := filepath.Join(dir, "pr-reviews.json")
