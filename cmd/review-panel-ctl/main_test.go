@@ -648,3 +648,63 @@ func TestPRReviewRegisterProgressFlagsAndModes(t *testing.T) {
 		t.Fatalf("unexpected saved review entry for PR #36: %+v", entry36)
 	}
 }
+
+func TestCLIDeployMain(t *testing.T) {
+	bin := buildTestCLI(t)
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	remoteDir := filepath.Join(tmp, "remote.git")
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(fakeHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gitRun := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	gitRun(tmp, "init", "--bare", "--initial-branch=main", remoteDir)
+	gitRun(tmp, "clone", remoteDir, repoDir)
+	gitRun(repoDir, "checkout", "-B", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(repoDir, "add", "README.md")
+	gitRun(repoDir, "commit", "-m", "init")
+	gitRun(repoDir, "push", "-u", "origin", "main")
+
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "HOME="+fakeHome)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// Clean main checkout passes --dry-run --json.
+	if out, err := run("deploy-main", "--repo", repoDir, "--dry-run", "--json"); err != nil || !strings.Contains(out, `"branch": "main"`) || !strings.Contains(out, `"dry_run": true`) {
+		t.Fatalf("deploy-main --dry-run --json = (%q, %v)", out, err)
+	}
+
+	// Unsupported command in --commands fails closed.
+	if out, err := run("deploy-main", "--repo", repoDir, "--commands", "./evil.sh"); err == nil || !strings.Contains(out, "unsupported deploy command") {
+		t.Fatalf("expected unsupported command rejection, got (%q, %v)", out, err)
+	}
+
+	// Dirty checkout fails closed.
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("deploy-main", "--repo", repoDir, "--dry-run"); err == nil || !strings.Contains(out, "uncommitted or untracked") {
+		t.Fatalf("expected dirty checkout rejection, got (%q, %v)", out, err)
+	}
+}

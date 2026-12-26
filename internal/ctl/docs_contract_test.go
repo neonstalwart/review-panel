@@ -246,10 +246,14 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"If `pr-review-submit` fails",
 		"https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>",
 		"--confirm-interactive",
+		"deploy-main",
 	} {
 		if !strings.Contains(reviewerSkill, tok) {
 			t.Errorf("review-panel-pr-reviewer/SKILL.md missing %q", tok)
 		}
+	}
+	if !strings.Contains(readRepoFile(t, "AGENTS.md"), "review-panel-ctl deploy-main") {
+		t.Errorf("AGENTS.md missing review-panel-ctl deploy-main reference")
 	}
 	for _, banned := range []string{"conversation-lifecycle.py", "--replace-draft", "#discussion_r", "Never trigger `❓` clarification pauses"} {
 		if strings.Contains(reviewerSkill, banned) {
