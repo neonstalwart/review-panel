@@ -22,7 +22,7 @@ Create these repository labels once if they do not exist yet:
 
 *Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<REVIEW_PANEL_CTL_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/review-panel-ctl`) for all mutations and non-fatal Antigravity conversation lifecycle prefix, `review-panel:auto` tagging, and `--archive-sweep` calls (`<REVIEW_PANEL_CTL_BIN> lifecycle ...`).*
 
-1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `5`), and `PR_REVIEW_MODE` (`artifact` default | `auto`; `draft` is deprecated—do not create `PENDING` draft reviews) from the prompt.
+1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `10`), and `PR_REVIEW_MODE` (`artifact` default | `auto`; `draft` is deprecated—do not create `PENDING` draft reviews) from the prompt.
 2. Inspect the live PR state before claiming:
    ```bash
    /opt/homebrew/bin/gh pr view <N> --json number,title,state,isDraft,headRefOid,author,labels,files,url
@@ -54,6 +54,11 @@ Create these repository labels once if they do not exist yet:
 3. Run the selected `review-panel` workflow in **fast mode** (per-persona model mapping defined in `shared/orchestrator.md`), strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). If the review hits blocking/clarifying scope or intent ambiguity or produces unresolved `❓ Question` findings that require user input, finish writing `review-pr-<N>.md` and follow the `clarify` exit path in Section 4 and Section 5 (do not pause mid-workflow before cleanup/release).
 4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings linked directly to the reviewed commit blob on GitHub (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line) as the standard clickable context. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<REVIEW_PANEL_CTL_BIN> lifecycle`.
    - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and commit blob line links).
+   - **Convergence check (`round > 1`):** Evaluate whether the PR is converging and record the assessment with a brief rationale in `review-pr-<N>.md`:
+     - `progressing` — meaningful progress toward resolving findings.
+     - `stalled` — repeated unresolved findings with no substantive movement.
+     - `oscillating` — fixes reintroduce prior regressions or churn back-and-forth.
+     Pass this assessment to `pr-review-register` in Section 5 (`--progress` / `--progress-reason`).
 
 ## 4. Publish According to `PR_REVIEW_MODE`
 
@@ -99,10 +104,11 @@ All automated GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-
 
 ## 5. Register State & Always Clean Up (Unconditionally, Separate Steps)
 
-1. Unless paused in `clarify` (`❓`) state awaiting user answers, record completion in `.review-panel/pr-reviews.json` (still succeeds with a warning if `CONVERSATION_ID`/`ANTIGRAVITY_CONVERSATION_ID` is unset):
+1. Unless paused in `clarify` (`❓`) state awaiting user answers, record completion in `.review-panel/pr-reviews.json` (still succeeds with a warning if `CONVERSATION_ID`/`ANTIGRAVITY_CONVERSATION_ID` is unset). On `round > 1`, pass `--progress <progressing|stalled|oscillating>` (and required `--progress-reason "<concise rationale>"` when `stalled` or `oscillating`; omit `--progress-reason` when `progressing`):
    ```bash
-   <REVIEW_PANEL_CTL_BIN> pr-review-register --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k>
+   <REVIEW_PANEL_CTL_BIN> pr-review-register --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> [--progress <progressing|stalled|oscillating> --progress-reason "<concise rationale>"]
    ```
+   When `--progress` is `stalled` or `oscillating`: in `draft`/`auto` modes, `pr-review-register` automatically applies `needs-human-review` and posts a deduplicated PR comment explaining the pause (removing `needs-human-review` resumes automated reviews); in `artifact` mode, it records local state and logs a warning without mutating GitHub.
 2. Run cleanup and label release as **two separate unconditional commands** (never chained with `&&`, so label release always runs even if worktree checkout or cleanup failed):
    ```bash
    <REVIEW_PANEL_CTL_BIN> pr-review-cleanup --repo <REPO_DIR> --pr <N>

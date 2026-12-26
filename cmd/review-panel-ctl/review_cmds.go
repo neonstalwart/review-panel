@@ -221,11 +221,13 @@ func runPRReviewDeferBlackoutCmd(args []string) error {
 	return nil
 }
 
-func runPRReviewRegisterCmd(args []string) error {
+func runPRReviewRegisterCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("pr-review-register", flag.ContinueOnError)
 	prNum := fs.Int("pr", 0, "Pull request number")
 	headSHA := fs.String("head-sha", "", "Reviewed PR head commit SHA")
 	round := fs.Int("round", 1, "Review round number")
+	progress := fs.String("progress", ctl.ReviewProgressProgressing, "Review convergence state: progressing, stalled, or oscillating")
+	progressReason := fs.String("progress-reason", "", "Concise rationale when --progress is stalled or oscillating")
 	repoFlag := fs.String("repo", "", "Repository root directory")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -237,7 +239,16 @@ func runPRReviewRegisterCmd(args []string) error {
 		return fmt.Errorf("unexpected positional args: %v", fs.Args())
 	}
 
+	normProgress, normReason, err := ctl.NormalizeReviewProgress(*progress, *progressReason)
+	if err != nil {
+		return err
+	}
+
 	repoDir, err := initReviewerActionContext(*repoFlag)
+	if err != nil {
+		return err
+	}
+	reviewMode, err := ctl.ParseReviewModeEnv("PR_REVIEW_MODE")
 	if err != nil {
 		return err
 	}
@@ -251,11 +262,58 @@ func runPRReviewRegisterCmd(args []string) error {
 	}
 	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
 
-	entry, err := ctl.RegisterReview(reviewsPath, *prNum, *headSHA, *round, convID)
+	entry, err := ctl.RegisterReviewWithProgress(reviewsPath, *prNum, *headSHA, *round, convID, normProgress, normReason)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("pr-review: registered PR #%d (head=%s, round=%d) -> %s\n", entry.PR, entry.HeadSHA, entry.Round, entry.ConversationID)
+	if ctl.IsReviewStalled(entry.Progress) {
+		fmt.Printf("pr-review: registered PR #%d (head=%s, round=%d, progress=%s) -> %s\n", entry.PR, entry.HeadSHA, entry.Round, entry.Progress, entry.ConversationID)
+	} else {
+		fmt.Printf("pr-review: registered PR #%d (head=%s, round=%d) -> %s\n", entry.PR, entry.HeadSHA, entry.Round, entry.ConversationID)
+	}
+
+	if !ctl.IsReviewStalled(normProgress) {
+		return nil
+	}
+	if reviewMode == "artifact" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-register: PR #%d marked %s (%s); skipping GitHub label and comment in PR_REVIEW_MODE=artifact.\n", entry.PR, normProgress, normReason)
+		return nil
+	}
+
+	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	gh, actorLogin, err := newGitHubClientForRepo(opCtx, repoDir, ghBin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-register: PR #%d state saved, but failed to initialize GitHub client for %s escalation: %v\n", entry.PR, normProgress, err)
+		return nil
+	}
+	labels := configuredLabels()
+	allowed := mergeAllowedAuthors(ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+	res := ctl.EscalateStalledPRReview(opCtx, gh, ctl.EscalateStalledPRReviewOptions{
+		PRNum:                 entry.PR,
+		HeadSHA:               entry.HeadSHA,
+		Round:                 entry.Round,
+		Progress:              normProgress,
+		ProgressReason:        normReason,
+		RepoOwner:             gh.Owner,
+		AllowedAuthors:        allowed,
+		AgentMarker:           configuredAgentMarker(),
+		ReviewerMarkerPrefix:  configuredReviewerMarkerPrefix(),
+		LabelNeedsHumanReview: labels.NeedsHumanReview,
+	})
+	if res.LabelWarning != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-register: PR #%d %s\n", entry.PR, res.LabelWarning)
+	} else if res.LabelApplied {
+		fmt.Printf("pr-review: labeled PR #%d %s (%s)\n", entry.PR, labels.NeedsHumanReview, normProgress)
+	}
+	if res.CommentWarning != "" {
+		fmt.Fprintf(os.Stderr, "warn: pr-review-register: PR #%d %s\n", entry.PR, res.CommentWarning)
+	} else if res.CommentPosted {
+		fmt.Printf("pr-review: posted %s notice comment on PR #%d\n", normProgress, entry.PR)
+	} else if res.CommentSkipped {
+		fmt.Printf("pr-review: %s notice comment already present on PR #%d for head %s; skipped\n", normProgress, entry.PR, entry.HeadSHA)
+	}
 	return nil
 }
 

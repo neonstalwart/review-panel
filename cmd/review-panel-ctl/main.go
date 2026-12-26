@@ -29,7 +29,7 @@ func main() {
 	case "pr-review-defer-blackout":
 		err = runPRReviewDeferBlackoutCmd(os.Args[2:])
 	case "pr-review-register":
-		err = runPRReviewRegisterCmd(os.Args[2:])
+		err = runPRReviewRegisterCmd(ctx, os.Args[2:])
 	case "pr-review-claim":
 		err = runPRReviewLabelCmd(ctx, "pr-review-claim", os.Args[2:], true)
 	case "pr-review-release":
@@ -81,7 +81,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch poll [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-defer-blackout [--pr <N>] [--head-sha <sha>] [--until <RFC3339>] [--repo <dir>]")
-	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-register --pr <N> --head-sha <sha> [--round <k>] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-register --pr <N> --head-sha <sha> [--round <k>] [--progress <progressing|stalled|oscillating>] [--progress-reason <text>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-claim --pr <N> [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-release --pr <N> [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-checkout --pr <N> --head-sha <sha> [--repo <dir>]")

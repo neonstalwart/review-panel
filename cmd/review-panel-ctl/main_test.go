@@ -577,3 +577,45 @@ func TestConfiguredGitHubIdentity(t *testing.T) {
 		t.Fatalf("JWTIssuer() = %q, want Iv23liTestClient", got.JWTIssuer())
 	}
 }
+
+func TestPRReviewRegisterProgressFlagsAndArtifactMode(t *testing.T) {
+	repoDir := t.TempDir()
+	reviewsPath := filepath.Join(repoDir, ".autoworker", "pr-reviews.json")
+	t.Setenv("AUTOWORKER_ALLOW_UNPINNED", "1")
+	t.Setenv("PR_REVIEW_MODE", "artifact")
+	t.Setenv("REVIEWS_FILE", reviewsPath)
+	t.Setenv("CONVERSATION_ID", "conv-35")
+
+	// Reject invalid progress flag combinations before mutating state.
+	for _, args := range [][]string{
+		{"--repo", repoDir, "--pr", "35", "--head-sha", "abc1234", "--round", "2", "--progress", "stalled"},
+		{"--repo", repoDir, "--pr", "35", "--head-sha", "abc1234", "--round", "2", "--progress", "oscillating", "--progress-reason", "  "},
+		{"--repo", repoDir, "--pr", "35", "--head-sha", "abc1234", "--round", "2", "--progress", "progressing", "--progress-reason", "unexpected"},
+		{"--repo", repoDir, "--pr", "35", "--head-sha", "abc1234", "--round", "2", "--progress", "bogus", "--progress-reason", "reason"},
+	} {
+		if err := runPRReviewRegisterCmd(context.Background(), args); err == nil {
+			t.Fatalf("expected error for args %v", args)
+		}
+	}
+
+	// Artifact mode records stalled progress + reason locally without touching GitHub.
+	err := runPRReviewRegisterCmd(context.Background(), []string{
+		"--repo", repoDir,
+		"--pr", "35",
+		"--head-sha", "abc1234",
+		"--round", "3",
+		"--progress", "stalled",
+		"--progress-reason", "same findings repeated",
+	})
+	if err != nil {
+		t.Fatalf("runPRReviewRegisterCmd(stalled, artifact): %v", err)
+	}
+	rf, exists, err := autoworker.LoadReviews(reviewsPath)
+	if err != nil || !exists {
+		t.Fatalf("LoadReviews = (%+v, %v, %v)", rf, exists, err)
+	}
+	entry := rf.Reviews["35"]
+	if entry == nil || entry.Progress != autoworker.ReviewProgressStalled || entry.ProgressReason != "same findings repeated" {
+		t.Fatalf("unexpected saved review entry: %+v", entry)
+	}
+}

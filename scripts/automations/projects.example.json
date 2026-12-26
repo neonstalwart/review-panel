@@ -9,7 +9,7 @@
     "min_quota_weekly": 0.20,
     "max_pending_reviews": 0,
     "max_open_agent_prs": 8,
-    "max_review_rounds": 5,
+    "max_review_rounds": 10,
     "max_review_attempts": 2,
     "pr_review_mode": "artifact"
   },

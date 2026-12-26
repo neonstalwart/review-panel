@@ -809,3 +809,162 @@ func TestMergePR(t *testing.T) {
 		t.Fatalf("expected no deploy commands for go.mod/go.sum, got %v", cmds)
 	}
 }
+
+type fakePRReviewStallGH struct {
+	comments       []Comment
+	addLabelsErr   error
+	listErr        error
+	createErr      error
+	addedLabels    []string
+	createdBodies  []string
+}
+
+func (f *fakePRReviewStallGH) AddLabels(_ context.Context, _ int, labels []string) error {
+	if f.addLabelsErr != nil {
+		return f.addLabelsErr
+	}
+	f.addedLabels = append(f.addedLabels, labels...)
+	return nil
+}
+
+func (f *fakePRReviewStallGH) ListIssueComments(context.Context, int) ([]Comment, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.comments, nil
+}
+
+func (f *fakePRReviewStallGH) CreateIssueComment(_ context.Context, _ int, body string) (*Comment, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	f.createdBodies = append(f.createdBodies, body)
+	return &Comment{ID: 100, Body: body}, nil
+}
+
+func TestEscalateStalledPRReview(t *testing.T) {
+	ctx := context.Background()
+
+	// Progressing is a no-op (no label, no comment).
+	ghProg := &fakePRReviewStallGH{}
+	resProg := EscalateStalledPRReview(ctx, ghProg, EscalateStalledPRReviewOptions{
+		PRNum:    35,
+		HeadSHA:  "abc1234567890",
+		Round:    2,
+		Progress: ReviewProgressProgressing,
+	})
+	if resProg.LabelApplied || resProg.CommentPosted || len(ghProg.addedLabels) != 0 || len(ghProg.createdBodies) != 0 {
+		t.Fatalf("expected no-op for progressing, got res=%+v labels=%v bodies=%v", resProg, ghProg.addedLabels, ghProg.createdBodies)
+	}
+
+	// Stalled applies needs-human-review label and posts comment with stall dedupe + agent markers.
+	ghStalled := &fakePRReviewStallGH{}
+	resStalled := EscalateStalledPRReview(ctx, ghStalled, EscalateStalledPRReviewOptions{
+		PRNum:                 35,
+		HeadSHA:               "abc1234567890",
+		Round:                 3,
+		Progress:              ReviewProgressStalled,
+		ProgressReason:        "findings unchanged across rounds 2 and 3",
+		RepoOwner:             "neonstalwart",
+		AllowedAuthors:        []string{"reviewer[bot]"},
+		AgentMarker:           "<!-- review-panel-agent -->",
+		ReviewerMarkerPrefix:  "review-panel-reviewer",
+		LabelNeedsHumanReview: "needs-human-review",
+	})
+	if !resStalled.LabelApplied || !resStalled.CommentPosted || resStalled.LabelWarning != "" || resStalled.CommentWarning != "" {
+		t.Fatalf("unexpected stalled result: %+v", resStalled)
+	}
+	if !reflect.DeepEqual(ghStalled.addedLabels, []string{"needs-human-review"}) {
+		t.Fatalf("addedLabels = %v, want [needs-human-review]", ghStalled.addedLabels)
+	}
+	if len(ghStalled.createdBodies) != 1 {
+		t.Fatalf("expected 1 comment, got %d", len(ghStalled.createdBodies))
+	}
+	body := ghStalled.createdBodies[0]
+	for _, want := range []string{
+		"`stalled` at round 3",
+		"findings unchanged across rounds 2 and 3",
+		"<!-- review-panel-reviewer-stall head=abc1234567890 -->",
+		"<!-- review-panel-agent -->",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("comment body missing %q:\n%s", want, body)
+		}
+	}
+	// Stall dedupe marker must not be parsed as a regular reviewer round marker.
+	if markers := ParseReviewerMarkers("review-panel-reviewer", body); len(markers) != 0 {
+		t.Fatalf("stall comment should not emit regular reviewer round markers, got %+v", markers)
+	}
+
+	// Retry for same headSHA skips duplicate comment when trusted actor already posted it.
+	ghDedup := &fakePRReviewStallGH{
+		comments: []Comment{{
+			ID:                100,
+			Body:              body,
+			User:              GitHubUser{Login: "reviewer[bot]"},
+			AuthorAssociation: "NONE",
+		}},
+	}
+	resDedup := EscalateStalledPRReview(ctx, ghDedup, EscalateStalledPRReviewOptions{
+		PRNum:                35,
+		HeadSHA:              "abc1234567890",
+		Round:                3,
+		Progress:             ReviewProgressOscillating,
+		ProgressReason:       "oscillating fix",
+		RepoOwner:            "neonstalwart",
+		AllowedAuthors:       []string{"reviewer[bot]"},
+		AgentMarker:          "<!-- review-panel-agent -->",
+		ReviewerMarkerPrefix: "review-panel-reviewer",
+	})
+	if !resDedup.LabelApplied || !resDedup.CommentSkipped || resDedup.CommentPosted || len(ghDedup.createdBodies) != 0 {
+		t.Fatalf("expected duplicate stall comment skipped, got res=%+v bodies=%v", resDedup, ghDedup.createdBodies)
+	}
+
+	// Untrusted actor spoofing stall marker does not suppress posting.
+	ghSpoof := &fakePRReviewStallGH{
+		comments: []Comment{{
+			ID:                101,
+			Body:              "<!-- review-panel-reviewer-stall head=abc1234567890 -->",
+			User:              GitHubUser{Login: "stranger"},
+			AuthorAssociation: "NONE",
+		}},
+	}
+	resSpoof := EscalateStalledPRReview(ctx, ghSpoof, EscalateStalledPRReviewOptions{
+		PRNum:                35,
+		HeadSHA:              "abc1234567890",
+		Round:                3,
+		Progress:             ReviewProgressOscillating,
+		ProgressReason:       "oscillating fix",
+		RepoOwner:            "neonstalwart",
+		AgentMarker:          "<!-- review-panel-agent -->",
+		ReviewerMarkerPrefix: "review-panel-reviewer",
+	})
+	if !resSpoof.CommentPosted || resSpoof.CommentSkipped || len(ghSpoof.createdBodies) != 1 {
+		t.Fatalf("expected untrusted stall marker ignored, got res=%+v bodies=%v", resSpoof, ghSpoof.createdBodies)
+	}
+
+	// Label failure is non-fatal and still posts comment; comment failure is non-fatal after label succeeds.
+	ghLabelFail := &fakePRReviewStallGH{addLabelsErr: errors.New("label 403")}
+	resLabelFail := EscalateStalledPRReview(ctx, ghLabelFail, EscalateStalledPRReviewOptions{
+		PRNum:          35,
+		HeadSHA:        "def5678",
+		Round:          4,
+		Progress:       ReviewProgressStalled,
+		ProgressReason: "no movement",
+	})
+	if resLabelFail.LabelApplied || !strings.Contains(resLabelFail.LabelWarning, "label 403") || !resLabelFail.CommentPosted {
+		t.Fatalf("expected non-fatal label warning + posted comment, got %+v", resLabelFail)
+	}
+
+	ghCommentFail := &fakePRReviewStallGH{createErr: errors.New("comment 500")}
+	resCommentFail := EscalateStalledPRReview(ctx, ghCommentFail, EscalateStalledPRReviewOptions{
+		PRNum:          35,
+		HeadSHA:        "def5678",
+		Round:          4,
+		Progress:       ReviewProgressStalled,
+		ProgressReason: "no movement",
+	})
+	if !resCommentFail.LabelApplied || resCommentFail.CommentPosted || !strings.Contains(resCommentFail.CommentWarning, "comment 500") {
+		t.Fatalf("expected label applied + non-fatal comment warning, got %+v", resCommentFail)
+	}
+}

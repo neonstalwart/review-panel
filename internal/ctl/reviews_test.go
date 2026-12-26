@@ -161,6 +161,89 @@ func TestReviewsLoadSaveRegisterLaunchAndBlackoutDefer(t *testing.T) {
 	}
 }
 
+func TestNormalizeReviewProgressAndPersistence(t *testing.T) {
+	if DefaultMaxReviewRounds != 10 {
+		t.Fatalf("DefaultMaxReviewRounds = %d, want 10", DefaultMaxReviewRounds)
+	}
+
+	// Valid combinations.
+	for _, tc := range []struct {
+		inProg, inReason     string
+		wantProg, wantReason string
+	}{
+		{"", "", ReviewProgressProgressing, ""},
+		{"progressing", "", ReviewProgressProgressing, ""},
+		{" PROGRESSING ", "  ", ReviewProgressProgressing, ""},
+		{"stalled", "same nil check unresolved for 2 rounds", ReviewProgressStalled, "same nil check unresolved for 2 rounds"},
+		{"Oscillating", "  fixes alternate between breaking A and B  ", ReviewProgressOscillating, "fixes alternate between breaking A and B"},
+	} {
+		p, r, err := NormalizeReviewProgress(tc.inProg, tc.inReason)
+		if err != nil || p != tc.wantProg || r != tc.wantReason {
+			t.Fatalf("NormalizeReviewProgress(%q, %q) = (%q, %q, %v), want (%q, %q, nil)", tc.inProg, tc.inReason, p, r, err, tc.wantProg, tc.wantReason)
+		}
+	}
+
+	// Invalid combinations.
+	for _, tc := range []struct {
+		inProg, inReason string
+	}{
+		{"stalled", ""},
+		{"oscillating", "   "},
+		{"progressing", "unexpected reason"},
+		{"", "unexpected reason"},
+		{"unknown", "some reason"},
+	} {
+		if _, _, err := NormalizeReviewProgress(tc.inProg, tc.inReason); err == nil {
+			t.Fatalf("expected error for NormalizeReviewProgress(%q, %q)", tc.inProg, tc.inReason)
+		}
+	}
+
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+
+	entryProg, err := RegisterReviewWithProgress(reviewsPath, 10, "aaa1111", 2, "conv-10", ReviewProgressProgressing, "")
+	if err != nil || entryProg.Progress != ReviewProgressProgressing || entryProg.ProgressReason != "" {
+		t.Fatalf("RegisterReviewWithProgress(progressing) = (%+v, %v)", entryProg, err)
+	}
+
+	entryStalled, err := RegisterReviewWithProgress(reviewsPath, 11, "bbb2222", 3, "conv-11", ReviewProgressStalled, "repeated unresolved error handling")
+	if err != nil || entryStalled.Progress != ReviewProgressStalled || entryStalled.ProgressReason != "repeated unresolved error handling" {
+		t.Fatalf("RegisterReviewWithProgress(stalled) = (%+v, %v)", entryStalled, err)
+	}
+
+	raw, err := os.ReadFile(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Reviews map[string]map[string]any `json:"reviews"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Reviews["10"]["progress"] != ReviewProgressProgressing {
+		t.Fatalf("expected progress=progressing for PR #10: %+v", decoded.Reviews["10"])
+	}
+	if _, hasReason := decoded.Reviews["10"]["progress_reason"]; hasReason {
+		t.Fatalf("expected progress_reason omitted for progressing PR #10: %+v", decoded.Reviews["10"])
+	}
+	if decoded.Reviews["11"]["progress"] != ReviewProgressStalled || decoded.Reviews["11"]["progress_reason"] != "repeated unresolved error handling" {
+		t.Fatalf("unexpected persisted stalled entry for PR #11: %+v", decoded.Reviews["11"])
+	}
+
+	// Reject invalid progress without mutating persisted state.
+	if _, err := RegisterReviewWithProgress(reviewsPath, 12, "ccc3333", 2, "conv-12", ReviewProgressOscillating, ""); err == nil {
+		t.Fatal("expected error for oscillating without reason")
+	}
+	rf, _, err := LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf.Reviews["12"] != nil {
+		t.Fatalf("expected PR #12 not saved on validation error, got %+v", rf.Reviews["12"])
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

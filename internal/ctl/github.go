@@ -597,6 +597,26 @@ func (c *GitHubClient) ListIssueComments(ctx context.Context, prNum int) ([]Comm
 	return getPaginated[Comment](ctx, c, u)
 }
 
+// CreateIssueComment posts an issue-level comment on an issue or pull request via POST /issues/{num}/comments.
+func (c *GitHubClient) CreateIssueComment(ctx context.Context, issueNum int, body string) (*Comment, error) {
+	payload, err := json.Marshal(struct {
+		Body string `json:"body"`
+	}{Body: body})
+	if err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", c.baseURL(), c.Owner, c.Repo, issueNum)
+	respBody, _, err := c.doRequest(ctx, http.MethodPost, u, payload)
+	if err != nil {
+		return nil, err
+	}
+	var comment Comment
+	if err := json.Unmarshal(respBody, &comment); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", u, err)
+	}
+	return &comment, nil
+}
+
 // ListPullReviews returns reviews submitted on a PR.
 func (c *GitHubClient) ListPullReviews(ctx context.Context, prNum int) ([]Review, error) {
 	u := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews?per_page=100", c.baseURL(), c.Owner, c.Repo, prNum)

@@ -364,6 +364,40 @@ func TestGitHubClientListOpenPullRequestsAndAddLabels(t *testing.T) {
 	}
 }
 
+func TestGitHubClientCreateIssueComment(t *testing.T) {
+	const baseURL = "http://github.test"
+	var gotBody map[string]string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/35/comments":
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode comment payload: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":999,"body":"posted"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/36/comments":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	})
+	client := &GitHubClient{
+		BaseURL:    baseURL,
+		Owner:      "o",
+		Repo:       "r",
+		Token:      "tok",
+		HTTPClient: newTestHTTPClient(handler),
+	}
+	c, err := client.CreateIssueComment(context.Background(), 35, "hello stall")
+	if err != nil || c == nil || c.ID != 999 || gotBody["body"] != "hello stall" {
+		t.Fatalf("CreateIssueComment 35 = (%+v, %v) payload=%+v", c, err, gotBody)
+	}
+	if _, err := client.CreateIssueComment(context.Background(), 36, "fail"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 error, got %v", err)
+	}
+}
+
 func TestGitHubClientReviewActionEndpoints(t *testing.T) {
 	const baseURL = "http://github.test"
 	var gotDeletedPath string
