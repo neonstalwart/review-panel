@@ -194,8 +194,8 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 	res, err := SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
 		PRNum: 36, HeadSHA: "abc1234", Round: 2, Mode: "draft", Verdict: "request-changes", Body: "Fix bug", RepoOwner: "neonstalwart",
 	})
-	if err != nil || res.Posted || res.DeferredPendingID != 88 || len(gh.createdReqs) != 0 {
-		t.Fatalf("expected PENDING draft deferral, got res=%+v err=%v created=%d", res, err, len(gh.createdReqs))
+	if err != nil || res.Posted || res.DeferredPendingID != 88 || len(gh.createdReqs) != 0 || res.DeprecationWarning == "" {
+		t.Fatalf("expected PENDING draft deferral with deprecation warning, got res=%+v err=%v created=%d", res, err, len(gh.createdReqs))
 	}
 
 	// draft mode strips nested DefaultAgentMarker (body + inline comments) and duplicate reviewer markers without extra blank lines.
@@ -211,7 +211,7 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 		Comments:  []PullReviewCommentInput{{Path: "a.go", Line: 1, Body: "Note " + nestedMarker}},
 		RepoOwner: "neonstalwart",
 	})
-	if err != nil || !res.Posted || res.Event != "PENDING" {
+	if err != nil || !res.Posted || res.Event != "PENDING" || res.DeprecationWarning == "" {
 		t.Fatalf("draft post = (%+v, %v)", res, err)
 	}
 	req := gh.createdReqs[0]
@@ -228,7 +228,7 @@ func TestPRReviewActionsClaimReleaseAndSubmitModes(t *testing.T) {
 	res, err = SubmitPRReview(ctx, gh, SubmitPRReviewOptions{
 		PRNum: 36, HeadSHA: "abc1234", Round: 2, Mode: "auto", Verdict: "approve", Body: "Clean!", RepoOwner: "neonstalwart",
 	})
-	if err != nil || !res.Posted || res.Event != "COMMENT" {
+	if err != nil || !res.Posted || res.Event != "COMMENT" || res.DeprecationWarning != "" {
 		t.Fatalf("self-authored auto approve = (%+v, %v)", res, err)
 	}
 	req = gh.createdReqs[1]
@@ -352,7 +352,7 @@ func TestPRReviewSubmitCommentURLsReplaceDraftAndPublish(t *testing.T) {
 		PRNum: 18, Mode: "draft", Verdict: "request-changes", RepoOwner: "neonstalwart",
 	})
 	if err != nil || pubRes.ReviewID != 88 || pubRes.Event != "COMMENT" || pubRes.State != "COMMENTED" ||
-		pubRes.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" {
+		pubRes.HTMLURL != "https://github.com/o/r/pull/18#pullrequestreview-88" || pubRes.DeprecationWarning == "" {
 		t.Fatalf("self-authored publish request-changes = (%+v, %v)", pubRes, err)
 	}
 	ev := gh.submittedEvents[0]

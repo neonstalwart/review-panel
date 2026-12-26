@@ -290,14 +290,15 @@ type SubmitPRReviewOptions struct {
 
 // SubmitPRReviewResult reports whether a review was created or deferred by an existing PENDING draft.
 type SubmitPRReviewResult struct {
-	Posted            bool            `json:"posted"`
-	ReviewID          int64           `json:"review_id,omitempty"`
-	Event             string          `json:"event,omitempty"`
-	HTMLURL           string          `json:"html_url,omitempty"`
-	DeferredPendingID int64           `json:"deferred_pending_id,omitempty"`
-	ReplacedPendingID int64           `json:"replaced_pending_id,omitempty"`
-	Comments          []ReviewComment `json:"comments,omitempty"`
-	CommentsWarning   string          `json:"comments_warning,omitempty"`
+	Posted             bool            `json:"posted"`
+	ReviewID           int64           `json:"review_id,omitempty"`
+	Event              string          `json:"event,omitempty"`
+	HTMLURL            string          `json:"html_url,omitempty"`
+	DeferredPendingID  int64           `json:"deferred_pending_id,omitempty"`
+	ReplacedPendingID  int64           `json:"replaced_pending_id,omitempty"`
+	Comments           []ReviewComment `json:"comments,omitempty"`
+	CommentsWarning    string          `json:"comments_warning,omitempty"`
+	DeprecationWarning string          `json:"deprecation_warning,omitempty"`
 }
 
 // PublishPRReviewOptions configures PublishPendingPRReview.
@@ -319,10 +320,11 @@ type PublishPRReviewOptions struct {
 
 // PublishPRReviewResult reports the submitted review details from PublishPendingPRReview.
 type PublishPRReviewResult struct {
-	ReviewID int64  `json:"review_id"`
-	Event    string `json:"event"`
-	State    string `json:"state,omitempty"`
-	HTMLURL  string `json:"html_url,omitempty"`
+	ReviewID           int64  `json:"review_id"`
+	Event              string `json:"event"`
+	State              string `json:"state,omitempty"`
+	HTMLURL            string `json:"html_url,omitempty"`
+	DeprecationWarning string `json:"deprecation_warning,omitempty"`
 }
 
 func stripSubstringCompletely(s, sub string) string {
@@ -399,6 +401,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 		return nil, err
 	}
 
+	deprecationWarn := ReviewModeDeprecationWarning(mode)
 	var replacedPendingID int64
 	if mode == "draft" {
 		reviews, err := gh.ListPullReviews(ctx, opts.PRNum)
@@ -409,9 +412,10 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 			if strings.EqualFold(r.State, "PENDING") && strings.EqualFold(r.User.Login, authLogin) {
 				if !opts.ReplaceDraft {
 					return &SubmitPRReviewResult{
-						Posted:            false,
-						DeferredPendingID: r.ID,
-						HTMLURL:           r.HTMLURL,
+						Posted:             false,
+						DeferredPendingID:  r.ID,
+						HTMLURL:            r.HTMLURL,
+						DeprecationWarning: deprecationWarn,
 					}, nil
 				}
 				if err := gh.DeletePendingPullReview(ctx, opts.PRNum, r.ID); err != nil {
@@ -455,11 +459,12 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 		postedEvent = "PENDING"
 	}
 	res := &SubmitPRReviewResult{
-		Posted:            true,
-		ReviewID:          rv.ID,
-		Event:             postedEvent,
-		HTMLURL:           rv.HTMLURL,
-		ReplacedPendingID: replacedPendingID,
+		Posted:             true,
+		ReviewID:           rv.ID,
+		Event:              postedEvent,
+		HTMLURL:            rv.HTMLURL,
+		ReplacedPendingID:  replacedPendingID,
+		DeprecationWarning: deprecationWarn,
 	}
 	if rv.ID > 0 && len(sanitizedComments) > 0 {
 		listed, err := gh.ListReviewComments(ctx, opts.PRNum, rv.ID)
@@ -476,7 +481,7 @@ func SubmitPRReview(ctx context.Context, gh PRReviewActionClient, opts SubmitPRR
 // authenticated user, enforcing PR eligibility, self-authored HTTP-422 guards,
 // and reviewer/agent marker polarity.
 func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts PublishPRReviewOptions) (*PublishPRReviewResult, error) {
-	_, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
+	mode, verdict, err := validateReviewSubmission(opts.Mode, opts.Verdict, opts.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -575,10 +580,11 @@ func PublishPendingPRReview(ctx context.Context, gh PRReviewActionClient, opts P
 		htmlURL = pending.HTMLURL
 	}
 	return &PublishPRReviewResult{
-		ReviewID: reviewID,
-		Event:    event,
-		State:    submitted.State,
-		HTMLURL:  htmlURL,
+		ReviewID:           reviewID,
+		Event:              event,
+		State:              submitted.State,
+		HTMLURL:            htmlURL,
+		DeprecationWarning: ReviewModeDeprecationWarning(mode),
 	}, nil
 }
 

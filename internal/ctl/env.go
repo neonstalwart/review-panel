@@ -473,7 +473,16 @@ func ValidateAgentMarker(marker string) (string, error) {
 	return val, nil
 }
 
-// ParseReviewModeEnv parses PR_REVIEW_MODE (artifact, draft, or auto), defaulting to artifact.
+// ReviewModeDeprecationWarning returns a deprecation warning message when mode
+// is the deprecated "draft" mode, or "" otherwise.
+func ReviewModeDeprecationWarning(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "draft") {
+		return `PR_REVIEW_MODE=draft is deprecated (GitHub App PENDING draft reviews cannot be viewed by humans in the GitHub UI); use "artifact" (default, iterate in review-pr-<N>.md and publish directly) or "auto" instead`
+	}
+	return ""
+}
+
+// ParseReviewModeEnv parses PR_REVIEW_MODE (artifact, auto, or deprecated draft), defaulting to artifact.
 func ParseReviewModeEnv(key string) (string, error) {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
