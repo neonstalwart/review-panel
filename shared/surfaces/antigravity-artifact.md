@@ -228,7 +228,7 @@ flowchart LR
    - Per [orchestrator.md](../orchestrator.md), when marking a `blocker` or `high` finding `Deferred`, always record a brief rationale or tracking reference.
    - Before publishing a compact `🔵 Low`/`❓ Question` item or reopening a ledgered finding, re-read and re-verify the cited source/diff rather than relying solely on the summary row.
 4. **Bump revision & metadata:** Increment `Rev <N>`, update the `Updated` timestamp, prepend a 1-line reverse-chronological entry to `Revision Log (Rev <N>)`, and refresh `ArtifactMetadata.Summary`.
-5. **Sync conversation lifecycle state:** After saving the updated artifact, refresh the Antigravity conversation lifecycle prefix and run `--archive-sweep` per **Conversation Lifecycle Sync** so any change in Verdict, Risk, Overall Health, degraded status, or full resolution (`✅`) is reflected without stacking prefixes or clobbering the base title.
+5. **Sync conversation lifecycle state:** After saving the updated artifact, refresh the Antigravity conversation lifecycle prefix and run `--archive-sweep` as a standalone final tool call per **Conversation Lifecycle Sync** so any change in Verdict, Risk, Overall Health, degraded status, clean (`🟢`), or completion (`✅`) is reflected without stacking prefixes or clobbering the base title.
 
 ## Conversation Lifecycle Sync
 
