@@ -1,0 +1,223 @@
+# Multi-Project `review-panel-ctl` Infrastructure
+
+`cmd/review-panel-ctl` and `internal/ctl` provide the single pure-stdlib Go binary backing all deterministic `review-panel` workflows—both interactive plugin lifecycle hooks and scheduled multi-project sidecar orchestration:
+
+- **`lifecycle`** (`review-panel-ctl lifecycle`): manages Antigravity `ConversationService` single-slot status prefixes (`⏳`/`❓`/`✋`/`🔴`/`⚠️`/`🟡`/`🟢`/`✅`), origin tagging (`review-panel:manual` / `review-panel:auto`), and safe auto-archiving (`--archive-sweep`; only `done` / `✅` auto-archives, `clean` / `🟢` stays open until merge). Installed into `~/.gemini/config/plugins/review-panel/bin/review-panel-ctl` by `./install.sh`.
+- **`issue-worker`** (`review-panel-ctl gate`): polls open unblocked approved issues oldest-first, enforces upstream WIP throttling caps and live `agy usage --json` quota floors, and launches an isolated worktree conversation.
+- **`pr-watcher`** (`review-panel-ctl pr-watch`): watches registered PRs for trusted review/comment feedback or failing CI checks, wakes the originating worker conversation, and archives conversations + removes worktrees on `MERGED`/`CLOSED`.
+- **`pr-reviewer`** (`review-panel-ctl pr-review-gate` + `pr-review-{claim,release,checkout,cleanup,submit,publish,merge,register,defer-blackout}`): runs `review-panel` strictly read-only in a `0700` detached worktree with Go-enforced `artifact` (default) / `draft` / `auto` modes, round/attempt caps, optional round-1 pending-review cap (disabled by default), and close/merge conversation archiving.
+
+## Central Project Registry
+
+Host-level configuration lives at `~/.config/review-panel-ctl/projects.json` (with read-through fallback to legacy `~/.config/autoworker/projects.json` when the new path does not yet exist; must be owned by the current user, non-symlink, and not group- or world-writable; mode `0600` recommended). See [`scripts/automations/projects.example.json`](../scripts/automations/projects.example.json) for a full example covering `review-panel` and `monitaur`.
+
+### Configuration Precedence & Security Boundary
+
+Precedence (highest to lowest):
+
+1. Project entry in `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/projects.json`)
+2. Registry `defaults` block
+3. Optional repo-local `<repoDir>/.review-panel-ctl.json` (with read-through fallback to legacy `<repoDir>/.autoworker.json`; strictly non-privileged keys only)
+4. Built-in safe defaults (`pr_review_mode: "artifact"`, `blackout.enabled: false`, `max_pending_reviews: 0`, `max_open_agent_prs: 8`, `max_review_rounds: 5`, `max_review_attempts: 2`, `state_dir: ".review-panel-ctl"`)
+
+`<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
+
+Installed sidecars live under `~/.gemini/config/sidecars/<project>-<role>/` (`0700` directory) with a `review-panel-ctl` binary (`0755`), least-privilege `sidecar.json` (`0600`), sibling pinned `config.env` (`0600`, opened with `O_NOFOLLOW`), and `.review-panel-ctl-managed` ownership marker (`0600`). At runtime, pinned `config.env` overrides ambient environment values and rejects `--repo` mismatches.
+
+### Migrating from `autoworker`
+
+- **Drain active runs first:** Pause or wait for active sidecar runs to finish before upgrading, since `review-panel-ctl install` removes the legacy `autoworker` binary inside each managed sidecar directory immediately after installing `review-panel-ctl`.
+- **Registry:** Existing `~/.config/autoworker/projects.json` files continue to work via read-through fallback. To migrate cleanly, move `~/.config/autoworker/projects.json` to `~/.config/review-panel-ctl/projects.json`.
+- **Repo defaults:** Existing `<repoDir>/.autoworker.json` files continue to work via read-through fallback until renamed to `.review-panel-ctl.json`.
+- **Environment variables:** `REVIEW_PANEL_CTL_STATE_DIR` replaces `AUTOWORKER_STATE_DIR` and `REVIEW_PANEL_CTL_ALLOW_UNPINNED` replaces `AUTOWORKER_ALLOW_UNPINNED`. Legacy `AUTOWORKER_STATE_DIR` is still read as a fallback when unpinned (and inside legacy pinned `config.env` files that omit `REVIEW_PANEL_CTL_STATE_DIR`); ambient `AUTOWORKER_STATE_DIR` is unset in pinned mode so it cannot override `config.env`.
+- **Built-in defaults (`state_dir`, `agent_marker`, `reviewer_marker_prefix`):** Built-in defaults changed from `.autoworker`, `<!-- autoworker-agent -->`, and `autoworker-reviewer` to `.review-panel-ctl`, `<!-- review-panel-ctl-agent -->`, and `review-panel-ctl-reviewer`. Repositories relying on the old built-in defaults (without setting them in `projects.json` or `.autoworker.json`) should explicitly pin `state_dir: ".autoworker"`, `agent_marker: "<!-- autoworker-agent -->"`, and `reviewer_marker_prefix: "autoworker-reviewer"` until existing `.autoworker/pr-{watches,reviews}.json` files and open PR markers finish migrating.
+- **Sidecars:** Re-running `review-panel-ctl install --project <name>` (or `./scripts/install_automation.sh` from `main`) installs `review-panel-ctl` + `.review-panel-ctl-managed` and automatically removes legacy `autoworker` binaries and `.autoworker-managed` markers inside each managed sidecar directory. `review-panel-ctl uninstall` recognizes both `.review-panel-ctl-managed` and legacy `.autoworker-managed`.
+
+## WIP Throttling Caps
+
+WIP throttling happens at intake (`gate`) alongside quota low-water marks (`MIN_QUOTA_5H`, `MIN_QUOTA_WEEKLY`), show-day blackouts, and cron pacing, rather than at the review outlet.
+
+- **`max_open_agent_prs` (`MAX_OPEN_AGENT_PRS`, default `8`, `0` disables):** In `gate`, counts open PRs whose head branch starts with `branch_prefix` (default `auto/`) plus open non-PR `in_progress` issues without a matching open `<branch_prefix>issue-<N>` PR (no double-counting).
+- **`max_pending_reviews` (`MAX_PENDING_REVIEWS`, default `0` / disabled):** Optional opt-in cap in `pr-review-gate`. Merged/closed archiving always runs first so closing PRs drains the backlog while throttled. Counts open non-draft PRs waiting on human action (completed review matching the current `headRefOid`, or labeled `needs_human_review`; PRs with newer pushed commits do not count against the cap). When enabled (`> 0`), it only gates initial (`round == 1`) reviews—`round > 1` re-reviews are never gated so in-flight PRs can always drain.
+
+When throttled (and no eligible `round > 1` re-review exists in `pr-review-gate`), the gate exits cleanly with 0 LLM tokens and 0 `agy usage` calls.
+
+## Optional Calendar Blackout
+
+Calendar blackout gating is **off by default** (`blackout.enabled: false`). When enabled for a project, `RenderSidecarJSON` grants `pr-review-defer-blackout` and adds the blackout check clause to the role prompt. When disabled, `pr-review-defer-blackout` is omitted from `sidecar.json` and rejected at runtime when `BLACKOUT_ENABLED != 1`.
+
+## Optional GitHub App Bot Identities
+
+Each project may configure separate `identities.builder` and `identities.reviewer` blocks in `~/.config/review-panel-ctl/projects.json` (`identities` is a privileged key and is rejected in repo-local `.review-panel-ctl.json`):
+
+- **GitHub App (`client_id` or `app_id`, `installation_id`, `private_key_path`, `bot_login` — all required):** Mints short-lived RS256 JWTs (9-minute TTL) and installation access tokens (`POST /app/installations/{installation_id}/access_tokens`) using pure Go stdlib (`crypto/rsa`). `client_id` (e.g. `Iv23li...`) is recommended by GitHub for the JWT `iss` claim and takes precedence over `app_id` when both are set; numeric `app_id` remains supported for backwards compatibility. Private keys are opened with `O_NOFOLLOW`, must be regular non-symlink files `<= 64 KiB`, and must be owner-only (`0600` or `0400`). `bot_login` (e.g. `my-app[bot]`) is required so `gate`, `pr-watch`, and `pr-reviewer` all trust bot-authored PRs, drafts, markers, and reviews without extra `GET /app` calls.
+- **Explicit token env var (`token_env`, optional `bot_login`):** Reads a pre-injected token from the named env var (fails closed if unset).
+- **Default fallback:** Uses `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` and falls back to `GET /user` with self-authored HTTP-422 guards (`PENDING` in `draft` mode, `COMMENT` in `auto`/publish mode).
+
+When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compare against the PR author without requiring `GET /user` (allowing distinct `builder[bot]` / `reviewer[bot]` `APPROVE` and `REQUEST_CHANGES` reviews). Configured `identities.{builder,reviewer}.bot_login` entries (and the resolved reviewer actor on `submit`/`publish`) are automatically added to the trusted-author allowlist so `author_association: "NONE"` bot actors are accepted.
+
+**Multi-project reuse & local git authorship:**
+- **Reuse across projects:** One builder GitHub App and one reviewer GitHub App can be reused across multiple `review-panel`-managed projects under the same GitHub account—install both apps on all target repositories and reference the same `app_id`, `installation_id`, `private_key_path`, and `bot_login` in each project entry. *(Note: GitHub App permissions and minted installation tokens apply across every repository on the same `installation_id` because `ExchangeInstallationToken` posts `{}` without a `repositories` filter—for example, enabling `Contents: Read and write` on a shared reviewer app for `pr-review-merge` grants it to all installed repos; use a separate app when strict per-repo isolation matters.)*
+- **Local git commit authorship unchanged:** GitHub App identities only authenticate `review-panel-ctl` REST API calls (`gate`, `pr-watch`, `pr-review-*`). Local git commits created by `issue-worker` continue to use your configured `git config user.name` and `user.email`, and `git push` continues to use your local git/SSH credentials unless you separately inject an HTTPS token.
+
+### Step-by-Step GitHub App Setup
+
+1. **Create two GitHub Apps** (one builder, one reviewer) at **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
+   - **GitHub App name:** Must be globally unique across GitHub (e.g. `<handle>-review-panel-builder` and `<handle>-review-panel-reviewer`). The resulting `bot_login` is `<app-slug>[bot]` (shown in `https://github.com/apps/<app-slug>`).
+   - **Homepage URL:** Any valid URL (e.g. your repository URL).
+   - **Identifying and authorizing users (Callback URL):** Leave blank / disabled (no OAuth user flow).
+   - **Webhook:** Uncheck **Active** (no webhook URL or secret required; `review-panel-ctl` polls).
+   - **Repository permissions:** Set the least-privilege permissions from the [Endpoint-Verified Permissions Matrix](#endpoint-verified-permissions-matrix) below.
+   - **Where can this GitHub App be installed?:** Select **Only on this account**.
+
+2. **Generate and secure `.pem` private keys:**
+   On each app's **General** page, click **Generate a private key** (RSA PKCS#1 or PKCS#8 PEM). Move both keys into an owner-only directory as regular, non-symlink `0600` files:
+   ```bash
+   mkdir -p ~/.config/review-panel-ctl/keys
+   chmod 700 ~/.config/review-panel-ctl/keys
+   mv ~/Downloads/<builder-app>.*.private-key.pem ~/.config/review-panel-ctl/keys/builder.pem
+   mv ~/Downloads/<reviewer-app>.*.private-key.pem ~/.config/review-panel-ctl/keys/reviewer.pem
+   chmod 600 ~/.config/review-panel-ctl/keys/builder.pem ~/.config/review-panel-ctl/keys/reviewer.pem
+   ```
+
+3. **Install both apps on target repositories:**
+   On each app's **Install App** tab, click **Install** for your account, select **Only select repositories** (least-privilege), and choose every repository managed by `review-panel-ctl`. When onboarding a new project later, add that repository to the existing installation instead of creating new apps.
+
+4. **Read `app_id`, `installation_id`, and `bot_login`:**
+   - **`app_id`:** Positive integer labeled **App ID** on the app's **General** settings page. Must be a quoted JSON string (e.g. `"123456"`) in `projects.json`.
+   - **`installation_id`:** Positive integer in the installation configuration URL: `https://github.com/settings/installations/<installation_id>` (also accessible via **Settings → Applications → Installed GitHub Apps → Configure**). Must be a quoted JSON string (e.g. `"98765432"`) in `projects.json`.
+   - **`bot_login`:** `<app-slug>[bot]` (exact slug from `https://github.com/apps/<app-slug>`, with `[bot]` suffix).
+
+5. **Configure `~/.config/review-panel-ctl/projects.json`:**
+   Add an `identities` block to each project entry (`~/` in `private_key_path` is expanded at resolve/install time and pinned as an absolute path in each sidecar's `0600` `config.env`):
+   ```json
+   "identities": {
+     "builder": {
+       "app_id": "123456",
+       "installation_id": "98765432",
+       "private_key_path": "~/.config/review-panel-ctl/keys/builder.pem",
+       "bot_login": "<handle>-review-panel-builder[bot]"
+     },
+     "reviewer": {
+       "app_id": "234567",
+       "installation_id": "87654321",
+       "private_key_path": "~/.config/review-panel-ctl/keys/reviewer.pem",
+       "bot_login": "<handle>-review-panel-reviewer[bot]"
+     }
+   }
+   ```
+   `review-panel-ctl install` pins `identities.builder` into `<project>-issue-worker/config.env` and `<project>-pr-watcher/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
+
+### Endpoint-Verified Permissions Matrix
+
+#### Required by Unattended `review-panel-ctl` CLI
+
+Every permission below corresponds to the exact REST endpoints called in `internal/ctl/github.go`:
+
+| Repository Permission | Builder (`identities.builder`) | Reviewer (`identities.reviewer`) | Verified Endpoints & `review-panel-ctl` Commands |
+| :--- | :--- | :--- | :--- |
+| **Metadata** | Read-only *(automatic)* | Read-only *(automatic)* | Required automatically by GitHub Apps when any repo permission is enabled. |
+| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`); `GET /issues/{n}/comments` (`pr-watch poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
+| **Pull requests** | **Read-only** | **Read and write** | Builder: `GET /pulls` (`gate`); `GET /pulls/{n}`, `GET /pulls/{n}/reviews`, `GET /pulls/{n}/comments` (`pr-watch poll`). Reviewer: `GET /pulls`, `GET /pulls/{n}`, `GET /pulls/{n}/reviews` (`pr-review-gate`, `pr-review-*`); `GET /pulls/{n}/reviews/{id}/comments`, `POST /pulls/{n}/reviews`, `DELETE /pulls/{n}/reviews/{id}`, `POST /pulls/{n}/reviews/{id}/events` (`pr-review-submit`, `pr-review-publish`); `GET /pulls/{n}/files`, `PUT /pulls/{n}/merge` (`pr-review-merge`). |
+| **Checks** | **Read-only** | **Read-only** | `GET /commits/{sha}/check-runs` — Builder (`pr-watch poll` failed CI detection) and Reviewer (`pr-review-merge` check gate). |
+| **Commit statuses** | **Read-only** | **Read-only** | `GET /commits/{sha}/status` — Builder (`pr-watch poll` legacy status checks) and Reviewer (`pr-review-merge` status gate). |
+| **Contents** | **No access** | **No access** *(or **Read and write** only for `pr-review-merge`)* | Unattended `artifact`/`draft`/`auto` review flows do not need `Contents`. Required as **Read and write** only when running interactive `pr-review-merge` (merging writes to the base branch, and `--delete-branch` calls `DELETE /git/refs/heads/{branch}`). |
+| **Actions** | **No access** | **No access** | Neither role calls `/actions/*`; CI check inspection uses the Checks and Commit statuses endpoints above. |
+
+#### Optional Additions for Interactive / LLM Worker Conversations
+
+By default, `identities.builder` authenticates `review-panel-ctl gate` and `pr-watch` API calls only; launched worker LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
+
+| Repository Permission | Level | Purpose in Worker Conversations |
+| :--- | :--- | :--- |
+| **Issues** | **Read and write** | `gh issue edit` (adding/removing `agent:in-progress` and `agent:pr-ready`) and `gh issue comment` (blocker comments). |
+| **Pull requests** | **Read and write** | `gh pr create` and `gh pr comment`. |
+| **Contents** | **Read and write** | Only if pushing `auto/issue-*` branches over HTTPS with the builder token (not needed when pushing via local SSH keys). |
+
+### Validation, Multi-Project Deploy & Live Token-Mint Verification
+
+Run build and deployment commands from a clean `main` checkout (never from a worktree or unmerged branch):
+
+1. **Build and validate the registry:**
+   ```bash
+   go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
+   ./bin/review-panel-ctl project validate
+   ```
+   `project validate` checks that the registry is owned by the current user, non-symlink, and not group- or world-writable (mode `0600` recommended), validates strict JSON schema (including quoted string values for `app_id` / `installation_id`), checks positive-integer `app_id` / `installation_id`, `bot_login` presence, and `private_key_path` expansion across every project (or a single project with `--project <name>`). `.pem` file existence and owner-only (`0600`/`0400`) permissions are checked at runtime in step 3 rather than during `project validate`.
+
+2. **Preview and deploy across all projects:**
+   ```bash
+   ./bin/review-panel-ctl install-all --dry-run
+   ./bin/review-panel-ctl install-all
+   ```
+   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
+
+3. **Verify live token minting (zero-mutation dry runs):**
+   Exercise each installed sidecar against GitHub to confirm `O_NOFOLLOW`/`0600` key loading, RS256 JWT signing, installation token exchange (`POST /app/installations/{id}/access_tokens`), and repository API permissions without mutating GitHub state or launching an LLM conversation:
+   ```bash
+   # Builder identity (mints builder installation token and queries issues/PRs; /usr/bin/true is a no-op)
+   ~/.gemini/config/sidecars/<project>-issue-worker/review-panel-ctl gate --repo <repo-dir> -- /usr/bin/true
+
+   # Reviewer identity (mints reviewer installation token and queries open PRs/reviews in dry-run mode)
+   PR_REVIEW_DRY_RUN=1 ~/.gemini/config/sidecars/<project>-pr-reviewer/review-panel-ctl pr-review-gate --repo <repo-dir> -- /usr/bin/true
+   ```
+   A clean exit (`0`) with normal `gate:` / `pr-review-gate:` status output confirms live token minting and read-only repo access are working. *(Caveats: both `gate` and `pr-review-gate` exit `0` before loading credentials or minting a token if the fleet is paused, so resume first when verifying; write endpoints and `/check-runs`/`/status` are exercised on the first live `pr-watch` / `pr-review-*` call.)* If verification fails:
+   - `private key: ...` → ensure the `.pem` file is a non-symlink regular file owned by you with `chmod 600`.
+   - `HTTP 401` on `/access_tokens` → recheck `app_id` and that the `.pem` matches that app (and system clock skew).
+   - `HTTP 403` or `HTTP 404` on `/repos/...` → confirm the app is installed on the target repository (`installation_id`) with the permissions in the table above.
+
+## CLI Usage
+
+```bash
+go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
+
+./bin/review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]
+
+./bin/review-panel-ctl project list [--registry <path>] [--json]
+./bin/review-panel-ctl project validate [--project <name>] [--registry <path>]
+./bin/review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]
+./bin/review-panel-ctl install-all [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]
+./bin/review-panel-ctl uninstall --project <name> [--sidecars-dir <dir>] [--dry-run]
+
+./bin/review-panel-ctl fleet status --project <name> [--no-ls] [--json]
+./bin/review-panel-ctl fleet pause --project <name> --reason "maintenance"
+./bin/review-panel-ctl fleet resume --project <name>
+```
+
+## Self-Hosting (`review-panel`)
+
+`review-panel` ships non-privileged defaults in [`.review-panel-ctl.json`](../.review-panel-ctl.json) (`state_dir: ".review-panel"`, `blackout.enabled: false`). From `main` only (never from an unmerged branch):
+
+```bash
+./scripts/install_automation.sh --dry-run
+./scripts/install_automation.sh
+```
+
+If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/projects.json`) exists, `scripts/install_automation.sh` installs from it; otherwise it generates a temporary `0600` registry defaulting `pr_review_mode` to `artifact`.
+
+## Optional GitHub Issue Triage
+
+[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx`/transport errors with exponential backoff, configures `thinkingConfig`, checks `finishReason`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions and output was not truncated.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `issue_number` | `""` | Issue number to triage (defaults to event issue number) |
+| `model` | `gemini-3.5-flash-lite` | Gemini model name |
+| `thinking_level` | `LOW` | `LOW`, `MEDIUM`, `HIGH`, or `""` to omit |
+| `repo_context` | `this repository` | Short domain description for the prompt |
+| `context_files` | `AGENTS.md,docs/ARCHITECTURE.md,README.md` | Comma-separated repo-relative context files (override if your repo lacks `docs/ARCHITECTURE.md`) |
+| `spec_ready_label` | `agent:spec-ready` | Label applied when clear (`""` disables labeling) |
+
+- **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable).
+- **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
+
+## Migrating `monitaur`
+
+1. Add a `monitaur` entry to `~/.config/review-panel-ctl/projects.json` based on `scripts/automations/projects.example.json` (preserving `state_dir: ".monitaur"`, `agent_marker: "<!-- monitaur-agent -->"`, `reviewer_marker_prefix: "monitaur-reviewer"`, `blackout.enabled: true`, and `blackout.calendar_id`).
+2. Validate and preview without mutating live sidecars:
+   ```bash
+   ./bin/review-panel-ctl project validate --project monitaur
+   ./bin/review-panel-ctl install --project monitaur --dry-run
+   ```
+3. Install sidecars from `main`, verify parity against `monitaur`'s existing `.monitaur/pr-watches.json`, `.monitaur/pr-reviews.json`, and `fleet status --project monitaur`, and confirm a clean gate tick in each role.
+4. Once parity is verified, remove `monitaur`'s ad-hoc `cmd/autoworker`, `internal/autoworker/`, and static templates in a follow-up PR in `neonstalwart/monitaur`.

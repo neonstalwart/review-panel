@@ -1,12 +1,13 @@
 # Antigravity Conversation Lifecycle
 
-Centralized protocol for tracking live `review-panel` workflow state, origin tagging, and safe auto-archiving on Antigravity IDE/App via `ConversationService` and the deployed helper [conversation-lifecycle.py](./scripts/conversation-lifecycle.py).
+Centralized protocol for tracking live `review-panel` workflow state, origin tagging, and safe auto-archiving on Antigravity IDE/App via `ConversationService` and the installed Go CLI (`~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle`).
 
 ## Scope & Failure Handling
 
 - **Antigravity surface only:** Strictly a no-op on `agy` TUI/CLI or whenever `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is unset or empty (and skips single-conversation updates when `ANTIGRAVITY_CONVERSATION_ID` is unset or empty). The target conversation ID is read strictly from `ANTIGRAVITY_CONVERSATION_ID` (no CLI override flag) so allowlisted sidecars cannot mutate other conversations.
 - **Non-fatal & standalone:** Run title/tag/archive hooks as a standalone final tool call **after** all primary artifacts or state writes complete (never in parallel with artifact edits, which can cancel the hook) so `ConversationService` errors can never block or abort a review.
-- **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `conversation-lifecycle.py` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
+- **Sandbox handling:** Try in the standard sandbox first; if blocked (`HTTP 403`, `"Port ... not allowed for HTTP"`, or connection refused), retry **only** the `review-panel-ctl lifecycle` command outside the sandbox per the built-in `conversations` skill. Treat any remaining failure (unreachable `ConversationService`, timeout, HTTP error, or declined prompt) as non-fatal and proceed.
+- **Permission scope:** When configuring sidecar or agent `access_grants`, allowlist only `<binary> lifecycle` (never the bare `review-panel-ctl` binary, which exposes broader subcommands).
 
 ## Single-Slot Prefix Precedence
 
@@ -52,14 +53,14 @@ After `publish`, reviews with remaining `Published` risk (e.g., `Request changes
   - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
   - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during `--archive-sweep`
   - All `"review-panel:manual"` and untagged conversations (never match by emoji or title alone)
-- **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `✅` (`done`). Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `autoworker`.
+- **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `✅` (`done`). Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `review-panel-ctl`.
 
 ## Command Reference
 
-Invoke the deployed helper via one prefix-matchable command:
+Invoke `$REVIEW_PANEL_CTL_BIN` when set (e.g., inside `review-panel-pr-reviewer` sidecars), otherwise the installed plugin binary via one prefix-matchable command:
 
 ```bash
-python3 ~/.gemini/config/plugins/review-panel/shared/scripts/conversation-lifecycle.py --state <state> [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--dry-run] [--json]
+~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]
 ```
 
 Common transitions:

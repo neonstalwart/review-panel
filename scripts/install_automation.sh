@@ -4,7 +4,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 PROJECT_NAME="${PROJECT_NAME:-review-panel}"
-REGISTRY_FILE="${REGISTRY_FILE:-$HOME/.config/autoworker/projects.json}"
+if [[ -z "${REGISTRY_FILE:-}" ]]; then
+  if [[ -f "$HOME/.config/review-panel-ctl/projects.json" ]]; then
+    REGISTRY_FILE="$HOME/.config/review-panel-ctl/projects.json"
+  elif [[ -f "$HOME/.config/autoworker/projects.json" ]]; then
+    REGISTRY_FILE="$HOME/.config/autoworker/projects.json"
+  else
+    REGISTRY_FILE="$HOME/.config/review-panel-ctl/projects.json"
+  fi
+fi
 SIDECARS_DIR="${SIDECARS_DIR:-$HOME/.gemini/config/sidecars}"
 ENV_FILE="${ENV_FILE:-$REPO_DIR/local/automation.env}"
 DRY_RUN=0
@@ -60,7 +68,7 @@ require_uint() {
 }
 
 mkdir -p "$REPO_DIR/bin"
-(cd "$REPO_DIR" && "$GO_BIN" build -o "$REPO_DIR/bin/autoworker" ./cmd/autoworker)
+(cd "$REPO_DIR" && "$GO_BIN" build -o "$REPO_DIR/bin/review-panel-ctl" ./cmd/review-panel-ctl)
 
 TMP_DIR=""
 cleanup() {
@@ -92,7 +100,7 @@ if [[ ! -f "$REG_TO_USE" ]]; then
   add_uint_field MAX_PENDING_REVIEWS max_pending_reviews "${MAX_PENDING_REVIEWS:-}"
   add_uint_field MAX_OPEN_AGENT_PRS max_open_agent_prs "${MAX_OPEN_AGENT_PRS:-}"
 
-  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/autoworker-registry.XXXXXX")"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/review-panel-ctl-registry.XXXXXX")"
   chmod 700 "$TMP_DIR"
   TMP_REG="$TMP_DIR/projects.json"
   (
@@ -128,16 +136,16 @@ EOF
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  "$REPO_DIR/bin/autoworker" install \
+  "$REPO_DIR/bin/review-panel-ctl" install \
     --project "$PROJECT_NAME" \
     --registry "$REG_TO_USE" \
     --sidecars-dir "$SIDECARS_DIR" \
-    --bin "$REPO_DIR/bin/autoworker" \
+    --bin "$REPO_DIR/bin/review-panel-ctl" \
     --dry-run
 else
-  "$REPO_DIR/bin/autoworker" install \
+  "$REPO_DIR/bin/review-panel-ctl" install \
     --project "$PROJECT_NAME" \
     --registry "$REG_TO_USE" \
     --sidecars-dir "$SIDECARS_DIR" \
-    --bin "$REPO_DIR/bin/autoworker"
+    --bin "$REPO_DIR/bin/review-panel-ctl"
 fi

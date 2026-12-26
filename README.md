@@ -9,14 +9,14 @@ review-panel/
 ├── plugin.json
 ├── README.md
 ├── install.sh
+├── cmd/review-panel-ctl/
+├── internal/ctl/
 ├── scripts/
 │   └── test.sh
 ├── shared/
 │   ├── conversation-lifecycle.md
 │   ├── finding-schema.md
 │   ├── orchestrator.md
-│   ├── scripts/
-│   │   └── conversation-lifecycle.py
 │   ├── personas/
 │   │   ├── architecture-security.md
 │   │   ├── correctness-testing.md
@@ -34,7 +34,7 @@ review-panel/
 
 ## Installation
 
-Copy `plugin.json`, `skills/`, and `shared/` as real files into Antigravity's global plugins directory (`~/.gemini/config/plugins/review-panel`). Copy-installing avoids Antigravity's symlink path-boundary restriction in sandboxed workspaces and scheduled automations, and automatically migrates legacy symlinks created by older versions:
+Requires Go (`go` on `PATH` or `/opt/homebrew/bin/go`, or set `GO_BIN`). Copy `plugin.json`, `skills/`, and `shared/` as real files and build `bin/review-panel-ctl` into Antigravity's global plugins directory (`~/.gemini/config/plugins/review-panel`). Copy-installing avoids Antigravity's symlink path-boundary restriction in sandboxed workspaces and scheduled automations, and automatically migrates legacy symlinks created by older versions:
 
 ```bash
 ./install.sh
@@ -51,7 +51,7 @@ Uninstall the installed plugin copy:
 ## Verification
 
 ```bash
-./scripts/test.sh
+./scripts/test.sh && go test ./... && go vet ./...
 ```
 
 ## Usage Examples
@@ -63,9 +63,9 @@ Uninstall the installed plugin copy:
 
 ## Cross-Tool Portability
 
-- **Antigravity / `agy`:** `./install.sh` copies runtime files (`plugin.json`, `skills/`, `shared/`) into `~/.gemini/config/plugins/review-panel`. Re-run `./install.sh` to deploy updates.
+- **Antigravity / `agy`:** `./install.sh` copies runtime files (`plugin.json`, `skills/`, `shared/`) and builds `bin/review-panel-ctl` into `~/.gemini/config/plugins/review-panel`. Re-run `./install.sh` to deploy updates.
 - **Per-workspace registration:** Reference this directory in `.agents/plugins.json` (`entries`) or point another agent's skill loader at `skills/code-review/SKILL.md` and `skills/doc-review/SKILL.md` — all personas, orchestrator rules, and surface renderers live in self-contained Markdown under `shared/`.
 
 ## Multi-Project Automation (Optional)
 
-Standalone `review-panel` plugin users do **not** need Go or sidecars. For opted-in repositories that want scheduled autonomous issue building, PR feedback watching, and read-only `review-panel` PR reviewing, see [docs/autoworker.md](docs/autoworker.md).
+Standalone `review-panel` plugin users do **not** need sidecars. For opted-in repositories that want scheduled autonomous issue building, PR feedback watching, and read-only `review-panel` PR reviewing, see [docs/review-panel-ctl.md](docs/review-panel-ctl.md).
