@@ -9,7 +9,7 @@
 
 ## Central Project Registry
 
-Host-level configuration lives at `~/.config/review-panel-ctl/projects.json` (with read-through fallback to legacy `~/.config/autoworker/projects.json` when the new path does not yet exist; must be owned by the current user, non-symlink, and not group- or world-writable; mode `0600` recommended). See [`scripts/automations/projects.example.json`](../scripts/automations/projects.example.json) for a full example covering `review-panel` and `monitaur`.
+Host-level configuration lives at `~/.config/review-panel-ctl/projects.json` (with read-through fallback to legacy `~/.config/autoworker/projects.json` when the new path does not yet exist; must be owned by the current user, non-symlink, and not group- or world-writable; mode `0600` recommended). See [`scripts/automations/projects.example.json`](../scripts/automations/projects.example.json) for a full example covering `review-panel` and a generic secondary project (`example-app`).
 
 ### Configuration Precedence & Security Boundary
 
@@ -211,13 +211,13 @@ If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/p
 - **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable).
 - **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
 
-## Migrating `monitaur`
+## Onboarding an Additional Project
 
-1. Add a `monitaur` entry to `~/.config/review-panel-ctl/projects.json` based on `scripts/automations/projects.example.json` (preserving `state_dir: ".monitaur"`, `agent_marker: "<!-- monitaur-agent -->"`, `reviewer_marker_prefix: "monitaur-reviewer"`, `blackout.enabled: true`, and `blackout.calendar_id`).
+1. Add a project entry (for example `example-app`) to `~/.config/review-panel-ctl/projects.json` based on `scripts/automations/projects.example.json` (configuring `state_dir: ".example-app"`, `agent_marker: "<!-- example-app-agent -->"`, `reviewer_marker_prefix: "example-app-reviewer"`, and optional `blackout.enabled` / `blackout.calendar_id`).
 2. Validate and preview without mutating live sidecars:
    ```bash
-   ./bin/review-panel-ctl project validate --project monitaur
-   ./bin/review-panel-ctl install --project monitaur --dry-run
+   ./bin/review-panel-ctl project validate --project example-app
+   ./bin/review-panel-ctl install --project example-app --dry-run
    ```
-3. Install sidecars from `main`, verify parity against `monitaur`'s existing `.monitaur/pr-watches.json`, `.monitaur/pr-reviews.json`, and `fleet status --project monitaur`, and confirm a clean gate tick in each role.
-4. Once parity is verified, remove `monitaur`'s ad-hoc `cmd/autoworker`, `internal/autoworker/`, and static templates in a follow-up PR in `neonstalwart/monitaur`.
+3. Install sidecars from `main`, confirm a clean gate tick in each role via `fleet status --project example-app`, and verify state files under `.example-app/pr-watches.json` and `.example-app/pr-reviews.json` (created lazily once watches or reviews are registered).
+4. If migrating from an ad-hoc per-repo `autoworker` setup, once parity is verified, remove that repository's legacy `cmd/autoworker`, `internal/autoworker/`, and any in-repo automation prompt or config files in a follow-up PR in the target repository.

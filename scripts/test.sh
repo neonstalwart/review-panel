@@ -59,7 +59,7 @@ TARGET="$FAKE_HOME/.gemini/config/plugins/review-panel"
 "$TARGET/bin/review-panel-ctl" lifecycle --help >/dev/null 2>&1 || fail "review-panel-ctl lifecycle --help failed"
 [ ! -e "$TARGET/shared/scripts/conversation-lifecycle.py" ] || fail "legacy conversation-lifecycle.py should not be installed"
 [ "$(cat "$TARGET/.review-panel-installed-from")" = "$ROOT" ] || fail "ownership marker mismatch"
-[ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/evals" ] && [ ! -e "$TARGET/scripts" ] && [ ! -e "$TARGET/AGENTS.md" ] || fail "unexpected repo metadata copied"
+[ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/docs" ] && [ ! -e "$TARGET/cmd" ] && [ ! -e "$TARGET/internal" ] && [ ! -e "$TARGET/scripts" ] && [ ! -e "$TARGET/AGENTS.md" ] || fail "unexpected repo metadata copied"
 
 # Idempotent reinstall cleans stale files
 touch "$TARGET/stale.txt"
