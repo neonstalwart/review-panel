@@ -25,6 +25,7 @@ const (
 	DefaultReviewLaunchCooldown            = 30 * time.Minute
 	DefaultMaxReviewAttempts               = 2
 	DefaultMaxArchiveAttempts              = 5
+	DefaultMaxReReviewsPerTick             = 5
 	DefaultBlackoutDeferDuration           = 1 * time.Hour
 	MinBlackoutDeferDuration               = 15 * time.Minute
 	MaxBlackoutDeferDuration               = 12 * time.Hour

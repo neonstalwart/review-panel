@@ -17,7 +17,43 @@ import (
 	"review-panel/internal/ctl"
 )
 
-const prReviewArchiveSweepTimeout = 20 * time.Second
+const (
+	prReviewArchiveSweepTimeout = 20 * time.Second
+	prReviewLaunchTimeout       = 60 * time.Second
+	prReviewBatchTimeout        = 3 * time.Minute
+)
+
+func runPRReviewLaunches(ctx context.Context, repoDir string, launches [][]string, gateErr error, stdout, stderr io.Writer) error {
+	var launchErrs []error
+	if gateErr != nil {
+		launchErrs = append(launchErrs, gateErr)
+	}
+	if len(launches) == 0 {
+		return errors.Join(launchErrs...)
+	}
+	batchCtx, batchCancel := context.WithTimeout(ctx, prReviewBatchTimeout)
+	defer batchCancel()
+	for i, launchArgs := range launches {
+		if len(launchArgs) == 0 {
+			continue
+		}
+		if err := batchCtx.Err(); err != nil {
+			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d skipped: %w", i+1, len(launches), err))
+			break
+		}
+		runCtx, runCancel := context.WithTimeout(batchCtx, prReviewLaunchTimeout)
+		cmd := exec.CommandContext(runCtx, launchArgs[0], launchArgs[1:]...)
+		cmd.Dir = repoDir
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		runErr := cmd.Run()
+		runCancel()
+		if runErr != nil {
+			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d: %w", i+1, len(launches), runErr))
+		}
+	}
+	return errors.Join(launchErrs...)
+}
 
 func newPRReviewGateLSCallbacks(lsAddr, csrfToken string, dryRun bool, httpClient *http.Client) (func(context.Context, string) (*ctl.ConversationInfo, error), func(context.Context) (*ctl.ArchiveSweepResult, error)) {
 	addr := strings.TrimSpace(lsAddr)
@@ -163,33 +199,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	if err != nil && len(launches) == 0 {
 		return err
 	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %v\n", err)
-	}
-	if len(launches) == 0 {
-		return nil
-	}
-	if len(launches) == 1 {
-		return execCommand(launches[0])
-	}
-	var launchErrs []error
-	for i, args := range launches {
-		if len(args) == 0 {
-			continue
-		}
-		runCtx, runCancel := context.WithTimeout(ctx, 60*time.Second)
-		cmd := exec.CommandContext(runCtx, args[0], args[1:]...)
-		cmd.Dir = repoDir
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		runErr := cmd.Run()
-		runCancel()
-		if runErr != nil {
-			fmt.Fprintf(os.Stderr, "warn: pr-review-gate: launch %d/%d failed: %v\n", i+1, len(launches), runErr)
-			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d: %w", i+1, len(launches), runErr))
-		}
-	}
-	return errors.Join(launchErrs...)
+	return runPRReviewLaunches(ctx, repoDir, launches, err, os.Stdout, os.Stderr)
 }
 
 func runPRReviewDeferBlackoutCmd(args []string) error {

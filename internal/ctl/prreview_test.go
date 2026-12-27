@@ -1612,3 +1612,71 @@ func TestRunPRReviewGateBatchPendingCapAndDryRun(t *testing.T) {
 	}
 }
 
+func TestRunPRReviewGateBatchReReviewCapAndAlreadyCompleted(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	if err := SaveReviewsAtomic(reviewsPath, &ReviewsFile{
+		Reviews: map[string]*ReviewEntry{
+			"30": {PR: 30, HeadSHA: "old3030", ConversationID: "30303030-3030-3030-3030-303030303030", Round: 1, Status: ReviewStatusCompleted},
+			"31": {PR: 31, HeadSHA: "old3131", ConversationID: "31313131-3131-3131-3131-313131313131", Round: 1, Status: ReviewStatusCompleted},
+			"32": {PR: 32, HeadSHA: "old3232", ConversationID: "32323232-3232-3232-3232-323232323232", Round: 1, Status: ReviewStatusCompleted},
+		},
+	}); err != nil {
+		t.Fatalf("SaveReviewsAtomic: %v", err)
+	}
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 30, State: "open", CreatedAt: "2026-12-26T20:00:00Z", Title: "Re-review 1 (concurrent complete)", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new3030"}},
+			{Number: 31, State: "open", CreatedAt: "2026-12-26T20:05:00Z", Title: "Re-review 2 (launches)", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new3131"}},
+			{Number: 32, State: "open", CreatedAt: "2026-12-26T20:10:00Z", Title: "Re-review 3 (capped)", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new3232"}},
+			{Number: 33, State: "open", CreatedAt: "2026-12-26T20:15:00Z", Title: "Round 1 allowed", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "new3333"}},
+		},
+	}
+
+	var stdout bytes.Buffer
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		StateDir:            ".review-panel",
+		RepoOwner:           "owner",
+		Mode:                "artifact",
+		MaxReReviewsPerTick: 2,
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			// Simulate concurrent completion of PR #30 right before recording launches.
+			rf, _, loadErr := LoadReviews(reviewsPath)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			rf.Reviews["30"].HeadSHA = "new3030"
+			rf.Reviews["30"].Round = 2
+			rf.Reviews["30"].Status = ReviewStatusCompleted
+			if saveErr := SaveReviewsAtomic(reviewsPath, rf); saveErr != nil {
+				return nil, saveErr
+			}
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		CleanupWT: func(context.Context, string, int, io.Writer) {},
+		CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:    &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches) != 2 {
+		t.Fatalf("got %d launches, want 2 (PR #31, #33); stdout=%q", len(launches), stdout.String())
+	}
+	for i, want := range []string{"PR #31", "PR #33"} {
+		if joined := strings.Join(launches[i], " "); !strings.Contains(joined, want) {
+			t.Fatalf("launch[%d] = %q, want substring %q", i, joined, want)
+		}
+	}
+	if !strings.Contains(stdout.String(), "PR #30 head new3030 already completed concurrently") {
+		t.Fatalf("expected concurrent completion skip log, got %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "selected PR #32") {
+		t.Fatalf("expected PR #32 capped by MaxReReviewsPerTick=2, got %q", stdout.String())
+	}
+}
+
