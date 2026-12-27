@@ -3,7 +3,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-PROJECT_NAME="${PROJECT_NAME:-review-panel}"
 if [[ -z "${REGISTRY_FILE:-}" ]]; then
   if [[ -f "$HOME/.config/review-panel-ctl/projects.json" ]]; then
     REGISTRY_FILE="$HOME/.config/review-panel-ctl/projects.json"
@@ -36,6 +35,13 @@ if [[ -f "$ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$ENV_FILE"
   set +a
+fi
+
+if [[ -n "${PROJECT_NAME:-}" ]]; then
+  PROJECT_NAME_SET=1
+else
+  PROJECT_NAME_SET=0
+  PROJECT_NAME="review-panel"
 fi
 
 if [[ -n "${GO_BIN:-}" ]]; then
@@ -79,7 +85,9 @@ cleanup() {
 trap cleanup EXIT
 
 REG_TO_USE="$REGISTRY_FILE"
+USE_SYNTHESIZED_REG=0
 if [[ ! -f "$REG_TO_USE" ]]; then
+  USE_SYNTHESIZED_REG=1
   ESC_PROJECT="$(json_escape "$PROJECT_NAME")"
   ESC_REPO_DIR="$(json_escape "$REPO_DIR")"
   ESC_GH_REPO="$(json_escape "${GITHUB_REPOSITORY:-}")"
@@ -135,17 +143,24 @@ EOF
   REG_TO_USE="$TMP_REG"
 fi
 
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  "$REPO_DIR/bin/review-panel-ctl" install \
-    --project "$PROJECT_NAME" \
-    --registry "$REG_TO_USE" \
-    --sidecars-dir "$SIDECARS_DIR" \
-    --bin "$REPO_DIR/bin/review-panel-ctl" \
-    --dry-run
-else
-  "$REPO_DIR/bin/review-panel-ctl" install \
-    --project "$PROJECT_NAME" \
-    --registry "$REG_TO_USE" \
-    --sidecars-dir "$SIDECARS_DIR" \
+CTL_ARGS=()
+if [[ "$PROJECT_NAME_SET" -eq 0 && "$USE_SYNTHESIZED_REG" -eq 0 ]]; then
+  CTL_ARGS=(
+    install-all
+    --registry "$REG_TO_USE"
+    --sidecars-dir "$SIDECARS_DIR"
     --bin "$REPO_DIR/bin/review-panel-ctl"
+  )
+else
+  CTL_ARGS=(
+    install
+    --project "$PROJECT_NAME"
+    --registry "$REG_TO_USE"
+    --sidecars-dir "$SIDECARS_DIR"
+    --bin "$REPO_DIR/bin/review-panel-ctl"
+  )
 fi
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  CTL_ARGS+=(--dry-run)
+fi
+"$REPO_DIR/bin/review-panel-ctl" "${CTL_ARGS[@]}"

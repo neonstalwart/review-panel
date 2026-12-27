@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -518,6 +519,144 @@ func TestInstallAutomationScriptRequireUint(t *testing.T) {
 	}
 	if out, err := runInstall("MAX_REVIEW_ROUNDS=5", "MAX_PENDING_REVIEWS=0"); err != nil || !strings.Contains(out, "DRY_RUN:") {
 		t.Fatalf("expected valid MAX_REVIEW_ROUNDS=5 and MAX_PENDING_REVIEWS=0 accepted, got (%q, %v)", out, err)
+	}
+}
+
+func TestInstallAutomationScriptProjectSelection(t *testing.T) {
+	bin := buildTestCLI(t)
+	tmp := t.TempDir()
+	tmpRepo := filepath.Join(tmp, "repo")
+	alphaRepo := filepath.Join(tmp, "alpha-repo")
+	betaRepo := filepath.Join(tmp, "beta-repo")
+	for _, d := range []string{tmpRepo, alphaRepo, betaRepo} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeGo := filepath.Join(tmp, "fake-go")
+	script := "#!/bin/sh\ncp '" + strings.ReplaceAll(bin, "'", "'\\''") + "' \"$3\" && chmod 755 \"$3\"\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	regPath := filepath.Join(tmp, "projects.json")
+	regJSON := `{
+  "version": 1,
+  "projects": {
+    "alpha": {
+      "repo_dir": ` + strconv.Quote(alphaRepo) + `,
+      "github_repo": "owner/alpha",
+      "blackout": { "enabled": false }
+    },
+    "beta": {
+      "repo_dir": ` + strconv.Quote(betaRepo) + `,
+      "github_repo": "owner/beta",
+      "blackout": { "enabled": false }
+    }
+  }
+}`
+	if err := os.WriteFile(regPath, []byte(regJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	baseEnvWithoutProjectName := func() []string {
+		var env []string
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "PROJECT_NAME=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		return env
+	}
+
+	runInstall := func(regFile, sidecarsDir string, args []string, extraEnv ...string) (string, error) {
+		t.Helper()
+		cmdArgs := append([]string{"../../scripts/install_automation.sh"}, args...)
+		cmd := exec.Command("/bin/bash", cmdArgs...)
+		cmd.Env = append(baseEnvWithoutProjectName(),
+			"REPO_DIR="+tmpRepo,
+			"REGISTRY_FILE="+regFile,
+			"SIDECARS_DIR="+sidecarsDir,
+			"ENV_FILE="+filepath.Join(tmp, "missing.env"),
+			"GO_BIN="+fakeGo,
+			"GITHUB_REPOSITORY=owner/demo",
+		)
+		cmd.Env = append(cmd.Env, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// 1. Existing registry + unset PROJECT_NAME + --dry-run runs install-all without writing sidecars.
+	dryAllDir := filepath.Join(tmp, "sidecars-dry-all")
+	out, err := runInstall(regPath, dryAllDir, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("dry-run install-all failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "DRY_RUN:") || !strings.Contains(out, "alpha-issue-worker") || !strings.Contains(out, "beta-issue-worker") {
+		t.Fatalf("expected dry-run install-all for alpha and beta, got:\n%s", out)
+	}
+	if _, err := os.Stat(dryAllDir); !os.IsNotExist(err) {
+		t.Fatalf("expected dry-run not to create sidecars dir %s, stat err=%v", dryAllDir, err)
+	}
+
+	// 2. Existing registry + unset PROJECT_NAME (non-dry-run) installs all registered projects.
+	allDir := filepath.Join(tmp, "sidecars-all")
+	out, err = runInstall(regPath, allDir, nil)
+	if err != nil {
+		t.Fatalf("install-all failed: %v\n%s", err, out)
+	}
+	for _, want := range []string{"alpha-issue-worker", "beta-issue-worker"} {
+		if _, err := os.Stat(filepath.Join(allDir, want)); err != nil {
+			t.Fatalf("expected sidecar %s to be installed: %v\n%s", want, err, out)
+		}
+	}
+
+	// 3. Existing registry + explicit PROJECT_NAME=beta + --dry-run targets only beta.
+	drySingleDir := filepath.Join(tmp, "sidecars-dry-single")
+	out, err = runInstall(regPath, drySingleDir, []string{"--dry-run"}, "PROJECT_NAME=beta")
+	if err != nil {
+		t.Fatalf("dry-run single project failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "DRY_RUN:") || !strings.Contains(out, "beta-issue-worker") || strings.Contains(out, "alpha-issue-worker") {
+		t.Fatalf("expected dry-run for beta only, got:\n%s", out)
+	}
+	if _, err := os.Stat(drySingleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected dry-run not to create sidecars dir %s, stat err=%v", drySingleDir, err)
+	}
+
+	// 4. Existing registry + explicit PROJECT_NAME=beta (non-dry-run) installs only beta.
+	singleDir := filepath.Join(tmp, "sidecars-single")
+	out, err = runInstall(regPath, singleDir, nil, "PROJECT_NAME=beta")
+	if err != nil {
+		t.Fatalf("single project install failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(singleDir, "beta-issue-worker")); err != nil {
+		t.Fatalf("expected beta-issue-worker installed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(singleDir, "alpha-issue-worker")); !os.IsNotExist(err) {
+		t.Fatalf("expected alpha-issue-worker NOT installed when PROJECT_NAME=beta, stat err=%v", err)
+	}
+
+	// 5. Missing registry (synthesized temp registry) + unset PROJECT_NAME defaults to review-panel.
+	missingReg := filepath.Join(tmp, "missing-projects.json")
+	synthDefaultDir := filepath.Join(tmp, "sidecars-synth-default")
+	out, err = runInstall(missingReg, synthDefaultDir, []string{"--dry-run"})
+	if err != nil {
+		t.Fatalf("synthesized default dry-run failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "DRY_RUN:") || !strings.Contains(out, "review-panel-issue-worker") {
+		t.Fatalf("expected dry-run for review-panel-issue-worker, got:\n%s", out)
+	}
+
+	// 6. Missing registry + explicit PROJECT_NAME=custom installs custom.
+	synthCustomDir := filepath.Join(tmp, "sidecars-synth-custom")
+	out, err = runInstall(missingReg, synthCustomDir, []string{"--dry-run"}, "PROJECT_NAME=custom")
+	if err != nil {
+		t.Fatalf("synthesized custom dry-run failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "DRY_RUN:") || !strings.Contains(out, "custom-issue-worker") {
+		t.Fatalf("expected dry-run for custom-issue-worker, got:\n%s", out)
 	}
 }
 
