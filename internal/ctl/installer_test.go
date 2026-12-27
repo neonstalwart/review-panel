@@ -69,12 +69,11 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatalf("unexpected worker prompt: %q", workerPrompt)
 	}
 	for _, tok := range []string{
-		"Always invoke `/opt/homebrew/bin/gh` directly as the first token (not bare `gh`, and never chain `cd <worktree> && /opt/homebrew/bin/gh ...`; pass `--head auto/issue-<N>` or `--repo <owner>/<repo>` instead)",
-		"skip `agent:in-progress` / `agent:pr-ready` / `agent:needs-human`",
-		"Always write PR, issue, and comment bodies to a scratch file and pass `--body-file <path>` (never inline `--body \"...\"`, which breaks AccessGrants prefix matching)",
-		"do NOT close it",
-		"remove `agent:in-progress` and `agent:approved` first, then add `agent:needs-human` in a separate call",
-		"set conversation lifecycle to `waiting` as a standalone final tool call via `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto`",
+		"always invoke `/opt/homebrew/bin/gh` directly as the first token (never bare `gh` or `cd <worktree> && /opt/homebrew/bin/gh ...`)",
+		"always pass `--body-file <scratch-path>` for PR/issue/comment bodies (never inline `--body \"...\"`)",
+		"do NOT close `#<N>`",
+		"remove `agent:in-progress` and `agent:approved` first then add `agent:needs-human` in a separate call",
+		"run `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto` as a standalone final tool call",
 	} {
 		if !strings.Contains(workerPrompt, tok) {
 			t.Errorf("worker prompt missing %q:\n%s", tok, workerPrompt)
@@ -96,7 +95,7 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatal(err)
 	}
 	fallbackPrompt := fallbackCfg.Args[len(fallbackCfg.Args)-1]
-	if !strings.Contains(fallbackPrompt, "\n1. Read the shared issue-worker procedure (`/sidecars/demo-issue-worker/issue-worker.md`) and follow it alongside the repository's AGENTS.md") || !strings.Contains(fallbackPrompt, "\n2. Always invoke ") {
+	if !strings.Contains(fallbackPrompt, "\n1. Read the shared issue-worker procedure (`/sidecars/demo-issue-worker/issue-worker.md`) and follow it alongside the repository's AGENTS.md") || !strings.Contains(fallbackPrompt, "\n2. Command hygiene:") {
 		t.Fatalf("expected step 1. numbering with shared doc without WorkerSkillPath: %q", fallbackPrompt)
 	}
 	proj.WorkerSkillPath = savedSkillPath
@@ -278,6 +277,9 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	})
 	if err != nil || len(installed) != 2 {
 		t.Fatalf("dry-run install = (%d, %v)", len(installed), err)
+	}
+	if !strings.Contains(out.String(), IssueWorkerDocFilename) || installed[0].WorkerDocPath == "" {
+		t.Fatalf("expected dry-run install to preview %s and set WorkerDocPath, got out=%q installed=%+v", IssueWorkerDocFilename, out.String(), installed[0])
 	}
 	if _, err := os.Stat(sidecarsDir); !os.IsNotExist(err) {
 		t.Fatalf("dry-run must not create sidecarsDir")
@@ -718,26 +720,34 @@ func TestRenderIssueWorkerDoc(t *testing.T) {
 	}
 
 	proj := &ResolvedProject{
-		Name:            "monitaur",
-		RepoDir:         "/Users/dev/code/monitaur",
-		GHBin:           "/opt/homebrew/bin/gh",
-		MinQuota5H:      0.3,
-		MinQuotaWeekly:  0.25,
-		StateDir:        ".monitaur",
-		BranchPrefix:    "auto/",
-		AgentMarker:     "<!-- monitaur-agent -->",
-		Labels:          LabelsConfig{}.WithDefaults(),
+		Name:           "example-app",
+		RepoDir:        "/Users/dev/code/example-app",
+		GHBin:          "/opt/homebrew/bin/gh",
+		MinQuota5H:     0.3,
+		MinQuotaWeekly: 0.25,
+		StateDir:       ".example-app",
+		BranchPrefix:   "auto/",
+		AgentMarker:    "<!-- example-app-agent -->",
+		Labels: LabelsConfig{
+			Approved:         "bot:ready",
+			InProgress:       "bot:working",
+			PRReady:          "bot:pr-open",
+			NeedsHuman:       "bot:triage",
+			ReviewInProgress: "bot:reviewing",
+			NeedsHumanReview: "bot:needs-review",
+		},
 		VerifyCmd:       "go test ./... && go vet ./...",
-		WorkerSkillPath: ".agents/skills/monitaur-issue-worker/SKILL.md",
+		WorkerSkillPath: ".agents/skills/example-app-issue-worker/SKILL.md",
 		Blackout: ResolvedBlackout{
-			Enabled:        true,
-			CalendarID:     "shows@example.com",
-			WindowHours:    12,
-			IncludePrimary: true,
+			Enabled:         true,
+			CalendarID:      "shows@example.com",
+			WindowHours:     12,
+			IncludePrimary:  true,
+			CalendarCommand: "gcal-check",
 		},
 	}
 
-	raw, err := RenderIssueWorkerDoc(proj, "/Users/dev/.gemini/config/sidecars/monitaur-issue-worker/review-panel-ctl")
+	raw, err := RenderIssueWorkerDoc(proj, "/Users/dev/.gemini/config/sidecars/example-app-issue-worker/review-panel-ctl")
 	if err != nil {
 		t.Fatalf("RenderIssueWorkerDoc: %v", err)
 	}
@@ -746,23 +756,32 @@ func TestRenderIssueWorkerDoc(t *testing.T) {
 		t.Fatalf("rendered issue-worker.md contains unexpanded placeholders:\n%s", doc)
 	}
 	for _, want := range []string{
-		"`monitaur`",
-		"`/Users/dev/code/monitaur`",
+		"`example-app`",
+		"`/Users/dev/code/example-app`",
 		"`/opt/homebrew/bin/gh`",
-		"`/Users/dev/.gemini/config/sidecars/monitaur-issue-worker/review-panel-ctl`",
-		".monitaur/worktrees/issue-<N>",
+		"`/Users/dev/.gemini/config/sidecars/example-app-issue-worker/review-panel-ctl`",
+		".example-app/worktrees/issue-<N>",
 		"auto/issue-<N>",
-		"<!-- monitaur-agent -->",
+		"<!-- example-app-agent -->",
+		"bot:ready",
+		"bot:working",
+		"bot:pr-open",
+		"bot:triage",
+		"bot:needs-review",
 		"go test ./... && go vet ./...",
-		"shows@example.com + primary, next 12h",
-		"`/Users/dev/code/monitaur/.agents/skills/monitaur-issue-worker/SKILL.md`",
+		"shows@example.com + primary, next 12h via `gcal-check`",
+		"`/Users/dev/code/example-app/.agents/skills/example-app-issue-worker/SKILL.md`",
 		"Always invoke `/opt/homebrew/bin/gh` directly as the first token",
+		"/opt/homebrew/bin/gh issue edit <PR_NUM> --add-label \"bot:needs-review\"",
 		"--body-file",
 		"lifecycle --state waiting --origin auto",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("rendered issue-worker.md missing %q", want)
 		}
+	}
+	if strings.Contains(doc, "pr edit <PR_NUM>") {
+		t.Errorf("rendered issue-worker.md should use `issue edit <PR_NUM>` instead of `pr edit <PR_NUM>`")
 	}
 
 	// Defaults when optional fields (Blackout, VerifyCmd, WorkerSkillPath) are omitted.
@@ -782,7 +801,7 @@ func TestRenderIssueWorkerDoc(t *testing.T) {
 	for _, want := range []string{
 		"None (calendar blackout disabled for this project).",
 		"run the project's test suite",
-		"None (follow repository `AGENTS.md` and `README.md`).",
+		"project-local worker skill overrides: None (follow repository `AGENTS.md` and `README.md`).",
 	} {
 		if !strings.Contains(minDoc, want) {
 			t.Errorf("minimal rendered issue-worker.md missing %q", want)

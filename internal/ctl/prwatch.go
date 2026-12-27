@@ -128,6 +128,7 @@ type PollOptions struct {
 	LabelNeedsHumanReview string
 	WorkerSkill           string
 	VerifyCmd             string
+	GHBin                 string
 	DryRun                bool
 	AllowedAuthors        []string
 	GitHubFactory   func(context.Context) (PRWatchGitHubClient, error)
@@ -178,6 +179,10 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	}
 	workerSkill := strings.TrimSpace(opts.WorkerSkill)
 	verifyCmd := strings.TrimSpace(opts.VerifyCmd)
+	ghBin := strings.TrimSpace(opts.GHBin)
+	if ghBin == "" {
+		ghBin = DefaultGHBin
+	}
 
 	cleanupFn := opts.CleanupWorktree
 	if cleanupFn == nil {
@@ -447,7 +452,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		if prURL == "" {
 			prURL = fmt.Sprintf("PR #%d", w.PR)
 		}
-		prompt := buildWakeupPrompt(w.PR, prURL, w.Issue, summary, w.Worktree, workerSkill, verifyCmd, agentMarker)
+		prompt := buildWakeupPrompt(w.PR, prURL, w.Issue, summary, w.Worktree, workerSkill, verifyCmd, agentMarker, ghBin)
 
 		if opts.DryRun {
 			fmt.Fprintf(stdout, "DRY_RUN: would wake %s for PR #%d: %s\n", w.ConversationID, w.PR, summary)
@@ -513,26 +518,30 @@ func quoteShellArg(s string) string {
 }
 
 // Keep rebase-conflict instructions in sync with shared/issue-worker.md Section 5.
-func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker string) string {
+func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker, ghBin string) string {
 	var b strings.Builder
 	qwt := quoteShellArg(worktree)
+	gh := strings.TrimSpace(ghBin)
+	if gh == "" {
+		gh = DefaultGHBin
+	}
 	if issue > 0 {
 		fmt.Fprintf(&b, "New feedback on PR #%d (%s, issue #%d): %s.\n\n", pr, prURL, issue, summary)
 	} else {
 		fmt.Fprintf(&b, "New feedback on PR #%d (%s): %s.\n\n", pr, prURL, summary)
 	}
 	if workerSkill != "" {
-		fmt.Fprintf(&b, "Follow `%s` SKILL.md Section 5 (Addressing PR Feedback):\n", workerSkill)
+		fmt.Fprintf(&b, "Follow `issue-worker.md` Section 5 (Addressing PR Feedback) alongside `%s` overrides:\n", workerSkill)
 	} else {
-		b.WriteString("Address the PR feedback:\n")
+		b.WriteString("Follow `issue-worker.md` Section 5 (Addressing PR Feedback):\n")
 	}
 	fmt.Fprintf(&b, "1. Work inside the isolated worktree `%s` (recreate with `git worktree add` if missing).\n", worktree)
-	fmt.Fprintf(&b, "2. Rebase onto `origin/main` using standalone commands (`git -C %s fetch origin main`, then `git -C %s rebase origin/main`). If conflicts occur, resolve them and continue with standalone commands staging only the resolved files: `git -C %s add -- <resolved-files>`, `git -C %s commit --no-edit`, and `git -C %s rebase --continue` (avoid `git add -A`, and never use `GIT_EDITOR=...`, `-c core.editor=...`, or shell-chaining with env-var prefixes). If conflict resolution leaves an empty commit, run `git -C %s rebase --skip`; if conflicts cannot be resolved cleanly, run `git -C %s rebase --abort`, post a blocker comment on the PR, and add the `needs-human-review` label.\n", qwt, qwt, qwt, qwt, qwt, qwt, qwt)
+	fmt.Fprintf(&b, "2. Rebase onto `origin/main` using standalone commands (`git -C %s fetch origin main`, then `git -C %s rebase origin/main`). If conflicts occur, resolve them and continue with standalone commands staging only the resolved files: `git -C %s add -- <resolved-files>`, `git -C %s commit --no-edit`, and `git -C %s rebase --continue` (avoid `git add -A`, and never use `GIT_EDITOR=...`, `-c core.editor=...`, or shell-chaining with env-var prefixes). If conflict resolution leaves an empty commit, run `git -C %s rebase --skip`; if conflicts cannot be resolved cleanly, run `git -C %s rebase --abort`, post a blocker comment via `%s pr comment %d --body-file <path>`, and add the `needs-human-review` label via `%s issue edit %d --add-label \"needs-human-review\"`.\n", qwt, qwt, qwt, qwt, qwt, qwt, qwt, gh, pr, gh, pr)
 	if verifyCmd != "" {
 		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run `%s`, commit, and push with `git -C %s push --force-with-lease`.\n", verifyCmd, qwt)
 	} else {
 		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push with `git -C %s push --force-with-lease`.\n", qwt)
 	}
-	fmt.Fprintf(&b, "4. Write a concise summary reply ending with `%s` to a scratch file and post it on PR #%d using `--body-file <path>` (invoke `gh` directly as the first token with no `cd ... &&` or inline `--body`) so the watcher ignores it.", agentMarker, pr)
+	fmt.Fprintf(&b, "4. Write a concise summary reply ending with `%s` to a scratch file and post it on PR #%d via `%s pr comment %d --body-file <path>` (invoke `%s` directly as the first token with no `cd ... &&` or inline `--body`) so the watcher ignores it.", agentMarker, pr, gh, pr, gh)
 	return b.String()
 }

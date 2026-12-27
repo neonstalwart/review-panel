@@ -643,11 +643,11 @@ func TestCleanupWorktreeRefusesOutsidePath(t *testing.T) {
 }
 
 func TestBuildWakeupPrompt(t *testing.T) {
-	// Custom AgentMarker, WorkerSkill, VerifyCmd, and StateDir propagate into wakeup prompt.
-	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/path with spaces/wt", "custom-worker", "make test", "<!-- custom-agent -->")
+	// Custom AgentMarker, WorkerSkill, VerifyCmd, GHBin, and StateDir propagate into wakeup prompt.
+	prompt := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/path with spaces/wt", "custom-worker", "make test", "<!-- custom-agent -->", "/custom/bin/gh")
 	for _, want := range []string{
 		"New feedback on PR #9 (https://github.com/o/r/pull/9, issue #4): 1 PR comment(s).",
-		"Follow `custom-worker` SKILL.md",
+		"Follow `issue-worker.md` Section 5 (Addressing PR Feedback) alongside `custom-worker` overrides:",
 		"`make test`",
 		"<!-- custom-agent -->",
 		"git -C '/path with spaces/wt' fetch origin main",
@@ -660,6 +660,8 @@ func TestBuildWakeupPrompt(t *testing.T) {
 		"git -C '/path with spaces/wt' push --force-with-lease",
 		"avoid `git add -A`",
 		"needs-human-review",
+		"/custom/bin/gh pr comment 9 --body-file <path>",
+		"/custom/bin/gh issue edit 9 --add-label \"needs-human-review\"",
 		"never use `GIT_EDITOR=...`, `-c core.editor=...`",
 		"--body-file <path>",
 		"no `cd ... &&` or inline `--body`",
@@ -668,14 +670,17 @@ func TestBuildWakeupPrompt(t *testing.T) {
 			t.Fatalf("custom wakeup prompt missing %q: %q", want, prompt)
 		}
 	}
+	if strings.Contains(prompt, "SKILL.md") {
+		t.Fatalf("custom wakeup prompt should reference issue-worker.md instead of SKILL.md: %q", prompt)
+	}
 	if strings.Contains(prompt, "git -C '/path with spaces/wt' add -A") {
 		t.Fatalf("custom wakeup prompt should not recommend `git -C ... add -A`: %q", prompt)
 	}
-	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker)
-	if strings.Contains(generic, "SKILL.md") || !strings.Contains(generic, "run the project's test suite") || !strings.Contains(generic, "git -C '/wt' push --force-with-lease") {
+	generic := buildWakeupPrompt(9, "https://github.com/o/r/pull/9", 4, "1 PR comment(s)", "/wt", "", "", DefaultAgentMarker, "")
+	if !strings.Contains(generic, "Follow `issue-worker.md` Section 5") || !strings.Contains(generic, "run the project's test suite") || !strings.Contains(generic, "git -C '/wt' push --force-with-lease") || !strings.Contains(generic, DefaultGHBin+" pr comment 9 --body-file <path>") {
 		t.Fatalf("unexpected generic wakeup prompt: %q", generic)
 	}
-	standalone := buildWakeupPrompt(74, "https://github.com/o/r/pull/74", 0, "1 review(s) (COMMENTED)", "/wt", "", "", DefaultAgentMarker)
+	standalone := buildWakeupPrompt(74, "https://github.com/o/r/pull/74", 0, "1 review(s) (COMMENTED)", "/wt", "", "", DefaultAgentMarker, DefaultGHBin)
 	if !strings.Contains(standalone, "New feedback on PR #74 (https://github.com/o/r/pull/74): 1 review(s) (COMMENTED).") || strings.Contains(standalone, "issue #") {
 		t.Fatalf("unexpected standalone wakeup prompt: %q", standalone)
 	}

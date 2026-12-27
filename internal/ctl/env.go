@@ -478,6 +478,27 @@ func ValidateAgentMarker(marker string) (string, error) {
 	return val, nil
 }
 
+// ValidateLabel validates a GitHub label name so it can be safely interpolated
+// into rendered Markdown instructions and CLI commands.
+func ValidateLabel(field, raw string) (string, error) {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return "", fmt.Errorf("invalid %s: label must not be empty", field)
+	}
+	if len(val) > 50 {
+		return "", fmt.Errorf("invalid %s %q: exceeds 50 characters", field, raw)
+	}
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("invalid %s %q: contains control character", field, raw)
+		}
+	}
+	if strings.ContainsAny(val, "\"'`$\\") {
+		return "", fmt.Errorf("invalid %s %q: contains forbidden shell metacharacter", field, raw)
+	}
+	return val, nil
+}
+
 // PublishPendingDeprecationWarning is emitted whenever the deprecated
 // pr-review-publish command or PublishPendingPRReview helper is invoked.
 const PublishPendingDeprecationWarning = `pr-review-publish is deprecated (GitHub App PENDING draft reviews cannot be viewed by humans in the GitHub UI); iterate in review-pr-<N>.md and publish directly with pr-review-submit instead`

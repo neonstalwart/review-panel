@@ -485,6 +485,23 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		ReviewInProgress: firstNonEmpty(pc.Labels.ReviewInProgress, repoDefaults.Labels.ReviewInProgress),
 		NeedsHumanReview: firstNonEmpty(pc.Labels.NeedsHumanReview, repoDefaults.Labels.NeedsHumanReview),
 	}.WithDefaults()
+	for _, lf := range []struct {
+		name string
+		val  *string
+	}{
+		{"labels.approved", &labels.Approved},
+		{"labels.in_progress", &labels.InProgress},
+		{"labels.pr_ready", &labels.PRReady},
+		{"labels.needs_human", &labels.NeedsHuman},
+		{"labels.review_in_progress", &labels.ReviewInProgress},
+		{"labels.needs_human_review", &labels.NeedsHumanReview},
+	} {
+		validated, lerr := ValidateLabel(lf.name, *lf.val)
+		if lerr != nil {
+			return nil, fmt.Errorf("project %q: %w", projectName, lerr)
+		}
+		*lf.val = validated
+	}
 
 	identities := pc.Identities
 	expandKeyPath := func(label string, id *GitHubIdentityConfig) error {
