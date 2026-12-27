@@ -488,7 +488,7 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		t.Fatalf("unexpected manual update payload: %v", updates)
 	}
 
-	// 2. Auto clean stays open (not auto-archived); auto done archives immediately unless --no-auto-archive, pinned, starred, or bare title.
+	// 2. Auto clean stays open (not auto-archived); auto done stays unarchived while running so the active turn is not canceled.
 	updates = nil
 	autoClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -533,13 +533,36 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		States:         []string{"done"},
 		Origin:         "auto",
 	})
+	if err != nil || !res.Updated || res.Archived || len(updates) != 1 || strings.Contains(updates[0], `"archived"`) {
+		t.Fatalf("auto done while running must not self-archive = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	// Idle auto done archives immediately unless --no-auto-archive, pinned, starred, or bare title.
+	updates = nil
+	idleAutoClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			_, _ = w.Write([]byte(`{"metadata":{"tags":["review-panel","review-panel:auto"]},"annotations":{"title":"⏳ Review PR #42"},"state":{"runState":"RUN_STATE_IDLE"}}`))
+			return
+		}
+		updates = append(updates, string(raw))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     idleAutoClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"done"},
+		Origin:         "auto",
+	})
 	if err != nil || !res.Updated || !res.Archived || len(updates) != 1 || !strings.Contains(updates[0], `"archived":true`) {
-		t.Fatalf("auto done immediate archive = (%+v, %v) updates=%v", res, err, updates)
+		t.Fatalf("idle auto done immediate archive = (%+v, %v) updates=%v", res, err, updates)
 	}
 
 	updates = nil
 	res, err = RunLifecycle(ctx, LifecycleOptions{
-		HTTPClient:     autoClient,
+		HTTPClient:     idleAutoClient,
 		LSAddr:         "127.0.0.1:4242",
 		CSRFToken:      "tok",
 		ConversationID: "conv-1",
@@ -595,7 +618,7 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		Origin:         "auto",
 		ArchiveSweep:   true,
 	})
-	if err == nil || res == nil || !res.Updated || !res.Archived || len(res.Errors) == 0 || !strings.Contains(res.Errors[0], "list-conversations:") {
+	if err == nil || res == nil || !res.Updated || res.Archived || len(res.Errors) == 0 || !strings.Contains(res.Errors[0], "list-conversations:") {
 		t.Fatalf("expected partial result with list error, got (%+v, %v)", res, err)
 	}
 

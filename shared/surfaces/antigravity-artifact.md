@@ -234,7 +234,7 @@ flowchart LR
 
 All `ConversationService` operations (title prefix format & precedence, origin tagging, auto-archiving, and non-fatal failure handling) live in [conversation-lifecycle.md](../conversation-lifecycle.md) and the installed `review-panel-ctl lifecycle` Go CLI.
 
-- **When to run:** As a standalone final tool call **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (never in parallel with artifact edits; Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` posting a review or running cleanup) **must** pass `--no-auto-archive` or defer sync until workflow completion so an intermediate `done` update does not prematurely archive the conversation.
+- **When to run:** As a standalone final tool call **after** writing `review-<slug>.md` on `Rev 1` and after every `iterate` or `publish` update (never in parallel with artifact edits; Antigravity surface only; non-fatal no-op on `agy` TUI/CLI or missing env vars). Active turns are never self-archived inline; multi-step or automated callers with post-artifact steps (such as `review-panel-pr-reviewer` posting a review or running cleanup) should still pass `--no-auto-archive` or defer sync until workflow completion.
 - **Banner-to-state mapping** (evaluates `clarify` first, then mirrors **Verdict / Health Alert Banner** rules 1–4 above):
 
 | Priority | Condition / Banner Tier | `--state` | Prefix |
