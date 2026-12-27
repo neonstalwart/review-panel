@@ -35,7 +35,7 @@ Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: doc`, [findin
 | "review `DESIGN.md`" / RFC / ADR | `files` (`new`) | Target doc(s) + referenced code/configs |
 | "audit all docs" / "check doc drift" | `suite` (`new`) | All Markdown/docs + code manifests/entrypoints (non-git `find` fallback if outside git) |
 | Follow-up on existing doc review artifact | `iterate` (intent) | Update existing artifact IDs/statuses in place |
-| "publish doc review to PR #42" | `publish` (intent) | [github-pr.md](../../shared/surfaces/github-pr.md) (mandatory dry-run confirm) |
+| "publish doc review to PR #42" | `publish` (intent) | [github-pr.md](../../shared/surfaces/github-pr.md) (direct if explicit; preview if ambiguous/risky) |
 
 ## Doc-Specific Rules
 

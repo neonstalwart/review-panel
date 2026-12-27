@@ -225,10 +225,10 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 	}
 
 	ghPRDoc := readRepoFile(t, "shared/surfaces/github-pr.md")
-	if !strings.Contains(extractH2Section(t, ghPRDoc, "Step 3: Present Mandatory Dry-Run Preview"), "✋") {
+	if !strings.Contains(extractH2Section(t, ghPRDoc, "Step 3: Present Dry-Run Preview (When Required)"), "✋") {
 		t.Errorf("github-pr.md Step 3 missing ✋")
 	}
-	step4PR := extractH2Section(t, ghPRDoc, "Step 4: Execute Only After Explicit Confirmation")
+	step4PR := extractH2Section(t, ghPRDoc, "Step 4: Execute Only After Explicit Request or Confirmation")
 	for _, tok := range []string{"conversation-lifecycle.md", "--archive-sweep", "Published", "💤", "waiting", "`🟢` (`clean`) for a zero-finding `APPROVE`", "back from `⏳`", "stays open until merged", "standalone final tool call"} {
 		if !strings.Contains(step4PR, tok) {
 			t.Errorf("github-pr.md Step 4 missing %q", tok)
