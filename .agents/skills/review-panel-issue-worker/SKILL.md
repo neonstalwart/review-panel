@@ -9,6 +9,17 @@ Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` 
 
 *(Schedule, gate, and permissions are rendered from `cmd/review-panel-ctl` and `~/.config/review-panel-ctl/projects.json` (with read-through fallback to `~/.config/autoworker/projects.json` and non-privileged defaults in `.review-panel-ctl.json`); deploy changes only from `main` via `review-panel-ctl install --project review-panel` or `./scripts/install_automation.sh`.)*
 
+## One-Time GitHub Labels
+
+Create these repository labels once if they do not exist yet:
+
+```bash
+/opt/homebrew/bin/gh label create "agent:approved" --color "389863" --description "Approved for autonomous PR build" --force
+/opt/homebrew/bin/gh label create "agent:in-progress" --color "d4a017" --description "Autonomous issue worker active" --force
+/opt/homebrew/bin/gh label create "agent:pr-ready" --color "6e5494" --description "Autonomous PR opened and tests passing" --force
+/opt/homebrew/bin/gh label create "agent:needs-human" --color "b60205" --description "No-op or blocked issue awaiting human triage" --force
+```
+
 ## 1. Quota Low-Water-Mark Check
 - Scheduled runs enforce live Gemini 5h and weekly quota before launching an agent conversation via `review-panel-ctl gate` (`agy usage --json`, defaults `MIN_QUOTA_5H=0.25`, `MIN_QUOTA_WEEKLY=0.20`, pinned in sidecar `config.env` from `~/.config/review-panel-ctl/projects.json` / `.review-panel-ctl.json`; `local/automation.env` applies only during local dev with `REVIEW_PANEL_CTL_ALLOW_UNPINNED=1`).
 - For manual `/goal` runs, check `~/.local/bin/agy usage` (or `--json`) before starting and defer if at or below the low-water mark.
@@ -101,9 +112,10 @@ When woken by `review-panel-pr-watcher` for new review comments, failing CI chec
 - **No-op / already satisfied / invalid / blocked on human input** (concluding no PR should be opened, or blocked by ambiguity or unresolvable test failures):
   1. **Do not auto-close the issue.**
   2. Post an evidence comment on `#<N>` explaining why no PR was opened (`/opt/homebrew/bin/gh issue comment <N> --body "..."`).
-  3. Remove `agent:in-progress` and `agent:approved` and add `agent:needs-human` so the gate stops re-picking the issue and surfaces it for human review:
+  3. Remove `agent:in-progress` and `agent:approved` first, then add `agent:needs-human` in a separate call (splitting prevents `gh issue edit` from failing atomically and leaving both labels attached if `agent:needs-human` has not been created yet):
      ```bash
-     /opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress" --remove-label "agent:approved" --add-label "agent:needs-human"
+     /opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress" --remove-label "agent:approved"
+     /opt/homebrew/bin/gh issue edit <N> --add-label "agent:needs-human"
      ```
   4. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force .review-panel/worktrees/issue-<N> && git branch -D auto/issue-<N>`); otherwise leave the worktree intact and note the branch in your comment.
   5. Set the conversation lifecycle state to `waiting` (`💤`) as a standalone final tool call so it surfaces in the sidebar for review:

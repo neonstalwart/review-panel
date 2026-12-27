@@ -66,8 +66,8 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	for _, tok := range []string{
 		"skip `agent:in-progress` / `agent:pr-ready` / `agent:needs-human`",
 		"do NOT close it",
-		"remove `agent:in-progress` and `agent:approved`, add `agent:needs-human`",
-		"/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto",
+		"remove `agent:in-progress` and `agent:approved` first, then add `agent:needs-human` in a separate call",
+		"set conversation lifecycle to `waiting` as a standalone final tool call via `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto`",
 	} {
 		if !strings.Contains(workerPrompt, tok) {
 			t.Errorf("worker prompt missing %q:\n%s", tok, workerPrompt)

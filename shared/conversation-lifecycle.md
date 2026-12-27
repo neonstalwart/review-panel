@@ -23,7 +23,7 @@ Centralized protocol for tracking live `review-panel` workflow state, origin tag
 | 4 | `caution` | `🔴` | Unpublished `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unpublished unresolved/`Deferred` risk). | No |
 | 5 | `degraded` | `⚠️` | Degraded panel (`Incomplete` / missing persona; wins over `warning`/`clean`/`done`). | No |
 | 6 | `warning` | `🟡` | Unpublished `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or unpublished unresolved/`Deferred` `blocker`/`high` finding. | No |
-| 7 | `waiting` | `💤` | Paused awaiting external action (e.g., published `Comment` / `Request changes` awaiting author response, CI, or next automated poll — no user action needed; alias `idle-external`). | No |
+| 7 | `waiting` | `💤` | Paused awaiting external action (e.g., published `Comment` / `Request changes` awaiting author response, CI, or next automated poll, or automated handoffs awaiting external human triage on GitHub such as `agent:needs-human` issues; alias `idle-external`). | No |
 | 8 | `clean` | `🟢` | `Approve` (0 unresolved findings, ready to approve & merge) or `🟢 Healthy` sweep (complete panel only). | No (stays open) |
 | 9 | `done` | `✅` | Merged or explicitly finished (all findings `Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
 

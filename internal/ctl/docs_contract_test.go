@@ -271,9 +271,11 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 
 	workerSkill := readRepoFile(t, ".agents/skills/review-panel-issue-worker/SKILL.md")
 	for _, tok := range []string{
+		"## One-Time GitHub Labels",
 		"agent:needs-human",
 		"Do not auto-close",
-		`--remove-label "agent:in-progress" --remove-label "agent:approved" --add-label "agent:needs-human"`,
+		`--remove-label "agent:in-progress" --remove-label "agent:approved"`,
+		`--add-label "agent:needs-human"`,
 		"lifecycle --state waiting --origin auto",
 		"💤",
 	} {
