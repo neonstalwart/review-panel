@@ -43,7 +43,7 @@ Use readable line breaks inside the banner:
 
 ### Side-Pane & Tiered Density Rules
 - **No heavy header table or metadata dump:** Use one compact metadata line under H1 (short 7-char SHA, not 40-char; omit static 3-persona names and extra `**Review Metadata:**` lines). Put full SHAs and prior review URL lists inside `Audit Trail → Coverage & Scope Notes`.
-- **Zero-noise counts & empty sections:** Omit zero-count severities from the active count strip, or write `No active findings`. On clean PRs (`0` active findings), omit `Action Checklist`, `Triage Overview`, and `Active Findings` rather than emitting three empty `"No active ..."` blocks.
+- **Zero-noise counts & empty sections:** Omit zero-count severities from the active count strip, or write `No active findings`. On any review, sweep, or revision with `0` active findings, omit `Action Checklist`, `Triage Overview`, and `Active Findings` rather than emitting three empty `"No active ..."` blocks.
 - **Avoid duplicate triage lists:** When there are `≤ 5` active findings and no cross-cutting multi-finding action groups, `Triage Overview` alone is enough—omit `Action Checklist`.
 - **4-column overview table & clickable line links:** Keep `Triage Overview` narrow for the side pane (`ID | Sev | Location | Issue & Status`). Emit clickable line links in priority order: (1) for GitHub PR reviews (`scope: pr` / `review-pr-<N>.md`), always emit GitHub commit blob links (`[file.go#L12-L24](https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>)`, or `#L<line>` for a single line); (2) for local `diff`/`range`/`files`/`sweep` reviews matching the workspace ref, emit `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`); (3) otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
 - **Plain-English headers, collapsible proofs:**
@@ -71,18 +71,18 @@ Use readable line breaks inside the banner:
 <2–3 sentence summary: what changed, strongest part of the change, and the main risk takeaway. If a persona failed, flag it prominently here as well.>
 
 ## Action Checklist
-<!-- Omit items and write "No active actions." when the action queue is empty. -->
+<!-- Omit section when the action queue is empty, or when ≤ 5 ungrouped active findings are already listed in Triage Overview. -->
 - [ ] **<Concrete action>** (`F1`, `F2`) — <expected outcome>
 - [ ] ...
 
 ## Triage Overview
-<!-- Omit table and write "No active findings." when empty. -->
+<!-- Omit section when empty. -->
 | ID | Sev | Location | Issue & Status |
 | :--- | :--- | :--- | :--- |
 | `F1` | 🔴 Blocker | [file.go#L12-L24](file:///abs/path/file.go#L12-L24) | <Concise title> (`Open`) |
 
 ## Active Findings
-<!-- Omit severity sub-groups that are empty; write "No active findings." when empty. -->
+<!-- Omit section when empty; omit empty severity sub-groups. -->
 
 ### 🔴 Blockers
 <!-- Also use ### 🟠 High and ### 🟡 Medium; omit empty groups. -->
@@ -101,12 +101,16 @@ Use readable line breaks inside the banner:
 
 </details>
 
-<!-- Group all active Low and Question findings here; omit if 0. -->
+### ❓ Open Questions
+<!-- Include unresolved Question findings that need user input directly (uncollapsed); omit if 0. -->
+
+- **`F5`** `❓ Question` · `Med conf` · `Correctness` · [config.yaml#L14](file:///abs/path/config.yaml#L14) · `adjacent` · `Open` — <1–2 line question or assumption to confirm.>
+
+<!-- Group active Low polish nits (and non-blocking/already-asked questions) here; omit if 0. -->
 <details>
-<summary>🔵 Low-Priority Polish & ❓ Open Questions (<N>)</summary>
+<summary>🔵 Low-Priority Polish (<N>)</summary>
 
 - **`F4`** `🔵 Low` · `High conf` · `Readability/Maint` · [file.go#L88](file:///abs/path/file.go#L88) · `in-diff` · `Open` — <1–2 line issue and suggested polish.>
-- **`F5`** `❓ Question` · `Med conf` · `Correctness` · [config.yaml#L14](file:///abs/path/config.yaml#L14) · `adjacent` · `Open` — <1–2 line question or assumption to confirm.>
 
 </details>
 
@@ -205,13 +209,13 @@ flowchart LR
 ```
 
 ## Triage Overview
-<!-- Omit table and write "No active findings." when empty. -->
+<!-- Omit section when empty. -->
 | ID | Sev | Location | Issue & Status |
 | :--- | :--- | :--- | :--- |
 | `F1` | 🔴 Blocker | [file.go#L12-L24](file:///abs/path/file.go#L12-L24) | <Concise title> (`Open`) |
 
 ## Active Findings
-<!-- Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with collapsible Details blocks), and collapsed 🔵 Low-Priority Polish & ❓ Open Questions (<N>). Write "No active findings." when empty. -->
+<!-- Omit section when empty. Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with collapsible Details blocks), uncollapsed ### ❓ Open Questions for items needing user input, and collapsed 🔵 Low-Priority Polish (<N>). -->
 
 ## What's Working Well
 - <Verified strength with clickable [file.go#L10](file:///abs/path/file.go#L10) link if applicable>
@@ -264,4 +268,4 @@ After creating or updating the artifact, **do not re-summarize its contents in c
 - **Line 3 (Next step):**
   - If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended).
   - Otherwise, a 1-line next-step prompt (e.g., `Reply "publish" to post F1–F3, or "approve and merge" if clean`).
-- **No happy-path ops plumbing:** Omit blackout checks, worktree cleanup, label release, lifecycle flags, and `mode=artifact` from chat replies unless a step failed or requires user attention.
+- **No happy-path ops plumbing:** Omit internal ops details (e.g., lifecycle flags, cleanup, and mode/gate checks) from chat replies unless a step failed or requires user attention.
