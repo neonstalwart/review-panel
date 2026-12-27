@@ -218,6 +218,15 @@ func TestParseNonNegativeIntEnvAndValidators(t *testing.T) {
 	if lbls.Approved != "ready" || lbls.InProgress != DefaultLabelInProgress || lbls.PRReady != DefaultLabelPRReady || lbls.NeedsHuman != DefaultLabelNeedsHuman || lbls.NeedsHumanReview != DefaultLabelNeedsHumanReview {
 		t.Fatalf("unexpected LabelsConfig.WithDefaults: %+v", lbls)
 	}
+
+	if got, err := ValidateLabel("labels.approved", "agent:approved"); err != nil || got != "agent:approved" {
+		t.Fatalf("ValidateLabel = (%q, %v)", got, err)
+	}
+	for _, bad := range []string{"", "bad\nlabel", `has"quote`, "has'quote", "has`tick", "has$var", "has\\slash", strings.Repeat("a", 51)} {
+		if _, err := ValidateLabel("labels.approved", bad); err == nil {
+			t.Errorf("ValidateLabel(%q) expected error", bad)
+		}
+	}
 }
 
 func TestParseReviewModeEnv(t *testing.T) {

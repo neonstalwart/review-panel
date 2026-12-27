@@ -482,3 +482,12 @@ func TestBuildPinnedScriptEnv(t *testing.T) {
 		t.Fatalf("buildPinnedScriptEnv() = %v, want %v", got, want)
 	}
 }
+
+func TestDetectDeployCommandsForEmbeddedIssueWorker(t *testing.T) {
+	if got := DetectDeployCommandsForPaths([]string{"embed.go"}); !reflect.DeepEqual(got, []string{DeployCmdInstallPlugin, DeployCmdInstallAutomation}) {
+		t.Fatalf("embed.go deploy cmds = %v", got)
+	}
+	if got := DetectDeployCommandsForPaths([]string{"shared/issue-worker.md"}); !reflect.DeepEqual(got, []string{DeployCmdInstallPlugin, DeployCmdInstallAutomation}) {
+		t.Fatalf("shared/issue-worker.md deploy cmds = %v", got)
+	}
+}

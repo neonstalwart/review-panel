@@ -211,6 +211,7 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		LabelNeedsHumanReview: configuredLabels().NeedsHumanReview,
 		WorkerSkill:           os.Getenv("WORKER_SKILL"),
 		VerifyCmd:             os.Getenv("VERIFY_CMD"),
+		GHBin:                 ghBin,
 		DryRun:                os.Getenv("PR_WATCH_DRY_RUN") == "1",
 		AllowedAuthors:        ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
 		GitHubFactory: func(ctx context.Context) (ctl.PRWatchGitHubClient, error) {

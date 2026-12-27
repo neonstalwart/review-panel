@@ -799,12 +799,12 @@ func DetectDeployCommandsForPaths(paths []string) []string {
 	needInstallAutomation := false
 	for _, p := range paths {
 		norm := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")), "./")
-		if norm == "plugin.json" || norm == "install.sh" ||
+		if norm == "plugin.json" || norm == "install.sh" || norm == "embed.go" ||
 			strings.HasPrefix(norm, "skills/") || strings.HasPrefix(norm, "shared/") ||
 			strings.HasPrefix(norm, "cmd/review-panel-ctl/") || strings.HasPrefix(norm, "internal/ctl/") {
 			needInstallPlugin = true
 		}
-		if norm == "scripts/install_automation.sh" ||
+		if norm == "scripts/install_automation.sh" || norm == "embed.go" || norm == "shared/issue-worker.md" ||
 			norm == ".review-panel-ctl.json" || norm == ".autoworker.json" ||
 			strings.HasPrefix(norm, "cmd/review-panel-ctl/") || strings.HasPrefix(norm, "internal/ctl/") ||
 			strings.HasPrefix(norm, "scripts/automations/") {

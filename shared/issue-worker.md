@@ -87,7 +87,7 @@ Create these repository labels once if they do not exist yet:
 
 ## 4. Implement, Test & Open PR
 
-1. Follow the repository's `AGENTS.md`, `README.md`, and any project-local worker skill overrides ({{WORKER_SKILL_REF}}). **Never** install sidecars, plugins, or deployment artifacts from an unmerged `{{BRANCH_PREFIX}}issue-<N>` branch.
+1. Follow the repository's `AGENTS.md` and `README.md`; project-local worker skill overrides: {{WORKER_SKILL_REF}} **Never** install sidecars, plugins, or deployment artifacts from an unmerged `{{BRANCH_PREFIX}}issue-<N>` branch.
 2. Implement the requested change with focused unit tests inside `{{STATE_DIR}}/worktrees/issue-<N>`.
 3. Verify inside `{{STATE_DIR}}/worktrees/issue-<N>`:
    ```bash
@@ -140,7 +140,7 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
    git -C {{STATE_DIR}}/worktrees/issue-<N> commit --no-edit
    git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --continue
    ```
-   If conflict resolution leaves an empty commit, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --skip`. If conflicts cannot be resolved cleanly, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --abort`, write a blocker comment to a scratch file and post it via `{{GH_BIN}} pr comment <PR_NUM> --body-file <scratch-path>`, and add the `{{LABEL_NEEDS_HUMAN_REVIEW}}` label (`{{GH_BIN}} pr edit <PR_NUM> --add-label "{{LABEL_NEEDS_HUMAN_REVIEW}}"`).
+   If conflict resolution leaves an empty commit, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --skip`. If conflicts cannot be resolved cleanly, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --abort`, write a blocker comment to a scratch file and post it via `{{GH_BIN}} pr comment <PR_NUM> --body-file <scratch-path>`, and add the `{{LABEL_NEEDS_HUMAN_REVIEW}}` label (`{{GH_BIN}} issue edit <PR_NUM> --add-label "{{LABEL_NEEDS_HUMAN_REVIEW}}"`).
 3. Inspect the new reviews/comments (`{{GH_BIN}} pr view <PR_NUM> --comments` and `{{GH_BIN}} api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`{{GH_BIN}} pr checks <PR_NUM>`).
 4. Make targeted fixes inside `{{STATE_DIR}}/worktrees/issue-<N>`, verify with `{{VERIFY_CMD}}`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push with `git -C {{STATE_DIR}}/worktrees/issue-<N> push --force-with-lease`.
 5. Write a concise summary reply ending with `{{AGENT_MARKER}}` to a scratch file and post it via `--body-file` (so the watcher ignores your own comment and `AccessGrants` prefix matching succeeds):
