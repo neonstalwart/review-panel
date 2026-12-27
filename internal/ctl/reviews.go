@@ -65,6 +65,14 @@ func (e *ReviewEntry) IsCompleted() bool {
 	return e != nil && (e.Status == "" || e.Status == ReviewStatusCompleted)
 }
 
+// HasCompletedPriorReview reports whether at least one review round has
+// completed for this PR. Round > 1 implies round 1 already completed even
+// while the current round's Status is "launched" or "deferred" (matching
+// prreview.go's lifecycle assumption).
+func (e *ReviewEntry) HasCompletedPriorReview() bool {
+	return e != nil && (e.IsCompleted() || e.Round > 1)
+}
+
 // AllConversationIDs returns deduplicated non-empty conversation IDs across
 // PriorConversationIDs and ConversationID (in chronological order).
 func (e *ReviewEntry) AllConversationIDs() []string {

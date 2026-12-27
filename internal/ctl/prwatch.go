@@ -436,8 +436,11 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		// Exception: wake once per head SHA for unreviewed conflicted PRs with
 		// no feedback yet so pr-review-gate and pr-watch do not deadlock.
 		headSHA := strings.TrimSpace(prInfo.Head.SHA)
-		reviewEntry := reviewsByPR[strconv.Itoa(w.PR)]
-		hasArtifactReview := reviewEntry != nil && (reviewEntry.IsCompleted() || reviewEntry.Round > 1)
+		// Intentionally do not compare reviewEntry.HeadSHA to headSHA: once a PR
+		// has completed a review (even in artifact mode with no GitHub comments),
+		// conflict-only wakeups are deferred across head SHAs just like
+		// hasTrustedFeedback in Poll 6.
+		hasArtifactReview := reviewsByPR[strconv.Itoa(w.PR)].HasCompletedPriorReview()
 		hasNoFeedbackYet := !hasTrustedFeedback &&
 			!hasArtifactReview &&
 			len(nextPending) == 0 &&
