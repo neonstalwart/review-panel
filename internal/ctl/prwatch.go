@@ -343,15 +343,19 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			continue
 		}
 
+		hasTrustedFeedback := false
 		newICMax := w.LastIssueCommentID
 		var newIC []Comment
 		for _, c := range icAll {
 			if c.ID > newICMax {
 				newICMax = c.ID
 			}
-			if c.ID > w.LastIssueCommentID &&
-				!strings.Contains(c.Body, agentMarker) &&
-				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
+			isTrustedNonAgent := !strings.Contains(c.Body, agentMarker) &&
+				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors)
+			if isTrustedNonAgent {
+				hasTrustedFeedback = true
+			}
+			if c.ID > w.LastIssueCommentID && isTrustedNonAgent {
 				newIC = append(newIC, c)
 			}
 		}
@@ -375,11 +379,15 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			if r.ID > newRVMax {
 				newRVMax = r.ID
 			}
+			isTrustedNonAgent := !strings.Contains(r.Body, agentMarker) &&
+				isTrustedAuthor(r.User.Login, r.AuthorAssociation, allowedAuthors)
+			if isTrustedNonAgent {
+				hasTrustedFeedback = true
+			}
 			if (r.ID > w.LastReviewID || wasPending) &&
-				!strings.Contains(r.Body, agentMarker) &&
+				isTrustedNonAgent &&
 				!strings.EqualFold(r.State, "APPROVED") &&
 				!strings.EqualFold(r.State, "DISMISSED") &&
-				isTrustedAuthor(r.User.Login, r.AuthorAssociation, allowedAuthors) &&
 				(strings.EqualFold(r.State, "CHANGES_REQUESTED") || strings.TrimSpace(r.Body) != "") {
 				newRV = append(newRV, r)
 			}
@@ -393,9 +401,12 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			if c.ID > newRCMax {
 				newRCMax = c.ID
 			}
-			if c.ID > w.LastReviewCommentID &&
-				!strings.Contains(c.Body, agentMarker) &&
-				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors) {
+			isTrustedNonAgent := !strings.Contains(c.Body, agentMarker) &&
+				isTrustedAuthor(c.User.Login, c.AuthorAssociation, allowedAuthors)
+			if isTrustedNonAgent {
+				hasTrustedFeedback = true
+			}
+			if c.ID > w.LastReviewCommentID && isTrustedNonAgent {
 				newRC = append(newRC, c)
 			}
 		}
@@ -413,12 +424,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		// Exception: wake once per head SHA for unreviewed conflicted PRs with
 		// no feedback yet so pr-review-gate and pr-watch do not deadlock.
 		headSHA := strings.TrimSpace(prInfo.Head.SHA)
-		hasNoFeedbackYet := w.LastReviewID == 0 &&
-			w.LastIssueCommentID == 0 &&
-			w.LastReviewCommentID == 0 &&
-			newRVMax == 0 &&
-			newICMax == 0 &&
-			newRCMax == 0 &&
+		hasNoFeedbackYet := !hasTrustedFeedback &&
 			len(nextPending) == 0 &&
 			len(w.PendingReviewIDs) == 0
 		unreviewedConflict := prInfo.HasMergeConflicts() &&
