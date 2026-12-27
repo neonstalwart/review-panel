@@ -70,10 +70,20 @@ Create these repository labels once if they do not exist yet:
    ```bash
    ./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...
    ```
-4. Commit (standalone imperative subject stating *what* changed + concise body explaining *what* and *why*—never `"Fix bug"`, `"Phase 1"`, or `"Address review feedback"`), push `auto/issue-<N>` from the worktree, and open a PR ending with `<!-- review-panel-agent -->`:
+4. Commit (standalone imperative subject stating *what* changed + concise body explaining *what* and *why*—never `"Fix bug"`, `"Phase 1"`, or `"Address review feedback"`), push `auto/issue-<N>` from the worktree, and open a PR ending with `<!-- review-panel-agent -->` (use single-quoted `--body` or `--body-file`, and never use `$(...)` or unescaped backticks inside double-quoted `--body`, which trigger command substitution and break `AccessGrants` prefix matching):
    ```bash
    git -C .review-panel/worktrees/issue-<N> push -u origin auto/issue-<N>
-   /opt/homebrew/bin/gh pr create --title "<concise title>" --body "Closes #<N>\n\n### Summary\n...\n\n### Verification\n- \`./scripts/test.sh\` passed\n- \`go test ./...\` passed\n- \`go vet ./...\` passed\n\n<!-- review-panel-agent -->"
+   /opt/homebrew/bin/gh pr create --title '<concise title>' --body 'Closes #<N>
+
+### Summary
+...
+
+### Verification
+- ./scripts/test.sh passed
+- go test ./... passed
+- go vet ./... passed
+
+<!-- review-panel-agent -->'
    ```
 5. Update labels and register the PR for reactive feedback wakeups (uses `$ANTIGRAVITY_CONVERSATION_ID`):
    ```bash
