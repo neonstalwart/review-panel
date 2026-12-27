@@ -240,7 +240,6 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 					curEntry.LastReviewCommentID = upd.LastReviewCommentID
 				}
 				curEntry.LastFailedCheckKey = upd.LastFailedCheckKey
-				curEntry.LastConflictKey = upd.LastConflictKey
 			}
 			return SaveWatchesAtomic(opts.WatchesPath, cur)
 		})
@@ -401,20 +400,6 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		}
 		newFailure := failedKey != "" && failedKey != w.LastFailedCheckKey
 
-		conflictKey := ""
-		if prInfo.HasMergeConflicts() {
-			conflictKey = strings.TrimSpace(prInfo.Base.SHA) + ":" + strings.TrimSpace(prInfo.Head.SHA)
-		}
-		// Leave LastConflictKey unchanged while mergeability is UNKNOWN so GitHub
-		// finishing its calculation doesn't reset dedup state.
-		mergeableKnown := prInfo.Mergeable != nil || !strings.EqualFold(strings.TrimSpace(prInfo.MergeableState), "unknown")
-		nextConflictKey := w.LastConflictKey
-		if prInfo.HasMergeConflicts() {
-			nextConflictKey = conflictKey
-		} else if mergeableKnown && prInfo.Mergeable != nil {
-			nextConflictKey = ""
-		}
-
 		// Do not wake workers for merge conflicts alone; every feedback/check
 		// wakeup already rebases onto origin/main in step 2.
 		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
@@ -422,14 +407,12 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 				newRVMax != w.LastReviewID ||
 				!slices.Equal(nextPending, w.PendingReviewIDs) ||
 				newRCMax != w.LastReviewCommentID ||
-				failedKey != w.LastFailedCheckKey ||
-				nextConflictKey != w.LastConflictKey {
+				failedKey != w.LastFailedCheckKey {
 				w.LastIssueCommentID = newICMax
 				w.LastReviewID = newRVMax
 				w.PendingReviewIDs = nextPending
 				w.LastReviewCommentID = newRCMax
 				w.LastFailedCheckKey = failedKey
-				w.LastConflictKey = nextConflictKey
 				recordUpdate(key, w)
 			}
 			if prInfo.HasMergeConflicts() {
@@ -479,7 +462,6 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		w.PendingReviewIDs = nextPending
 		w.LastReviewCommentID = newRCMax
 		w.LastFailedCheckKey = failedKey
-		w.LastConflictKey = nextConflictKey
 		recordUpdate(key, w)
 		fmt.Fprintf(stdout, "pr-watch: woke %s for PR #%d (%s); quota %s.\n", w.ConversationID, w.PR, summary, quotaRes.Summary)
 	}
@@ -487,7 +469,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	return errors.Join(pollErrs...)
 }
 
-func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure bool, headSHA string, failedNames []string, newConflict bool) string {
+func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure bool, headSHA string, failedNames []string, hasConflicts bool) string {
 	var parts []string
 	if len(newRV) > 0 {
 		stateSet := make(map[string]struct{})
@@ -518,7 +500,7 @@ func buildFeedbackSummary(newRV []Review, newIC, newRC []Comment, newFailure boo
 		}
 		parts = append(parts, fmt.Sprintf("failing checks on %s: %s", shortSHA, strings.Join(failedNames, ", ")))
 	}
-	if newConflict {
+	if hasConflicts {
 		parts = append(parts, "merge conflicts with base branch")
 	}
 	return strings.Join(parts, "; ")
