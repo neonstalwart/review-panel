@@ -66,7 +66,7 @@ type PRReviewGitHubClient interface {
 	AddLabels(ctx context.Context, issueNum int, labels []string) error
 }
 
-// SelectedPR describes the single pull request chosen for review on this gate tick.
+// SelectedPR describes a pull request chosen for review on a gate tick.
 type SelectedPR struct {
 	Number                 int
 	FormattedTitle         string
@@ -198,6 +198,7 @@ type PRReviewGateOptions struct {
 	LaunchCooldown       time.Duration
 	MaxLaunchAttempts    int
 	MaxArchiveAttempts   int
+	MaxReReviewsPerTick  int
 	Now                  func() time.Time
 	GitHubFactory        func(context.Context) (PRReviewGitHubClient, error)
 	CheckQuota           func(context.Context) (*QuotaResult, error)
@@ -277,6 +278,7 @@ type prReviewGateState struct {
 	launchCooldown       time.Duration
 	maxLaunchAttempts    int
 	maxArchiveAttempts   int
+	maxReReviewsPerTick  int
 	now                  time.Time
 	cleanupFn            func(ctx context.Context, repoDir string, prNum int, stderr io.Writer)
 	stdout               io.Writer
@@ -554,6 +556,8 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 			if batch && round1 != nil {
 				continue
 			}
+		} else if batch && len(reReviews) >= s.maxReReviewsPerTick {
+			continue
 		}
 
 		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
@@ -634,6 +638,8 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 // tracked PRs, selects at most one eligible open PR, enforces launch cooldowns,
 // attempt/round caps, and live Gemini quota, records the launch attempt before
 // spawning, and returns launch args if a reviewer conversation should start.
+//
+// Retained for single-launch compatibility; production callers use RunPRReviewGateBatch.
 func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs []string, shouldLaunch bool, retErr error) {
 	launches, err := runPRReviewGate(ctx, opts, false)
 	if len(launches) > 0 {
@@ -673,6 +679,10 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 	maxLaunchAttempts := opts.MaxLaunchAttempts
 	if maxLaunchAttempts <= 0 {
 		maxLaunchAttempts = DefaultMaxReviewAttempts
+	}
+	maxReReviews := opts.MaxReReviewsPerTick
+	if maxReReviews <= 0 {
+		maxReReviews = DefaultMaxReReviewsPerTick
 	}
 	maxArchiveAttempts := opts.MaxArchiveAttempts
 	if maxArchiveAttempts <= 0 {
@@ -728,6 +738,7 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 		launchCooldown:       launchCooldown,
 		maxLaunchAttempts:    maxLaunchAttempts,
 		maxArchiveAttempts:   maxArchiveAttempts,
+		maxReReviewsPerTick:  maxReReviews,
 		now:                  nowFn(),
 		cleanupFn:            cleanupFn,
 		stdout:               stdout,
