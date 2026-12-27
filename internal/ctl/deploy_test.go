@@ -468,7 +468,15 @@ func TestDeployMainFFOnlyAndPinnedExecution(t *testing.T) {
 }
 
 func TestBuildPinnedScriptEnv(t *testing.T) {
-	got := buildPinnedScriptEnv([]string{"PATH=/usr/bin", "REPO_DIR=/tmp/worktree", "ENV_FILE=/tmp/evil.env", "HOME=/Users/demo"}, "/path/to/main")
+	got := buildPinnedScriptEnv([]string{
+		"PATH=/usr/bin",
+		"REPO_DIR=/tmp/worktree",
+		"ENV_FILE=/tmp/evil.env",
+		"PROJECT_NAME=other",
+		"REGISTRY_FILE=/tmp/other.json",
+		"SIDECARS_DIR=/tmp/sidecars",
+		"HOME=/Users/demo",
+	}, "/path/to/main")
 	want := []string{"PATH=/usr/bin", "HOME=/Users/demo", "REPO_DIR=/path/to/main"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("buildPinnedScriptEnv() = %v, want %v", got, want)

@@ -143,23 +143,19 @@ EOF
   REG_TO_USE="$TMP_REG"
 fi
 
-CTL_ARGS=()
 if [[ "$PROJECT_NAME_SET" -eq 0 && "$USE_SYNTHESIZED_REG" -eq 0 ]]; then
-  CTL_ARGS=(
-    install-all
-    --registry "$REG_TO_USE"
-    --sidecars-dir "$SIDECARS_DIR"
-    --bin "$REPO_DIR/bin/review-panel-ctl"
-  )
+  CTL_ARGS=(install-all)
 else
-  CTL_ARGS=(
-    install
-    --project "$PROJECT_NAME"
-    --registry "$REG_TO_USE"
-    --sidecars-dir "$SIDECARS_DIR"
-    --bin "$REPO_DIR/bin/review-panel-ctl"
-  )
+  if [[ "$PROJECT_NAME_SET" -eq 1 && "$USE_SYNTHESIZED_REG" -eq 0 ]]; then
+    echo "note: PROJECT_NAME=$PROJECT_NAME restricts existing-registry run to a single project (unset to run install-all)." >&2
+  fi
+  CTL_ARGS=(install --project "$PROJECT_NAME")
 fi
+CTL_ARGS+=(
+  --registry "$REG_TO_USE"
+  --sidecars-dir "$SIDECARS_DIR"
+  --bin "$REPO_DIR/bin/review-panel-ctl"
+)
 if [[ "$DRY_RUN" -eq 1 ]]; then
   CTL_ARGS+=(--dry-run)
 fi

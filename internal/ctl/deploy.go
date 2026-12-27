@@ -171,7 +171,8 @@ func buildPinnedScriptEnv(base []string, repoDir string) []string {
 	env := make([]string, 0, len(base)+1)
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "REPO_DIR" || key == "ENV_FILE" {
+		switch key {
+		case "REPO_DIR", "ENV_FILE", "PROJECT_NAME", "REGISTRY_FILE", "SIDECARS_DIR":
 			continue
 		}
 		env = append(env, entry)

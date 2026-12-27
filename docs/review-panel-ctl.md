@@ -196,7 +196,7 @@ go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 ./scripts/install_automation.sh
 ```
 
-If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/projects.json`) exists, `scripts/install_automation.sh` runs `install-all` to update sidecars for all registered projects (set `PROJECT_NAME=<name>` to target a single project); otherwise it generates a temporary `0600` registry defaulting `pr_review_mode` to `artifact`.
+If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/projects.json`) exists, `scripts/install_automation.sh` runs `install-all` to update sidecars for all registered projects (set `PROJECT_NAME=<name>` in the environment or `ENV_FILE`, default `local/automation.env`, to target a single project); otherwise it generates a temporary `0600` registry defaulting `pr_review_mode` to `artifact`.
 
 ## Optional GitHub Issue Triage
 
