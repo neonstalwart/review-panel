@@ -237,7 +237,7 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(watchEnv), `VERIFY_CMD="go test ./..."`) || strings.Contains(string(watchEnv), "PR_REVIEW_MODE=") || strings.Contains(string(watchEnv), "MAX_OPEN_AGENT_PRS=") {
+	if !strings.Contains(string(watchEnv), `VERIFY_CMD="go test ./..."`) || !strings.Contains(string(watchEnv), `REVIEWS_FILE=`) || strings.Contains(string(watchEnv), "PR_REVIEW_MODE=") || strings.Contains(string(watchEnv), "MAX_OPEN_AGENT_PRS=") {
 		t.Fatalf("unexpected watcher config.env:\n%s", watchEnv)
 	}
 

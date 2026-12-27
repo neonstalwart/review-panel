@@ -396,6 +396,7 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 		"BLACKOUT_ENABLED=0",
 		"VERIFY_CMD=make test",
 		"WORKER_SKILL=custom-worker",
+		"REVIEWS_FILE=/custom/pr-reviews.json",
 	}, "\n") + "\n"
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -426,6 +427,7 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 				"MIN_QUOTA_5H":               "0.80",
 				"VERIFY_CMD":                 "make test",
 				"WORKER_SKILL":               "custom-worker",
+				"REVIEWS_FILE":               "/custom/pr-reviews.json",
 			},
 		},
 		{

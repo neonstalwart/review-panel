@@ -417,6 +417,7 @@ func PrivilegedEnvKeys(role string) []string {
 			"LABEL_NEEDS_HUMAN_REVIEW",
 			"PR_WATCH_ALLOWED_AUTHORS",
 			"WATCHES_FILE",
+			"REVIEWS_FILE",
 			"WORKER_SKILL",
 			"VERIFY_CMD",
 		)
