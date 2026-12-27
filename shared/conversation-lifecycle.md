@@ -20,13 +20,14 @@ Centralized protocol for tracking live `review-panel` workflow state, origin tag
 | 1 | `running` | `⏳` | Panel, `iterate`, or `publish` actively running; no user action needed. | No |
 | 2 | `clarify` | `❓` | Awaiting user answers to unresolved `❓ Question` findings or scope/intent ambiguity via `ask_question`. | No |
 | 3 | `approval` | `✋` | Awaiting explicit user confirmation for a side-effecting action (e.g., PR `publish` dry-run). | No |
-| 4 | `caution` | `🔴` | `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unresolved `Published`/`Deferred` risk). | No |
+| 4 | `caution` | `🔴` | Unpublished `Request changes`, `Critical`/`High` risk, or `🔴 At risk` sweep (including unpublished unresolved/`Deferred` risk). | No |
 | 5 | `degraded` | `⚠️` | Degraded panel (`Incomplete` / missing persona; wins over `warning`/`clean`/`done`). | No |
-| 6 | `warning` | `🟡` | `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or unresolved `Published`/`Deferred` `blocker`/`high` finding. | No |
-| 7 | `clean` | `🟢` | `Approve` (0 unresolved findings, ready to approve & merge) or `🟢 Healthy` sweep (complete panel only). | No (stays open) |
-| 8 | `done` | `✅` | Merged or explicitly finished (all findings `Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
+| 6 | `warning` | `🟡` | Unpublished `Comment` (any unresolved finding), `Medium` risk, `🟡 Needs attention` sweep, or unpublished unresolved/`Deferred` `blocker`/`high` finding. | No |
+| 7 | `waiting` | `💤` | Paused awaiting external action (e.g., published `Comment` / `Request changes` awaiting author response, CI, or next automated poll — no user action needed; alias `idle-external`). | No |
+| 8 | `clean` | `🟢` | `Approve` (0 unresolved findings, ready to approve & merge) or `🟢 Healthy` sweep (complete panel only). | No (stays open) |
+| 9 | `done` | `✅` | Merged or explicitly finished (all findings `Resolved`/`Dismissed`, 0 unresolved risk). | Yes (`review-panel:auto` only) |
 
-After `publish`, reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` waiting on the author) remain `🔴`, `⚠️`, or `🟡` rather than transitioning to `✅`. A zero-finding `Approve` on an open PR stays `🟢` (`clean`, unarchived) so the user can approve/merge; transition to `✅` (`done`) only after merge or explicit completion with zero unresolved risk remaining.
+After publishing a `Comment` or `Request changes` review to GitHub (awaiting author response, CI, or the next automated poll — no user action needed), transition the conversation to `💤` (`waiting`, alias `idle-external`, explicitly non-archivable) by passing `--state waiting` alone (not combined with `--state caution`/`warning`, which outrank `waiting`) rather than keeping it in active `🔴`/`🟡`/`✋` or transitioning to `✅`; flip back to `⏳` (`running`) when Round 2+ begins. Unpublished local reviews with remaining unresolved/`Deferred` risk keep their `🔴`, `⚠️`, or `🟡` state. A zero-finding `Approve` on an open PR stays `🟢` (`clean`, unarchived) so the user can approve/merge; transition to `✅` (`done`) only after merge or explicit completion with zero unresolved risk remaining.
 
 ## Clarification-Pause Protocol (`❓`)
 
@@ -34,7 +35,7 @@ After `publish`, reviews with remaining `Published` risk (e.g., `Request changes
   - Step 1–2 has genuine target, scope, or trade-off ambiguity, **or**
   - Synthesized review results (or `iterate` follow-ups) contain any unresolved `❓ Question` finding or blocking/clarifying question that requires user input.
 - **When NOT to pause:** Never in headless terminal runs without an interactive Antigravity conversation (such as `agy` CLI/TUI).
-- **Precedence & auto-archive protection:** Because `clarify` (precedence 2) outranks `approval`, `caution`, `degraded`, `warning`, `clean`, and `done`, never overwrite `❓` with a lower-precedence final state when ending a turn to wait for user answers (and never auto-archive a `❓` conversation).
+- **Precedence & auto-archive protection:** Because `clarify` (precedence 2) outranks `approval`, `caution`, `degraded`, `warning`, `waiting`, `clean`, and `done`, never overwrite `❓` with a lower-precedence final state when ending a turn to wait for user answers (and never auto-archive a `❓` conversation).
 - **Distinction from `✋`:** `❓` is for open questions requiring user input (scope/intent ambiguity or unresolved `❓ Question` findings); `✋` is strictly for confirming side-effecting actions (e.g., GitHub PR `publish` dry-run confirmation).
 - **Flow on Antigravity:**
   1. Set prefix to `❓` (`--state clarify`, plus `--origin auto` in automated runs) before ending the turn.
@@ -55,7 +56,7 @@ After `publish`, reviews with remaining `Published` risk (e.g., `Request changes
 - **Immediate archive (`0` delay):** When an eligible `review-panel:auto` conversation transitions to `done` (`✅`), archive it immediately by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update). Conversations in `clean` (`🟢`) stay open so the user can review, approve, and merge.
 - **Protected (never auto-archived):**
   - `annotations.pinned: true` or `annotations.starred: true`
-  - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
+  - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `💤`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
   - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during `--archive-sweep`
   - All `"review-panel:manual"` and untagged conversations (never match by emoji or title alone)
 - **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `✅` (`done`). Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `review-panel-ctl`.
@@ -74,7 +75,8 @@ Common transitions:
 - Start automated PR review: `--state running --origin auto`
 - Wait for user answers (scope/intent ambiguity or unresolved `❓ Question` findings): `--state clarify` (add `--origin auto` in automated PR reviews)
 - Wait for PR publish confirmation: `--state approval`
-- Complete / sync artifact tier: `--state <caution|degraded|warning|clean|done> --archive-sweep`
+- Waiting on external action (published `comment` / `request-changes` awaiting author/CI): `--state waiting --archive-sweep`
+- Complete / sync artifact tier: `--state <caution|degraded|warning|waiting|clean|done> --archive-sweep`
 - Periodic sweep only: `--archive-sweep`
 
 Fallback title rule: `--fallback-title` is used only when both `annotations.title` and `state.summary` are empty. Restrict values to `[A-Za-z0-9 .:_/#-]+` (e.g., `Review: PR #42`, `Audit: review-panel`), omit it for untrusted PR text, and never write a bare emoji with no base title.

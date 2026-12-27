@@ -79,6 +79,9 @@ func TestLifecycleParityFixture(t *testing.T) {
 	if listConversationsResponseLimitBytes != c.ListResponseLimitBytes {
 		t.Fatalf("listConversationsResponseLimitBytes = %d, want %d", listConversationsResponseLimitBytes, c.ListResponseLimitBytes)
 	}
+	if !reflect.DeepEqual(LifecycleStateOrder, c.StateOrder) {
+		t.Fatalf("LifecycleStateOrder = %v, want %v", LifecycleStateOrder, c.StateOrder)
+	}
 	for i, name := range c.StateOrder {
 		if got := lifecycleStateRank[name]; got != i {
 			t.Errorf("lifecycleStateRank[%q] = %d, want %d", name, got, i)
@@ -222,6 +225,7 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 		{
 			Conversations: []ConversationInfo{
 				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #1"}},
+				{ID: "auto-waiting", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "💤 PR #waiting"}},
 				{ID: "auto-clean", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #clean"}},
 				{ID: "auto-fail", Annotations: ConversationAnnotations{Title: "✅ PR #2", Tags: []string{TagReviewPanelAuto}}},
 				{ID: "bad/id", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #3"}},
@@ -377,6 +381,11 @@ func TestLifecycleNormalizationPrecedenceAndBaseTitle(t *testing.T) {
 		"needs-decision":  "clarify",
 		"needs_decision":  "clarify",
 		"❓":               "clarify",
+		"waiting":         "waiting",
+		"idle-external":   "waiting",
+		"idle_external":   "waiting",
+		"IDLE-EXTERNAL":   "waiting",
+		"💤":               "waiting",
 	} {
 		got, err := NormalizeLifecycleState(raw)
 		if err != nil || got != want {
@@ -387,20 +396,28 @@ func TestLifecycleNormalizationPrecedenceAndBaseTitle(t *testing.T) {
 		t.Error("expected error for bogus state")
 	}
 
-	got, err := ResolveLifecyclePrecedence([]string{"done", "clean", "warning", "degraded", "caution", "approval", "clarify", "running"})
+	got, err := ResolveLifecyclePrecedence([]string{"done", "clean", "waiting", "warning", "degraded", "caution", "approval", "clarify", "running"})
 	if err != nil || got != "running" {
 		t.Fatalf("ResolveLifecyclePrecedence(all) = (%q, %v), want running", got, err)
 	}
-	got, err = ResolveLifecyclePrecedence([]string{"done", "clean", "warning", "degraded", "caution", "approval", "clarify"})
+	got, err = ResolveLifecyclePrecedence([]string{"done", "clean", "waiting", "warning", "degraded", "caution", "approval", "clarify"})
 	if err != nil || got != "clarify" {
 		t.Fatalf("ResolveLifecyclePrecedence(clarify..done) = (%q, %v), want clarify", got, err)
+	}
+	got, err = ResolveLifecyclePrecedence([]string{"clean", "waiting"})
+	if err != nil || got != "waiting" {
+		t.Fatalf("ResolveLifecyclePrecedence(clean, waiting) = (%q, %v), want waiting", got, err)
+	}
+	got, err = ResolveLifecyclePrecedence([]string{"waiting", "warning"})
+	if err != nil || got != "warning" {
+		t.Fatalf("ResolveLifecyclePrecedence(waiting, warning) = (%q, %v), want warning", got, err)
 	}
 	got, err = ParseLifecycleStateArgs([]string{"clean,degraded", "warning"})
 	if err != nil || got != "degraded" {
 		t.Fatalf("ParseLifecycleStateArgs = (%q, %v), want degraded", got, err)
 	}
 
-	if b := ResolveBaseTitle("🔴 🟡 \u26a0\ufe0f Review PR #5", "ignored", ""); b != "Review PR #5" {
+	if b := ResolveBaseTitle("🔴 🟡 💤 \u26a0\ufe0f Review PR #5", "ignored", ""); b != "Review PR #5" {
 		t.Errorf("ResolveBaseTitle(stacked) = %q", b)
 	}
 	if b := ResolveBaseTitle("🔴", "Summary title", ""); b != "Summary title" {
@@ -482,6 +499,19 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		updates = append(updates, string(raw))
 		_, _ = w.Write([]byte(`{}`))
 	}))
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     autoClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"waiting"},
+		Origin:         "auto",
+	})
+	if err != nil || !res.Updated || res.Archived || res.State != "waiting" || res.Prefix != "💤" || res.Title != "💤 Review PR #42" || len(updates) != 1 || strings.Contains(updates[0], `"archived"`) {
+		t.Fatalf("auto waiting must stay open = (%+v, %v) updates=%v", res, err, updates)
+	}
+
+	updates = nil
 	res, err = RunLifecycle(ctx, LifecycleOptions{
 		HTTPClient:     autoClient,
 		LSAddr:         "127.0.0.1:4242",
