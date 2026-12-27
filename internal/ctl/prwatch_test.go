@@ -661,6 +661,8 @@ func TestBuildWakeupPrompt(t *testing.T) {
 		"avoid `git add -A`",
 		"needs-human-review",
 		"never use `GIT_EDITOR=...`, `-c core.editor=...`",
+		"--body-file <path>",
+		"no `cd ... &&` or inline `--body`",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("custom wakeup prompt missing %q: %q", want, prompt)

@@ -512,7 +512,7 @@ func quoteShellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Keep rebase-conflict instructions in sync with .agents/skills/review-panel-issue-worker/SKILL.md Section 5.
+// Keep rebase-conflict instructions in sync with shared/issue-worker.md Section 5.
 func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, workerSkill, verifyCmd, agentMarker string) string {
 	var b strings.Builder
 	qwt := quoteShellArg(worktree)
@@ -533,6 +533,6 @@ func buildWakeupPrompt(pr int, prURL string, issue int, summary, worktree, worke
 	} else {
 		fmt.Fprintf(&b, "3. Inspect the new comments/reviews and any failing checks, make targeted fixes, run the project's test suite, commit, and push with `git -C %s push --force-with-lease`.\n", qwt)
 	}
-	fmt.Fprintf(&b, "4. Reply on PR #%d summarizing changes, ending your comment with `%s` so the watcher ignores it.", pr, agentMarker)
+	fmt.Fprintf(&b, "4. Write a concise summary reply ending with `%s` to a scratch file and post it on PR #%d using `--body-file <path>` (invoke `gh` directly as the first token with no `cd ... &&` or inline `--body`) so the watcher ignores it.", agentMarker, pr)
 	return b.String()
 }

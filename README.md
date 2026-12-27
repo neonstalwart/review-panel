@@ -16,6 +16,7 @@ review-panel/
 ├── shared/
 │   ├── conversation-lifecycle.md
 │   ├── finding-schema.md
+│   ├── issue-worker.md
 │   ├── orchestrator.md
 │   ├── personas/
 │   │   ├── architecture-security.md
