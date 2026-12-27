@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	reviewpanel "review-panel"
 )
 
 const (
@@ -21,6 +23,7 @@ const (
 
 	SidecarBinaryName           = "review-panel-ctl"
 	LegacySidecarBinaryName     = "autoworker"
+	IssueWorkerDocFilename      = "issue-worker.md"
 	ManagedMarkerFilename       = ".review-panel-ctl-managed"
 	LegacyManagedMarkerFilename = ".autoworker-managed"
 )
@@ -94,29 +97,93 @@ func buildBlackoutPromptClause(b ResolvedBlackout) string {
 	return fmt.Sprintf("Before starting work, check calendar blackout (%s, next %dh%s) and defer cleanly if active.\n", cal, b.WindowHours, cmdNote)
 }
 
+// RenderIssueWorkerDoc renders the canonical shared/issue-worker.md template
+// with project-specific parameters so sandboxed issue-worker runs can read it
+// directly from their sidecar directory.
+func RenderIssueWorkerDoc(p *ResolvedProject, binDest string) ([]byte, error) {
+	if p == nil {
+		return nil, errors.New("project is required")
+	}
+	ghBin := strings.TrimSpace(p.GHBin)
+	if ghBin == "" {
+		ghBin = DefaultGHBin
+	}
+	ctlBin := strings.TrimSpace(binDest)
+	if ctlBin == "" {
+		ctlBin = SidecarBinaryName
+	}
+	stateDir := strings.TrimSpace(p.StateDir)
+	if stateDir == "" {
+		stateDir = DefaultStateDir
+	}
+	branchPrefix := strings.TrimSpace(p.BranchPrefix)
+	if branchPrefix == "" {
+		branchPrefix = DefaultBranchPrefix
+	}
+	agentMarker := strings.TrimSpace(p.AgentMarker)
+	if agentMarker == "" {
+		agentMarker = DefaultAgentMarker
+	}
+	labels := p.Labels.WithDefaults()
+	verifyCmd := strings.TrimSpace(p.VerifyCmd)
+	if verifyCmd == "" {
+		verifyCmd = "run the project's test suite"
+	}
+	blackoutClause := strings.TrimSpace(buildBlackoutPromptClause(p.Blackout))
+	if blackoutClause == "" {
+		blackoutClause = "None (calendar blackout disabled for this project)."
+	}
+	workerSkillRef := "None (follow repository `AGENTS.md` and `README.md`)."
+	if strings.TrimSpace(p.WorkerSkillPath) != "" {
+		workerSkillRef = fmt.Sprintf("`%s/%s`", p.RepoDir, p.WorkerSkillPath)
+	}
+
+	replacer := strings.NewReplacer(
+		"{{PROJECT_NAME}}", p.Name,
+		"{{REPO_DIR}}", p.RepoDir,
+		"{{GH_BIN}}", ghBin,
+		"{{CTL_BIN}}", ctlBin,
+		"{{STATE_DIR}}", stateDir,
+		"{{BRANCH_PREFIX}}", branchPrefix,
+		"{{AGENT_MARKER}}", agentMarker,
+		"{{LABEL_APPROVED}}", labels.Approved,
+		"{{LABEL_IN_PROGRESS}}", labels.InProgress,
+		"{{LABEL_PR_READY}}", labels.PRReady,
+		"{{LABEL_NEEDS_HUMAN}}", labels.NeedsHuman,
+		"{{LABEL_NEEDS_HUMAN_REVIEW}}", labels.NeedsHumanReview,
+		"{{MIN_QUOTA_5H}}", strconv.FormatFloat(p.MinQuota5H, 'f', -1, 64),
+		"{{MIN_QUOTA_WEEKLY}}", strconv.FormatFloat(p.MinQuotaWeekly, 'f', -1, 64),
+		"{{VERIFY_CMD}}", verifyCmd,
+		"{{BLACKOUT_CLAUSE}}", blackoutClause,
+		"{{WORKER_SKILL_REF}}", workerSkillRef,
+	)
+	return []byte(replacer.Replace(reviewpanel.IssueWorkerTemplate)), nil
+}
+
 func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	var b strings.Builder
 	skillDesc := p.WorkerSkill
 	if skillDesc == "" {
 		skillDesc = "autonomous issue worker"
 	}
+	workerDocPath := filepath.Join(filepath.Dir(binDest), IssueWorkerDocFilename)
 	if p.WorkerSkillPath != "" {
 		fmt.Fprintf(&b, "Run the `%s` skill (`%s/%s`) in `%s`. (Quota, WIP cap, and queue gating already ran via `review-panel-ctl gate`; still confirm queue/blocker before claiming.)\n\n", skillDesc, p.RepoDir, p.WorkerSkillPath, p.RepoDir)
-		fmt.Fprintf(&b, "1. Read `%s/%s` and follow its procedure end to end.\n", p.RepoDir, p.WorkerSkillPath)
+		fmt.Fprintf(&b, "1. Read the shared issue-worker procedure (`%s`) and project overrides (`%s/%s`), and follow them end to end.\n", workerDocPath, p.RepoDir, p.WorkerSkillPath)
 	} else {
 		fmt.Fprintf(&b, "Execute the `%s` issue-worker run in `%s`. (Quota, WIP cap, and queue gating already ran via `review-panel-ctl gate`; still confirm queue/blocker before claiming.)\n\n", p.Name, p.RepoDir)
-		b.WriteString("1. Follow the repository's AGENTS.md and README.md conventions; never push directly to `main`.\n")
+		fmt.Fprintf(&b, "1. Read the shared issue-worker procedure (`%s`) and follow it alongside the repository's AGENTS.md and README.md conventions; never push directly to `main`.\n", workerDocPath)
 	}
 	if clause := buildBlackoutPromptClause(p.Blackout); clause != "" {
 		b.WriteString("   " + clause)
 	}
-	fmt.Fprintf(&b, "2. Always invoke `%s` (not bare `gh`). Poll open `%s` issues oldest-first with `--search \"sort:created-asc\" --limit 100`, skip `%s` / `%s` / `%s`, and skip any candidate with an `open` native blocker via `%s api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by`. If none qualify, stop and report `No approved issues in queue.`\n", p.GHBin, p.Labels.Approved, p.Labels.InProgress, p.Labels.PRReady, p.Labels.NeedsHuman, p.GHBin)
+	fmt.Fprintf(&b, "2. Always invoke `%s` directly as the first token (not bare `gh`, and never chain `cd <worktree> && %s ...`; pass `--head %sissue-<N>` or `--repo <owner>/<repo>` instead). Poll open `%s` issues oldest-first with `--search \"sort:created-asc\" --limit 100`, skip `%s` / `%s` / `%s`, and skip any candidate with an `open` native blocker via `%s api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by`. If none qualify, stop and report `No approved issues in queue.`\n", p.GHBin, p.GHBin, p.BranchPrefix, p.Labels.Approved, p.Labels.InProgress, p.Labels.PRReady, p.Labels.NeedsHuman, p.GHBin)
 	fmt.Fprintf(&b, "3. Guard against an existing local/remote `%sissue-<N>` branch, worktree, or open PR, then claim `#<N>` with `%s`, read the issue and comments, and create an isolated worktree at `%s/worktrees/issue-<N>` via `git worktree add -b %sissue-<N> %s/worktrees/issue-<N> origin/main` (leaving the main checkout untouched on `main`). Perform all edits, tests, commits, and pushes inside `%s/worktrees/issue-<N>` (do not install sidecars or plugins from an unmerged branch).\n", p.BranchPrefix, p.Labels.InProgress, p.StateDir, p.BranchPrefix, p.StateDir, p.StateDir)
 	if p.VerifyCmd != "" {
 		fmt.Fprintf(&b, "   Verification command: `%s`.\n", p.VerifyCmd)
 	}
-	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`. Always use single-quoted `--body` or `--body-file` for `gh pr create`, `gh pr comment`, and `gh issue comment`—never use `$(...)`, heredocs, or unescaped backticks inside double-quoted `--body` (they break AccessGrants prefix matching).\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
-	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>`, remove `%s` and `%s` first, then add `%s` in a separate call, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` as a standalone final tool call via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
+	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`. Always write PR, issue, and comment bodies to a scratch file and pass `--body-file <path>` (never inline `--body \"...\"`, which breaks AccessGrants prefix matching).\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
+	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>` via `--body-file`, remove `%s` and `%s` first, then add `%s` in a separate call, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` as a standalone final tool call via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()
 }
@@ -618,12 +685,13 @@ type InstallOptions struct {
 
 // InstalledSidecar describes one installed (or dry-run previewed) sidecar directory.
 type InstalledSidecar struct {
-	ID         string
-	Role       string
-	Dir        string
-	ConfigPath string
-	Sidecar    string
-	BinaryPath string
+	ID            string
+	Role          string
+	Dir           string
+	ConfigPath    string
+	Sidecar       string
+	BinaryPath    string
+	WorkerDocPath string
 }
 
 func warnMissingProjectLabels(parentCtx context.Context, p *ResolvedProject, checker LabelLister, stderr io.Writer) {
@@ -707,17 +775,31 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		if err != nil {
 			return nil, fmt.Errorf("render %s config.env: %w", id, err)
 		}
+		var workerDocDest string
+		var workerDocBytes []byte
+		if role == RoleIssueWorker {
+			workerDocDest = filepath.Join(dir, IssueWorkerDocFilename)
+			workerDocBytes, err = RenderIssueWorkerDoc(opts.Project, binDest)
+			if err != nil {
+				return nil, fmt.Errorf("render %s %s: %w", id, IssueWorkerDocFilename, err)
+			}
+		}
 
 		res := InstalledSidecar{
-			ID:         id,
-			Role:       role,
-			Dir:        dir,
-			ConfigPath: cfgDest,
-			Sidecar:    sidecarDest,
-			BinaryPath: binDest,
+			ID:            id,
+			Role:          role,
+			Dir:           dir,
+			ConfigPath:    cfgDest,
+			Sidecar:       sidecarDest,
+			BinaryPath:    binDest,
+			WorkerDocPath: workerDocDest,
 		}
 		if opts.DryRun {
-			fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env)\n", id, dir)
+			if workerDocDest != "" {
+				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, IssueWorkerDocFilename)
+			} else {
+				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env)\n", id, dir)
+			}
 			results = append(results, res)
 			continue
 		}
@@ -742,6 +824,11 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		}
 		if err := writeFileAtomic(cfgDest, cfgBytes, 0o600); err != nil {
 			return nil, fmt.Errorf("install %s config.env: %w", id, err)
+		}
+		if workerDocDest != "" {
+			if err := writeFileAtomic(workerDocDest, workerDocBytes, 0o600); err != nil {
+				return nil, fmt.Errorf("install %s %s: %w", id, IssueWorkerDocFilename, err)
+			}
 		}
 		marker := fmt.Sprintf("project=%s\nrole=%s\n", opts.Project.Name, role)
 		if err := writeFileAtomic(filepath.Join(dir, ManagedMarkerFilename), []byte(marker), 0o600); err != nil {

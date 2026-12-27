@@ -55,11 +55,12 @@ TARGET="$FAKE_HOME/.gemini/config/plugins/review-panel"
 [ -f "$TARGET/skills/doc-review/SKILL.md" ] || fail "missing skills/doc-review/SKILL.md"
 [ -f "$TARGET/shared/surfaces/antigravity-artifact.md" ] || fail "missing shared/surfaces/antigravity-artifact.md"
 [ -f "$TARGET/shared/conversation-lifecycle.md" ] || fail "missing shared/conversation-lifecycle.md"
+[ -f "$TARGET/shared/issue-worker.md" ] || fail "missing shared/issue-worker.md"
 [ -x "$TARGET/bin/review-panel-ctl" ] || fail "missing executable bin/review-panel-ctl"
 "$TARGET/bin/review-panel-ctl" lifecycle --help >/dev/null 2>&1 || fail "review-panel-ctl lifecycle --help failed"
 [ ! -e "$TARGET/shared/scripts/conversation-lifecycle.py" ] || fail "legacy conversation-lifecycle.py should not be installed"
 [ "$(cat "$TARGET/.review-panel-installed-from")" = "$ROOT" ] || fail "ownership marker mismatch"
-[ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/docs" ] && [ ! -e "$TARGET/cmd" ] && [ ! -e "$TARGET/internal" ] && [ ! -e "$TARGET/scripts" ] && [ ! -e "$TARGET/AGENTS.md" ] || fail "unexpected repo metadata copied"
+[ ! -e "$TARGET/.git" ] && [ ! -e "$TARGET/docs" ] && [ ! -e "$TARGET/cmd" ] && [ ! -e "$TARGET/internal" ] && [ ! -e "$TARGET/scripts" ] && [ ! -e "$TARGET/AGENTS.md" ] && [ ! -e "$TARGET/embed.go" ] || fail "unexpected repo metadata copied"
 
 # Idempotent reinstall cleans stale files
 touch "$TARGET/stale.txt"

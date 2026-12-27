@@ -24,7 +24,7 @@ Precedence (highest to lowest):
 
 Configurable `labels` fields default to: `approved` (`agent:approved`), `in_progress` (`agent:in-progress`), `pr_ready` (`agent:pr-ready`), `needs_human` (`agent:needs-human` — issue-worker no-op/blocked handoff, distinct from PR reviews), `review_in_progress` (`agent:review-in-progress`), and `needs_human_review` (`needs-human-review` — PR review round cap or stall escalation).
 
-Installed sidecars live under `~/.gemini/config/sidecars/<project>-<role>/` (`0700` directory) with a `review-panel-ctl` binary (`0755`), least-privilege `sidecar.json` (`0600`), sibling pinned `config.env` (`0600`, opened with `O_NOFOLLOW`), and `.review-panel-ctl-managed` ownership marker (`0600`). At runtime, pinned `config.env` overrides ambient environment values and rejects `--repo` mismatches.
+Installed sidecars live under `~/.gemini/config/sidecars/<project>-<role>/` (`0700` directory) with a `review-panel-ctl` binary (`0755`), least-privilege `sidecar.json` (`0600`), sibling pinned `config.env` (`0600`, opened with `O_NOFOLLOW`), and `.review-panel-ctl-managed` ownership marker (`0600`). For the `issue-worker` role, `review-panel-ctl install` also renders the canonical shared procedure into `issue-worker.md` (`0600`) inside `<project>-issue-worker/`. At runtime, pinned `config.env` overrides ambient environment values and rejects `--repo` mismatches.
 
 ### Migrating from `autoworker`
 
@@ -213,6 +213,33 @@ If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/p
 
 - **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable).
 - **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
+
+## Shared Issue-Worker Procedure & Consumer Skill Contract
+
+Common issue-worker rules—GitHub label setup, oldest-first `agent:approved` polling and native `blocked_by` checks, isolated worktree creation, direct `gh` invocation without `cd ... &&` chaining, scratch-file `--body-file` usage for PR/issue/comment bodies, rebase-conflict handling, no-op/blocked handoff, and `lifecycle --state waiting`—live in a single canonical source: [`shared/issue-worker.md`](../shared/issue-worker.md).
+
+- **Embedded & rendered per sidecar:** `review-panel-ctl` embeds `shared/issue-worker.md` at build time and renders project-specific values (`repo_dir`, `gh_bin`, control binary path, `state_dir`, `branch_prefix`, `agent_marker`, `labels.*`, quota floors, `verify_cmd`, `blackout.*`, and `worker_skill_path`) into `~/.gemini/config/sidecars/<project>-issue-worker/issue-worker.md` (`0600`) during `review-panel-ctl install` / `install-all`. Sandboxed consumer workers (for example, `monitaur`) read that rendered file directly without needing filesystem access to `~/code/review-panel`.
+- **Thin consumer `SKILL.md`:** Consumer repositories only need a minimal `.agents/skills/<project>-issue-worker/SKILL.md` that points to the rendered sidecar procedure and lists repo-specific overrides (architecture/guidelines links, verification commands, calendar blackout details if custom, and deployment guardrails):
+
+```markdown
+---
+name: example-app-issue-worker
+description: Autonomous GitHub Issue builder for example-app.
+---
+
+# example-app Autonomous Issue Worker
+
+Follow the rendered shared issue-worker procedure end to end:
+`~/.gemini/config/sidecars/example-app-issue-worker/issue-worker.md`
+
+## Project-Specific Overrides
+- **Project docs:** Follow `AGENTS.md` and `docs/ARCHITECTURE.md`.
+- **Verification:** `/opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...`
+- **Calendar blackout:** Check `shows@example.com` + primary calendar (next 12h) and defer if active.
+- **Guardrails:** Never deploy or run release scripts from an unmerged `auto/issue-<N>` branch.
+```
+
+See [`.agents/skills/review-panel-issue-worker/SKILL.md`](../.agents/skills/review-panel-issue-worker/SKILL.md) for the live self-hosted reference.
 
 ## Onboarding an Additional Project
 

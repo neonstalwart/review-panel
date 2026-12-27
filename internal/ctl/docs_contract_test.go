@@ -280,15 +280,32 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		t.Errorf("antigravity-artifact.md missing commit blob link template")
 	}
 
-	workerSkill := readRepoFile(t, ".agents/skills/review-panel-issue-worker/SKILL.md")
+	sharedWorker := readRepoFile(t, "shared/issue-worker.md")
 	for _, tok := range []string{
 		"## One-Time GitHub Labels",
-		"agent:needs-human",
+		"{{LABEL_NEEDS_HUMAN}}",
 		"Do not auto-close",
-		`--remove-label "agent:in-progress" --remove-label "agent:approved"`,
-		`--add-label "agent:needs-human"`,
+		`--remove-label "{{LABEL_IN_PROGRESS}}" --remove-label "{{LABEL_APPROVED}}"`,
+		`--add-label "{{LABEL_NEEDS_HUMAN}}"`,
 		"lifecycle --state waiting --origin auto",
 		"💤",
+		"Always invoke `{{GH_BIN}}` directly as the first token",
+		"never** chain `cd <worktree> && {{GH_BIN}} ...`",
+		"--body-file",
+		"Never** pass inline `--body",
+	} {
+		if !strings.Contains(sharedWorker, tok) {
+			t.Errorf("shared/issue-worker.md missing %q", tok)
+		}
+	}
+
+	workerSkill := readRepoFile(t, ".agents/skills/review-panel-issue-worker/SKILL.md")
+	for _, tok := range []string{
+		"shared/issue-worker.md",
+		"~/.gemini/config/sidecars/review-panel-issue-worker/issue-worker.md",
+		"./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...",
+		"<!-- review-panel-agent -->",
+		"Never** run `./install.sh` or `./scripts/install_automation.sh`",
 	} {
 		if !strings.Contains(workerSkill, tok) {
 			t.Errorf("review-panel-issue-worker/SKILL.md missing %q", tok)
