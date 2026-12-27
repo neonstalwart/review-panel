@@ -59,7 +59,7 @@ Uninstall the installed plugin copy:
 - **Antigravity (artifact):** `"Review my current uncommitted changes"` or `"Review PR #42 and produce a review artifact"`
 - **Full codebase sweep:** `"Run a full codebase retrospective review of this repository"`
 - **`agy` TUI/CLI:** `"Use code-review on HEAD~3..HEAD"` or `"Use doc-review on docs/ARCHITECTURE.md"`
-- **Iterate & publish PR review:** Review and refine the generated artifact (`"Drop F4, mark F1-F3 approved to publish"`), then explicitly request publishing (`"Publish approved findings to PR #42 as REQUEST_CHANGES"`). A full dry-run preview is shown and requires explicit confirmation before any GitHub API call runs.
+- **Iterate & publish PR review:** Review and refine the generated artifact (`"Drop F4, mark F1-F3 approved to publish"`), then explicitly request publishing (`"Publish approved findings to PR #42 as REQUEST_CHANGES"`). Explicit requests submit directly when `headRefOid` matches with no verdict downgrade; a dry-run preview is shown when scope is ambiguous, the head commit is stale, or a self-authored PR downgrades the event.
 
 ## Cross-Tool Portability
 

@@ -225,8 +225,14 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 	}
 
 	ghPRDoc := readRepoFile(t, "shared/surfaces/github-pr.md")
-	if !strings.Contains(extractH2Section(t, ghPRDoc, "Step 3: Present Dry-Run Preview (When Required)"), "✋") {
+	step3PR := extractH2Section(t, ghPRDoc, "Step 3: Present Dry-Run Preview (When Required)")
+	if !strings.Contains(step3PR, "✋") {
 		t.Errorf("github-pr.md Step 3 missing ✋")
+	}
+	for _, tok := range []string{"ambiguous", "stale", "downgrade"} {
+		if !strings.Contains(strings.ToLower(step3PR), tok) {
+			t.Errorf("github-pr.md Step 3 missing preview guard %q", tok)
+		}
 	}
 	step4PR := extractH2Section(t, ghPRDoc, "Step 4: Execute Only After Explicit Request or Confirmation")
 	for _, tok := range []string{"conversation-lifecycle.md", "--archive-sweep", "Published", "💤", "waiting", "`🟢` (`clean`) for a zero-finding `APPROVE`", "back from `⏳`", "stays open until merged", "standalone final tool call"} {
@@ -236,6 +242,11 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 	}
 
 	reviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
+	for _, tok := range []string{"ambiguous", "stale", "downgrade", "zero unresolved findings", "gh pr view <N> --json state,headRefOid,author"} {
+		if !strings.Contains(strings.ToLower(reviewerSkill), strings.ToLower(tok)) {
+			t.Errorf("review-panel-pr-reviewer SKILL.md missing direct-publish guard %q", tok)
+		}
+	}
 	for _, tok := range []string{
 		"<REVIEW_PANEL_CTL_BIN> lifecycle",
 		"--origin auto",
