@@ -212,13 +212,20 @@ func TestVerifyPluginInstallOwnership(t *testing.T) {
 		t.Fatalf("expected symlink marker rejection, got %v", err)
 	}
 
-	// Foreign symlink fails closed; owned symlink passes.
+	// Foreign symlink fails closed; relative symlink fails closed; owned absolute symlink passes.
 	foreignLink := filepath.Join(tmp, "foreign-link")
 	if err := os.Symlink(foreignDir, foreignLink); err != nil {
 		t.Fatal(err)
 	}
 	if err := VerifyPluginInstallOwnership(repoDir, foreignLink); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("expected foreign symlink rejection, got %v", err)
+	}
+	relLink := filepath.Join(tmp, "rel-link")
+	if err := os.Symlink("repo", relLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPluginInstallOwnership(repoDir, relLink); err == nil || !strings.Contains(err.Error(), "non-absolute") {
+		t.Fatalf("expected relative symlink rejection, got %v", err)
 	}
 	ownedLink := filepath.Join(tmp, "owned-link")
 	if err := os.Symlink(repoDir, ownedLink); err != nil {
@@ -371,6 +378,25 @@ func TestDeployMainFFOnlyAndPinnedExecution(t *testing.T) {
 		t.Fatalf("ctl script log = %v", got)
 	}
 
+	// 4b. Moving a file out of skills/ still detects ./install.sh (--no-renames).
+	f.resetLog(t)
+	if err := os.MkdirAll(filepath.Join(f.pusherDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, f.pusherDir, "mv", "skills/code-review/SKILL.md", "docs/moved-skill.md")
+	runGitTest(t, f.pusherDir, "commit", "-m", "move skill to docs")
+	runGitTest(t, f.pusherDir, "push", "origin", "main")
+	res, err = DeployMain(ctx, DeployMainOptions{
+		RepoDir:   f.repoDir,
+		TargetDir: f.targetDir,
+	})
+	if err != nil || !res.Updated || !reflect.DeepEqual(res.Executed, []string{DeployCmdInstallPlugin}) {
+		t.Fatalf("rename out of skills/ deploy = (%+v, %v)", res, err)
+	}
+	if got := f.readLog(t); !reflect.DeepEqual(got, []string{"test", "install"}) {
+		t.Fatalf("rename script log = %v, want [test install]", got)
+	}
+
 	// 5. Already up-to-date runs nothing by default, and respects All + SkipTests when requested.
 	f.resetLog(t)
 	res, err = DeployMain(ctx, DeployMainOptions{
@@ -393,7 +419,7 @@ func TestDeployMainFFOnlyAndPinnedExecution(t *testing.T) {
 		t.Fatalf("SkipTests script log = %v", got)
 	}
 
-	// 6. Failing ./scripts/test.sh aborts before running install scripts.
+	// 6. Failing ./scripts/test.sh aborts before running install scripts and returns partial result + recovery hint.
 	f.resetLog(t)
 	testScriptPath := filepath.Join(f.pusherDir, "scripts", "test.sh")
 	if err := os.WriteFile(testScriptPath, []byte("#!/bin/sh\nprintf 'test-fail\\n' >> '"+f.logFile+"'\nexit 1\n"), 0o755); err != nil {
@@ -404,13 +430,19 @@ func TestDeployMainFFOnlyAndPinnedExecution(t *testing.T) {
 	runGitTest(t, f.pusherDir, "push", "origin", "main")
 	f.pushCommit(t, "plugin.json", "{}\n", "touch plugin")
 	var outBuf bytes.Buffer
-	if _, err := DeployMain(ctx, DeployMainOptions{
+	partial, err := DeployMain(ctx, DeployMainOptions{
 		RepoDir:   f.repoDir,
 		TargetDir: f.targetDir,
 		Stdout:    &outBuf,
 		Stderr:    &outBuf,
-	}); err == nil || !strings.Contains(err.Error(), "./scripts/test.sh failed") {
-		t.Fatalf("expected test.sh failure to abort deploy, got %v", err)
+	})
+	if err == nil || !strings.Contains(err.Error(), "./scripts/test.sh failed") ||
+		!strings.Contains(err.Error(), "HEAD already advanced") ||
+		!strings.Contains(err.Error(), "--commands ./install.sh") {
+		t.Fatalf("expected test.sh failure with recovery hint, got %v", err)
+	}
+	if partial == nil || !partial.Updated || partial.OldHead == partial.NewHead || partial.TestsRan {
+		t.Fatalf("expected partial DeployMainResult on post-pull failure, got %+v", partial)
 	}
 	if got := f.readLog(t); !reflect.DeepEqual(got, []string{"test-fail"}) {
 		t.Fatalf("expected install scripts skipped on test failure, got %v", got)
@@ -432,5 +464,13 @@ func TestDeployMainFFOnlyAndPinnedExecution(t *testing.T) {
 	}
 	if log := f.readLog(t); len(log) != 0 {
 		t.Fatalf("expected no scripts executed on ff-only failure, got %v", log)
+	}
+}
+
+func TestBuildPinnedScriptEnv(t *testing.T) {
+	got := buildPinnedScriptEnv([]string{"PATH=/usr/bin", "REPO_DIR=/tmp/worktree", "ENV_FILE=/tmp/evil.env", "HOME=/Users/demo"}, "/path/to/main")
+	want := []string{"PATH=/usr/bin", "HOME=/Users/demo", "REPO_DIR=/path/to/main"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("buildPinnedScriptEnv() = %v, want %v", got, want)
 	}
 }

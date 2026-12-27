@@ -80,6 +80,9 @@ func VerifyPluginInstallOwnership(repoDir, targetDir string) error {
 		if rerr != nil {
 			return fmt.Errorf("readlink %s: %w", targetDir, rerr)
 		}
+		if !filepath.IsAbs(dest) {
+			return fmt.Errorf("refusing to deploy: %s is a symlink with non-absolute target %q (not %q)", targetDir, dest, canonRepo)
+		}
 		canonDest, cerr := resolvePathWithSymlinks(dest)
 		if cerr != nil {
 			canonDest = filepath.Clean(dest)
@@ -164,6 +167,18 @@ func runGitCapture(ctx context.Context, dir string, args ...string) (string, err
 	return strings.TrimSpace(string(out)), nil
 }
 
+func buildPinnedScriptEnv(base []string, repoDir string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == "REPO_DIR" || key == "ENV_FILE" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "REPO_DIR="+repoDir)
+}
+
 func runPinnedScript(ctx context.Context, repoDir, relScript string, stdout, stderr io.Writer) error {
 	scriptPath := filepath.Join(repoDir, filepath.FromSlash(strings.TrimPrefix(relScript, "./")))
 	info, err := os.Lstat(scriptPath)
@@ -175,12 +190,30 @@ func runPinnedScript(ctx context.Context, repoDir, relScript string, stdout, std
 	}
 	cmd := exec.CommandContext(ctx, scriptPath)
 	cmd.Dir = repoDir
+	cmd.Env = buildPinnedScriptEnv(os.Environ(), repoDir)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s failed: %w", relScript, err)
 	}
 	return nil
+}
+
+func formatPostPullFailure(oldHead, newHead string, executed, remaining []string, cause error) error {
+	var details []string
+	if newHead != oldHead {
+		details = append(details, fmt.Sprintf("HEAD already advanced %s..%s", oldHead, newHead))
+	}
+	if len(executed) > 0 {
+		details = append(details, fmt.Sprintf("executed: %s", strings.Join(executed, ", ")))
+	}
+	if len(remaining) > 0 {
+		details = append(details, fmt.Sprintf("re-run with: --commands %s", strings.Join(remaining, ",")))
+	}
+	if len(details) == 0 {
+		return cause
+	}
+	return fmt.Errorf("%w (%s)", cause, strings.Join(details, "; "))
 }
 
 // DeployMain verifies that opts.RepoDir is a clean root checkout on main
@@ -258,8 +291,11 @@ func DeployMain(ctx context.Context, opts DeployMainOptions) (*DeployMainResult,
 	targetDir := strings.TrimSpace(opts.TargetDir)
 	if targetDir == "" {
 		homeDir, herr := os.UserHomeDir()
-		if herr != nil || strings.TrimSpace(homeDir) == "" {
+		if herr != nil {
 			return nil, fmt.Errorf("resolve home directory for plugin ownership check: %w", herr)
+		}
+		if strings.TrimSpace(homeDir) == "" {
+			return nil, errors.New("resolve home directory for plugin ownership check: empty home directory")
 		}
 		targetDir = DefaultPluginInstallDir(homeDir)
 	}
@@ -296,25 +332,19 @@ func DeployMain(ctx context.Context, opts DeployMainOptions) (*DeployMainResult,
 	res.Updated = newHead != oldHead
 
 	if res.Updated {
-		diffOut, err := runGitCapture(ctx, canonRepo, "diff", "--name-only", oldHead+".."+newHead)
+		diffOut, err := runGitCapture(ctx, canonRepo, "diff", "--name-only", "--no-renames", oldHead+".."+newHead)
 		if err != nil {
-			return nil, fmt.Errorf("inspect pulled changes (%s..%s): %w", oldHead, newHead, err)
+			return res, formatPostPullFailure(oldHead, newHead, nil, explicitCmds, fmt.Errorf("inspect pulled changes (%s..%s): %w", oldHead, newHead, err))
 		}
-		var prFiles []PullRequestFile
 		for _, line := range strings.Split(diffOut, "\n") {
 			name := strings.TrimSpace(line)
 			if name == "" {
 				continue
 			}
 			res.ChangedFiles = append(res.ChangedFiles, name)
-			prFiles = append(prFiles, PullRequestFile{Filename: name})
 		}
 		if len(explicitCmds) == 0 {
-			detected, verr := ValidatePinnedDeployCommands(DetectDeployCommands(prFiles))
-			if verr != nil {
-				return nil, verr
-			}
-			res.DeployCommands = detected
+			res.DeployCommands = DetectDeployCommandsForPaths(res.ChangedFiles)
 		}
 	}
 
@@ -333,14 +363,14 @@ func DeployMain(ctx context.Context, opts DeployMainOptions) (*DeployMainResult,
 
 	if !opts.SkipTests {
 		if err := runPinnedScript(ctx, canonRepo, DeployTestScript, stdout, stderr); err != nil {
-			return nil, err
+			return res, formatPostPullFailure(oldHead, newHead, res.Executed, res.DeployCommands, err)
 		}
 		res.TestsRan = true
 	}
 
-	for _, cmdStr := range res.DeployCommands {
+	for i, cmdStr := range res.DeployCommands {
 		if err := runPinnedScript(ctx, canonRepo, cmdStr, stdout, stderr); err != nil {
-			return nil, err
+			return res, formatPostPullFailure(oldHead, newHead, res.Executed, res.DeployCommands[i:], err)
 		}
 		res.Executed = append(res.Executed, cmdStr)
 	}
