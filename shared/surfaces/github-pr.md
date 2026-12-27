@@ -21,6 +21,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
   - No `diff_scope` tags (`in-diff`, `adjacent`, `pre-existing`).
   - No raw schema labels (`Claim:`, `Evidence:`, `Impact:`, `Suggested fix:`).
 - Lead with the concrete issue or question, explain why it matters concisely, and suggest a specific fix (or GitHub `suggestion` block) in plain prose.
+- Aim for **3 tight sentences** per inline comment (issue → why it matters → specific fix/suggestion); split multi-paragraph explorations or hypothetical alternatives unless strictly needed to decide.
 - Keep `F#` finding IDs strictly in the local Step 3 dry-run preview shown to the user—never inside posted `comments[].body` or `body`.
 
 ## Step 1: Resolve Parameters & Preflight PR State
@@ -50,12 +51,10 @@ Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / 
 ## Step 3: Present Dry-Run Preview (When Required)
 
 When confirmation is still needed (ambiguous scope, stale `headRefOid`, or unexpected verdict downgrade), show the user:
-- **PR:** `<url>` (`{owner}/{repo}#<N>`)
-- **Commit (`commit_id`):** `<headRefOid>`
+- **PR:** `<url>` (`{owner}/{repo}#<N>` @ short 7-char `<headRefOid>`)
 - **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE>`
-- **Inline comments (`comments[]`):** list each `F# -> path:line (side: RIGHT)` with its comment text *(the `F#` mapping is for local preview only and must not appear in `comments[].body`)*
-- **Body-only findings:** list `F#` IDs included in `body` *(local preview mapping only — do not include `F#` IDs in `body`)*
-- **Exact top-level `body`:** verbatim Markdown
+- **Findings (`comments[]` & body):** 1-line list of `F# -> path:line — <concise title>` *(local preview only; `F#` is omitted from posted GitHub text)*
+- **Verbatim payload:** Put the exact `body` and inline `comments[].body` inline when scope is ambiguous or the verdict is downgraded; otherwise collapse inside `<details><summary>Full comment text</summary>` (with blank lines inside the block) so the preview stays scannable.
 
 On Antigravity, set the conversation lifecycle prefix to `✋` (`--state approval`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before ending the turn (non-fatal; no-op on `agy` TUI/CLI).
 
