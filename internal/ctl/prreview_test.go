@@ -1492,8 +1492,8 @@ func TestRunPRReviewGateSkipsConflictedPR(t *testing.T) {
 	if !strings.Contains(stdout.String(), "PR #40 has merge conflicts") || !strings.Contains(stdout.String(), "selected PR #42") {
 		t.Fatalf("expected PR #40 skipped and PR #42 selected, got %q", stdout.String())
 	}
-	if !reflect.DeepEqual(gh.addedLabels[40], []string{DefaultLabelNeedsHumanReview}) {
-		t.Fatalf("expected needs-human-review label on PR #40, got %v", gh.addedLabels[40])
+	if len(gh.addedLabels[40]) != 0 {
+		t.Fatalf("expected no needs-human-review label on conflicted PR #40, got %v", gh.addedLabels[40])
 	}
 }
 
