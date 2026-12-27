@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -122,6 +123,7 @@ func SendAgentMessage(ctx context.Context, repoDir, agentAPIBin, model, convID, 
 // PollOptions configures PollWatches execution.
 type PollOptions struct {
 	WatchesPath           string
+	ReviewsPath           string
 	RepoDir               string
 	StateDir              string
 	AgentMarker           string
@@ -158,6 +160,16 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	if !exists || len(wf.Watches) == 0 {
 		fmt.Fprintln(stdout, "pr-watch: no watched PRs; skipping.")
 		return nil
+	}
+
+	var reviewsByPR map[string]*ReviewEntry
+	if strings.TrimSpace(opts.ReviewsPath) != "" {
+		rf, _, err := LoadReviews(opts.ReviewsPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "warn: pr-watch: load reviews %s: %v\n", opts.ReviewsPath, err)
+		} else {
+			reviewsByPR = rf.Reviews
+		}
 	}
 
 	gh, err := opts.GitHubFactory(ctx)
@@ -424,7 +436,10 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		// Exception: wake once per head SHA for unreviewed conflicted PRs with
 		// no feedback yet so pr-review-gate and pr-watch do not deadlock.
 		headSHA := strings.TrimSpace(prInfo.Head.SHA)
+		reviewEntry := reviewsByPR[strconv.Itoa(w.PR)]
+		hasArtifactReview := reviewEntry != nil && (reviewEntry.IsCompleted() || reviewEntry.Round > 1)
 		hasNoFeedbackYet := !hasTrustedFeedback &&
+			!hasArtifactReview &&
 			len(nextPending) == 0 &&
 			len(w.PendingReviewIDs) == 0
 		unreviewedConflict := prInfo.HasMergeConflicts() &&
