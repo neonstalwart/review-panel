@@ -1495,6 +1495,69 @@ func TestRunPRReviewGateSkipsConflictedPR(t *testing.T) {
 	if len(gh.addedLabels[40]) != 0 {
 		t.Fatalf("expected no needs-human-review label on conflicted PR #40, got %v", gh.addedLabels[40])
 	}
+
+	t.Run("active conversation skipped before GetPullRequest conflict check", func(t *testing.T) {
+		subDir := t.TempDir()
+		subReviewsPath := filepath.Join(subDir, ".review-panel", "pr-reviews.json")
+		if err := SaveReviewsAtomic(subReviewsPath, &ReviewsFile{
+			Reviews: map[string]*ReviewEntry{
+				"40": {
+					PR:             40,
+					HeadSHA:        "old0000",
+					ConversationID: "40404040-4040-4040-4040-404040404040",
+					Round:          1,
+					Status:         ReviewStatusCompleted,
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var gotPRs []int
+		subGH := &fakePRReviewGH{
+			openPRs: gh.openPRs,
+			prsByNum: map[int]*PullRequestInfo{
+				40: {Number: 40, State: "open", Mergeable: &mergeableFalse, MergeableState: "dirty"},
+				42: {Number: 42, State: "open", Mergeable: &mergeableTrue, MergeableState: "clean"},
+			},
+			onGetPR: func(prNum int) {
+				gotPRs = append(gotPRs, prNum)
+			},
+		}
+
+		var subStdout bytes.Buffer
+		_, subLaunch, err := RunPRReviewGate(context.Background(), PRReviewGateOptions{
+			ReviewsPath:   subReviewsPath,
+			RepoDir:       subDir,
+			StateDir:      ".review-panel",
+			RepoOwner:     "owner",
+			Mode:          "artifact",
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return subGH, nil },
+			CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+			InspectConversation: func(_ context.Context, convID string) (*ConversationInfo, error) {
+				if convID == "40404040-4040-4040-4040-404040404040" {
+					return &ConversationInfo{
+						State: ConversationState{RunState: "RUN_STATE_RUNNING"},
+					}, nil
+				}
+				return nil, errors.New("unexpected conversation ID")
+			},
+			CleanupWT: func(context.Context, string, int, io.Writer) {},
+			CmdArgs:   []string{"agentapi", "new-conversation", "--", "go"},
+			Stdout:    &subStdout,
+		})
+		if err != nil || !subLaunch {
+			t.Fatalf("RunPRReviewGate = (shouldLaunch=%v, err=%v)", subLaunch, err)
+		}
+		for _, n := range gotPRs {
+			if n == 40 {
+				t.Fatalf("expected GetPullRequest not called for active PR #40, got calls=%v", gotPRs)
+			}
+		}
+		if !strings.Contains(subStdout.String(), "is RUN_STATE_RUNNING; skipping") || !strings.Contains(subStdout.String(), "selected PR #42") {
+			t.Fatalf("expected PR #40 skipped as running and PR #42 selected, got %q", subStdout.String())
+		}
+	})
 }
 
 func TestRunPRReviewGateBatchThrottlesOnlyRound1(t *testing.T) {

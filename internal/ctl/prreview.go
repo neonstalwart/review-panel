@@ -593,8 +593,10 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
 		// individual PR before dispatching review quota onto a conflicted branch.
 		// Checked after InspectConversation so active/clarify conversations are
-		// skipped first, and without adding needs-human-review so pr-watch
-		// keeps routing real feedback/CI failures and MaxPendingReviews is unaffected.
+		// skipped first, and intentionally left label-free: pr-watch keeps routing
+		// real feedback/CI failures, MaxPendingReviews is unaffected, and stalled
+		// unreviewed conflicted PRs wait for real feedback or manual intervention
+		// rather than burning automatic rebase quota.
 		if detail, err := s.gh.GetPullRequest(ctx, pr.Number); err != nil {
 			if s.handleError(pr.Number, "fetch PR mergeability", err) {
 				return nil, deferredRound1, fmt.Errorf("fetch PR #%d mergeability: %w", pr.Number, err)

@@ -401,7 +401,9 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		newFailure := failedKey != "" && failedKey != w.LastFailedCheckKey
 
 		// Do not wake workers for merge conflicts alone; every feedback/check
-		// wakeup already rebases onto origin/main in step 2.
+		// wakeup already rebases onto origin/main in step 2. Stalled unreviewed
+		// conflicted PRs intentionally wait for real feedback/CI or manual
+		// intervention rather than burning automatic rebase-only quota.
 		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
 			if newICMax != w.LastIssueCommentID ||
 				newRVMax != w.LastReviewID ||
