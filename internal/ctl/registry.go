@@ -417,11 +417,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 
 	ghRepo := strings.TrimSpace(pc.GitHubRepo)
 	if ghRepo != "" {
-		owner, repo, ok := strings.Cut(ghRepo, "/")
-		if !ok || strings.Contains(repo, "/") {
-			return nil, fmt.Errorf("project %q: invalid github_repo %q (expected owner/repo)", projectName, ghRepo)
-		}
-		if err := ValidateGitHubRepoSlug(owner, repo); err != nil {
+		if _, _, err := ParseGitHubRepoSlug(ghRepo); err != nil {
 			return nil, fmt.Errorf("project %q: invalid github_repo %q: %w", projectName, ghRepo, err)
 		}
 	}

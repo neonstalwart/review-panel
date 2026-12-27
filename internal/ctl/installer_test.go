@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -512,8 +514,8 @@ func TestRequiredLabelsAndInstallLabelPreflight(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InstallProject(missing labels, dry-run) unexpected err: %v", err)
 	}
-	if !strings.Contains(stderr.String(), `missing required GitHub label(s): agent:needs-human, needs-human-review`) {
-		t.Fatalf("expected missing label warning on stderr, got %q", stderr.String())
+	if !strings.Contains(stderr.String(), `missing required GitHub label(s): agent:needs-human, needs-human-review (create via: /opt/homebrew/bin/gh label create "<label>" --repo owner/demo --force)`) {
+		t.Fatalf("expected missing label warning with --repo on stderr, got %q", stderr.String())
 	}
 	if strings.Contains(stdout.String(), "missing required GitHub label") {
 		t.Fatalf("expected label warning only on stderr, got stdout=%q", stdout.String())
@@ -590,5 +592,96 @@ func TestRequiredLabelsAndInstallLabelPreflight(t *testing.T) {
 	if !strings.Contains(stderr.String(), `project "alpha": missing required GitHub label(s):`) ||
 		!strings.Contains(stderr.String(), `project "beta": missing required GitHub label(s):`) {
 		t.Fatalf("expected missing label warnings for both projects, got stderr=%q", stderr.String())
+	}
+
+	// Caller context cancellation is forwarded to LabelChecker.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stderr.Reset()
+	var sawCanceled bool
+	if _, err := InstallProject(InstallOptions{
+		Context:     canceledCtx,
+		Project:     workerOnly,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binSrc,
+		DryRun:      true,
+		LabelChecker: func(ctx context.Context, _ *ResolvedProject) ([]string, error) {
+			sawCanceled = errors.Is(ctx.Err(), context.Canceled)
+			return nil, ctx.Err()
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("InstallProject(canceled ctx) should be non-fatal, got err: %v", err)
+	}
+	if !sawCanceled {
+		t.Fatal("expected canceled caller context to be forwarded to LabelChecker")
+	}
+}
+
+func TestListProjectGitHubLabelsUsesRepoSlugAndGitOrigin(t *testing.T) {
+	t.Setenv("TEST_LABEL_TOKEN", "tok-test")
+	t.Setenv("GITHUB_REPOSITORY", "ambient/wrong-repo")
+
+	// Create a local git repo with origin pointing to gitowner/gitrepo.
+	repoDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", repoDir},
+		{"-C", repoDir, "remote", "add", "origin", "https://github.com/gitowner/gitrepo.git"},
+	} {
+		cmd := exec.Command("git", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	const baseURL = "http://github.test"
+	var requestedPaths []string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer tok-test" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name":"agent:approved"},{"name":"needs-human-review"}]`))
+	})
+	httpClient := newTestHTTPClient(handler)
+
+	// Explicit GitHubRepo overrides ambient GITHUB_REPOSITORY and git origin.
+	projExplicit := &ResolvedProject{
+		Name:       "explicit",
+		RepoDir:    repoDir,
+		GitHubRepo: "cfgowner/cfgrepo",
+		Identities: IdentitiesConfig{Builder: GitHubIdentityConfig{TokenEnv: "TEST_LABEL_TOKEN"}},
+	}
+	labels, err := listProjectGitHubLabelsWithClient(context.Background(), projExplicit, baseURL, httpClient)
+	if err != nil {
+		t.Fatalf("listProjectGitHubLabelsWithClient(explicit): %v", err)
+	}
+	if !reflect.DeepEqual(labels, []string{"agent:approved", "needs-human-review"}) {
+		t.Fatalf("unexpected labels: %v", labels)
+	}
+	if len(requestedPaths) != 1 || requestedPaths[0] != "/repos/cfgowner/cfgrepo/labels" {
+		t.Fatalf("unexpected explicit request paths: %v", requestedPaths)
+	}
+
+	// Empty GitHubRepo ignores ambient GITHUB_REPOSITORY and uses git origin remote.
+	requestedPaths = nil
+	projGit := &ResolvedProject{
+		Name:    "from-git",
+		RepoDir: repoDir,
+		Identities: IdentitiesConfig{
+			Builder: GitHubIdentityConfig{TokenEnv: "TEST_LABEL_TOKEN"},
+		},
+	}
+	labels, err = listProjectGitHubLabelsWithClient(context.Background(), projGit, baseURL, httpClient)
+	if err != nil {
+		t.Fatalf("listProjectGitHubLabelsWithClient(git origin): %v", err)
+	}
+	if !reflect.DeepEqual(labels, []string{"agent:approved", "needs-human-review"}) {
+		t.Fatalf("unexpected labels from git origin: %v", labels)
+	}
+	if len(requestedPaths) != 1 || requestedPaths[0] != "/repos/gitowner/gitrepo/labels" {
+		t.Fatalf("expected git origin path /repos/gitowner/gitrepo/labels, got %v", requestedPaths)
 	}
 }

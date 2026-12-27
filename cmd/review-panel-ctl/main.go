@@ -49,9 +49,9 @@ func main() {
 	case "fleet":
 		err = runFleetCmd(ctx, os.Args[2:])
 	case "install":
-		err = runInstallCmd(os.Args[2:])
+		err = runInstallCmd(ctx, os.Args[2:])
 	case "install-all":
-		err = runInstallAllCmd(os.Args[2:])
+		err = runInstallAllCmd(ctx, os.Args[2:])
 	case "uninstall":
 		err = runUninstallCmd(os.Args[2:])
 	case "project":

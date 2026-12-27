@@ -555,19 +555,22 @@ func ParseGitHubRemoteURL(rawURL string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-// ResolveRepoSlug resolves the GitHub owner/repo from GITHUB_REPOSITORY or origin remote.
-func ResolveRepoSlug(ctx context.Context, repoDir string) (string, string, error) {
-	if slug := strings.TrimSpace(os.Getenv("GITHUB_REPOSITORY")); slug != "" {
-		parts := strings.Split(slug, "/")
-		if len(parts) != 2 {
-			return "", "", fmt.Errorf("invalid GITHUB_REPOSITORY=%q", slug)
-		}
-		if err := ValidateGitHubRepoSlug(parts[0], parts[1]); err != nil {
-			return "", "", fmt.Errorf("invalid GITHUB_REPOSITORY=%q: %w", slug, err)
-		}
-		return parts[0], parts[1], nil
+// ParseGitHubRepoSlug splits and validates an "owner/repo" GitHub repository slug.
+func ParseGitHubRepoSlug(slug string) (string, string, error) {
+	s := strings.TrimSpace(slug)
+	owner, repo, ok := strings.Cut(s, "/")
+	if !ok || strings.Contains(repo, "/") {
+		return "", "", fmt.Errorf("invalid GitHub repository slug %q (expected owner/repo)", slug)
 	}
+	if err := ValidateGitHubRepoSlug(owner, repo); err != nil {
+		return "", "", fmt.Errorf("invalid GitHub repository slug %q: %w", slug, err)
+	}
+	return owner, repo, nil
+}
 
+// ResolveRepoSlugFromGit resolves owner/repo strictly from repoDir's git origin remote,
+// ignoring ambient GITHUB_REPOSITORY so multi-project operations stay isolated.
+func ResolveRepoSlugFromGit(ctx context.Context, repoDir string) (string, string, error) {
 	subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -583,4 +586,12 @@ func ResolveRepoSlug(ctx context.Context, repoDir string) (string, string, error
 		return "", "", fmt.Errorf("git remote get-url origin: %w", err)
 	}
 	return ParseGitHubRemoteURL(string(out))
+}
+
+// ResolveRepoSlug resolves the GitHub owner/repo from GITHUB_REPOSITORY or origin remote.
+func ResolveRepoSlug(ctx context.Context, repoDir string) (string, string, error) {
+	if slug := strings.TrimSpace(os.Getenv("GITHUB_REPOSITORY")); slug != "" {
+		return ParseGitHubRepoSlug(slug)
+	}
+	return ResolveRepoSlugFromGit(ctx, repoDir)
 }
