@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -553,28 +554,20 @@ func CheckProjectLabels(ctx context.Context, p *ResolvedProject, listLabels Labe
 	return missing, nil
 }
 
-// ListProjectGitHubLabels resolves the project's GitHub repository slug and credentials,
-// then lists all labels configured on the repository.
-func ListProjectGitHubLabels(ctx context.Context, p *ResolvedProject) ([]string, error) {
+func resolveProjectGitHubSlug(ctx context.Context, p *ResolvedProject) (string, string, error) {
+	if slug := strings.TrimSpace(p.GitHubRepo); slug != "" {
+		return ParseGitHubRepoSlug(slug)
+	}
+	return ResolveRepoSlugFromGit(ctx, p.RepoDir)
+}
+
+func listProjectGitHubLabelsWithClient(ctx context.Context, p *ResolvedProject, baseURL string, httpClient *http.Client) ([]string, error) {
 	if p == nil {
 		return nil, errors.New("project is required")
 	}
-	var owner, repo string
-	if slug := strings.TrimSpace(p.GitHubRepo); slug != "" {
-		parts := strings.Split(slug, "/")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid github_repo %q", slug)
-		}
-		if err := ValidateGitHubRepoSlug(parts[0], parts[1]); err != nil {
-			return nil, fmt.Errorf("invalid github_repo %q: %w", slug, err)
-		}
-		owner, repo = parts[0], parts[1]
-	} else {
-		var err error
-		owner, repo, err = ResolveRepoSlug(ctx, p.RepoDir)
-		if err != nil {
-			return nil, err
-		}
+	owner, repo, err := resolveProjectGitHubSlug(ctx, p)
+	if err != nil {
+		return nil, err
 	}
 	identity := p.Identities.Builder
 	if !identity.IsAppConfigured() && strings.TrimSpace(identity.TokenEnv) == "" {
@@ -588,9 +581,11 @@ func ListProjectGitHubLabels(ctx context.Context, p *ResolvedProject) ([]string,
 		return nil, err
 	}
 	client := &GitHubClient{
-		Owner: owner,
-		Repo:  repo,
-		Token: creds.Token,
+		BaseURL:    baseURL,
+		Owner:      owner,
+		Repo:       repo,
+		Token:      creds.Token,
+		HTTPClient: httpClient,
 	}
 	labels, err := client.ListRepoLabels(ctx)
 	if err != nil {
@@ -603,8 +598,15 @@ func ListProjectGitHubLabels(ctx context.Context, p *ResolvedProject) ([]string,
 	return names, nil
 }
 
+// ListProjectGitHubLabels resolves the project's GitHub repository slug and credentials,
+// then lists all labels configured on the repository.
+func ListProjectGitHubLabels(ctx context.Context, p *ResolvedProject) ([]string, error) {
+	return listProjectGitHubLabelsWithClient(ctx, p, "", nil)
+}
+
 // InstallOptions configures InstallProject.
 type InstallOptions struct {
+	Context      context.Context
 	Project      *ResolvedProject
 	SidecarsDir  string
 	BinaryPath   string
@@ -649,17 +651,28 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		fmt.Fprintf(stderr, "warn: project %q: %s\n", opts.Project.Name, warn)
 	}
 	if opts.LabelChecker != nil {
-		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		parentCtx := opts.Context
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		checkCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		missing, err := CheckProjectLabels(checkCtx, opts.Project, opts.LabelChecker)
-		cancel()
 		if err != nil {
+			cancel()
 			fmt.Fprintf(stderr, "warn: project %q: skipping GitHub label check (%v)\n", opts.Project.Name, err)
 		} else if len(missing) > 0 {
 			ghBin := opts.Project.GHBin
 			if strings.TrimSpace(ghBin) == "" {
 				ghBin = DefaultGHBin
 			}
-			fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\" --force)\n", opts.Project.Name, strings.Join(missing, ", "), ghBin)
+			repoArg := ""
+			if owner, repo, serr := resolveProjectGitHubSlug(checkCtx, opts.Project); serr == nil {
+				repoArg = fmt.Sprintf(" --repo %s/%s", owner, repo)
+			}
+			cancel()
+			fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\"%s --force)\n", opts.Project.Name, strings.Join(missing, ", "), ghBin, repoArg)
+		} else {
+			cancel()
 		}
 	}
 
@@ -744,6 +757,7 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 
 // InstallAllOptions configures InstallAllProjects.
 type InstallAllOptions struct {
+	Context      context.Context
 	Registry     *ProjectRegistry
 	HomeDir      string
 	SidecarsDir  string
@@ -772,6 +786,7 @@ func InstallAllProjects(opts InstallAllOptions) ([]InstalledSidecar, error) {
 	var all []InstalledSidecar
 	for _, proj := range resolved {
 		installed, err := InstallProject(InstallOptions{
+			Context:      opts.Context,
 			Project:      proj,
 			SidecarsDir:  opts.SidecarsDir,
 			BinaryPath:   opts.BinaryPath,

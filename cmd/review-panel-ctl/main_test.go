@@ -135,15 +135,15 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	}
 
 	// install --dry-run does not create sidecarsDir.
-	if out, err := run("install", "--project", "demo", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(out, "DRY_RUN:") {
-		t.Fatalf("install --dry-run = (%q, %v)", out, err)
+	if out, err := run("install", "--project", "demo", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--dry-run", "--skip-label-check"); err != nil || !strings.Contains(out, "DRY_RUN:") || strings.Contains(out, "label check") {
+		t.Fatalf("install --dry-run --skip-label-check = (%q, %v)", out, err)
 	}
 	if _, err := os.Stat(sidecarsDir); !os.IsNotExist(err) {
 		t.Fatal("install --dry-run must not write sidecarsDir")
 	}
 
 	// install-all installs both projects.
-	if out, err := run("install-all", "--registry", regPath, "--sidecars-dir", sidecarsDir); err != nil ||
+	if out, err := run("install-all", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--skip-label-check"); err != nil ||
 		!strings.Contains(out, "Installed demo-pr-reviewer") || !strings.Contains(out, "Installed shows-pr-reviewer") {
 		t.Fatalf("install-all = (%q, %v)", out, err)
 	}
@@ -334,10 +334,10 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	if out, errOut, err := runSplit(nil, bin, "project", "validate", "--registry", draftRegPath); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
 		t.Fatalf("expected stderr deprecation warning on project validate, got stdout=%q stderr=%q err=%v", out, errOut, err)
 	}
-	if out, errOut, err := runSplit(nil, bin, "install", "--project", "legacy", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+	if out, errOut, err := runSplit(nil, bin, "install", "--project", "legacy", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run", "--skip-label-check"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
 		t.Fatalf("expected stderr deprecation warning on install --dry-run, got stdout=%q stderr=%q err=%v", out, errOut, err)
 	}
-	if out, errOut, err := runSplit(nil, bin, "install-all", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
+	if out, errOut, err := runSplit(nil, bin, "install-all", "--registry", draftRegPath, "--sidecars-dir", sidecarsDir, "--dry-run", "--skip-label-check"); err != nil || !strings.Contains(errOut, "PR_REVIEW_MODE=draft is deprecated") || strings.Contains(out, "deprecated") {
 		t.Fatalf("expected stderr deprecation warning on install-all --dry-run, got stdout=%q stderr=%q err=%v", out, errOut, err)
 	}
 
@@ -493,9 +493,17 @@ func newInstallAutomationRunner(t *testing.T, tmp, bin string) func(regFile, sid
 		t.Fatal(err)
 	}
 
+	fakeGH := filepath.Join(tmp, "fake-gh")
+	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\necho 'no gh auth' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	var baseEnv []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "PROJECT_NAME=") {
+		if strings.HasPrefix(kv, "PROJECT_NAME=") ||
+			strings.HasPrefix(kv, "GITHUB_TOKEN=") ||
+			strings.HasPrefix(kv, "GH_TOKEN=") ||
+			strings.HasPrefix(kv, "GH_BIN=") {
 			continue
 		}
 		baseEnv = append(baseEnv, kv)
@@ -511,6 +519,7 @@ func newInstallAutomationRunner(t *testing.T, tmp, bin string) func(regFile, sid
 			"SIDECARS_DIR="+sidecarsDir,
 			"ENV_FILE="+filepath.Join(tmp, "missing.env"),
 			"GO_BIN="+fakeGo,
+			"GH_BIN="+fakeGH,
 			"GITHUB_REPOSITORY=owner/demo",
 		)
 		cmd.Env = append(cmd.Env, extraEnv...)
@@ -548,9 +557,17 @@ func TestInstallAutomationScriptProjectSelection(t *testing.T) {
 		}
 	}
 
+	fakeGH := filepath.Join(tmp, "fake-gh")
+	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\necho 'no gh auth' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	regPath := filepath.Join(tmp, "projects.json")
 	regJSON := `{
   "version": 1,
+  "defaults": {
+    "gh_bin": ` + strconv.Quote(fakeGH) + `
+  },
   "projects": {
     "alpha": {
       "repo_dir": ` + strconv.Quote(alphaRepo) + `,

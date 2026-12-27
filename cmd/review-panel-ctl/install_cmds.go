@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,7 +24,7 @@ func resolveInstallBinary(binFlag string) (string, error) {
 	return exePath, nil
 }
 
-func runInstallCmd(args []string) error {
+func runInstallCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	projectFlag := fs.String("project", "", "Project name in registry")
 	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/review-panel-ctl/projects.json, falling back to ~/.config/autoworker/projects.json)")
@@ -73,6 +74,7 @@ func runInstallCmd(args []string) error {
 		labelChecker = ctl.ListProjectGitHubLabels
 	}
 	_, err = ctl.InstallProject(ctl.InstallOptions{
+		Context:      ctx,
 		Project:      proj,
 		SidecarsDir:  sidecarsDir,
 		BinaryPath:   binPath,
@@ -84,7 +86,7 @@ func runInstallCmd(args []string) error {
 	return err
 }
 
-func runInstallAllCmd(args []string) error {
+func runInstallAllCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("install-all", flag.ContinueOnError)
 	registryFlag := fs.String("registry", "", "Path to projects.json registry (defaults to ~/.config/review-panel-ctl/projects.json, falling back to ~/.config/autoworker/projects.json)")
 	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars destination root (defaults to ~/.gemini/config/sidecars)")
@@ -125,6 +127,7 @@ func runInstallAllCmd(args []string) error {
 		labelChecker = ctl.ListProjectGitHubLabels
 	}
 	_, err = ctl.InstallAllProjects(ctl.InstallAllOptions{
+		Context:      ctx,
 		Registry:     reg,
 		HomeDir:      homeDir,
 		SidecarsDir:  sidecarsDir,

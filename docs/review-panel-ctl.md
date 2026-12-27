@@ -178,8 +178,8 @@ go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 
 ./bin/review-panel-ctl project list [--registry <path>] [--json]
 ./bin/review-panel-ctl project validate [--project <name>] [--registry <path>]
-./bin/review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]
-./bin/review-panel-ctl install-all [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]
+./bin/review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run] [--skip-label-check]
+./bin/review-panel-ctl install-all [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run] [--skip-label-check]
 ./bin/review-panel-ctl uninstall --project <name> [--sidecars-dir <dir>] [--dry-run]
 
 ./bin/review-panel-ctl fleet status --project <name> [--no-ls] [--json]
