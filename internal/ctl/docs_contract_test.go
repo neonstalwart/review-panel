@@ -298,7 +298,35 @@ func TestVerdictTaxonomyContract(t *testing.T) {
 		}
 	}
 	ghPR := readRepoFile(t, "shared/surfaces/github-pr.md")
-	if !strings.Contains(ghPR, "Never combine `APPROVE` with findings or inline comments") {
-		t.Errorf("shared/surfaces/github-pr.md missing APPROVE finding rule")
+	for _, tok := range []string{
+		"Never combine `APPROVE` with findings or inline comments",
+		"`REQUEST_CHANGES`: strictly for merge-blocking `Critical` / `High` defects",
+		"`2+` high-confidence `in-diff` `high` findings",
+		"`COMMENT` (default):",
+		"`APPROVE`: only when the panel is complete and zero unresolved findings or inline comments are attached",
+	} {
+		if !strings.Contains(ghPR, tok) {
+			t.Errorf("shared/surfaces/github-pr.md missing %q", tok)
+		}
+	}
+	reviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
+	reviewerLow := strings.ToLower(reviewerSkill)
+	for _, banned := range []string{"approve with nits", "approve with reservations"} {
+		if strings.Contains(reviewerLow, banned) {
+			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md contains banned phrase %q", banned)
+		}
+	}
+	for _, tok := range []string{
+		"### Verdict Selection Criteria",
+		"`request-changes` (`REQUEST_CHANGES`):",
+		"merge-blocking `Critical` / `High` defects",
+		"`2+` high-confidence `in-diff` `high` findings",
+		"`comment` (`COMMENT`):",
+		"`approve` (`APPROVE`):",
+		"zero inline comments are attached",
+	} {
+		if !strings.Contains(reviewerSkill, tok) {
+			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md missing %q", tok)
+		}
 	}
 }
