@@ -479,6 +479,12 @@ func (c *GitHubClient) ListOpenPullRequests(ctx context.Context) ([]PullRequestI
 	return getPaginated[PullRequestInfo](ctx, c, u)
 }
 
+// ListRepoLabels lists all labels configured in the repository.
+func (c *GitHubClient) ListRepoLabels(ctx context.Context) ([]Label, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/labels?per_page=100", c.baseURL(), c.Owner, c.Repo)
+	return getPaginated[Label](ctx, c, u)
+}
+
 // AddLabels adds labels to an issue or pull request via POST /issues/{num}/labels.
 func (c *GitHubClient) AddLabels(ctx context.Context, issueNum int, labels []string) error {
 	if len(labels) == 0 {

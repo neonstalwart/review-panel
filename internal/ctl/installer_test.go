@@ -2,9 +2,12 @@ package ctl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -65,6 +68,8 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	}
 	for _, tok := range []string{
 		"skip `agent:in-progress` / `agent:pr-ready` / `agent:needs-human`",
+		"Always use single-quoted `--body` or `--body-file` for `gh pr create`, `gh pr comment`, and `gh issue comment`",
+		"never use `$(...)`, heredocs, or unescaped backticks inside double-quoted `--body`",
 		"do NOT close it",
 		"remove `agent:in-progress` and `agent:approved` first, then add `agent:needs-human` in a separate call",
 		"set conversation lifecycle to `waiting` as a standalone final tool call via `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto`",
@@ -415,5 +420,175 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	removedLegacy, err := UninstallProject(legacyOnlyDir, proj.Name, false, nil)
 	if err != nil || len(removedLegacy) != 1 {
 		t.Fatalf("UninstallProject(legacy) = (%v, %v), want 1 removed", removedLegacy, err)
+	}
+}
+
+func TestRequiredLabelsAndInstallLabelPreflight(t *testing.T) {
+	baseProj := func() *ResolvedProject {
+		return &ResolvedProject{
+			Name:                 "demo",
+			RepoDir:              t.TempDir(),
+			GitHubRepo:           "owner/demo",
+			AllowedAuthors:       []string{"owner"},
+			CronTZ:               DefaultCronTZ,
+			GHBin:                DefaultGHBin,
+			MinQuota5H:           DefaultMinQuota5H,
+			MinQuotaWeekly:       DefaultMinQuotaWeekly,
+			MaxOpenAgentPRs:      DefaultMaxOpenAgentPRs,
+			MaxReviewRounds:      DefaultMaxReviewRounds,
+			MaxReviewAttempts:    2,
+			PRReviewMode:         DefaultReviewMode,
+			StateDir:             DefaultStateDir,
+			BranchPrefix:         DefaultBranchPrefix,
+			AgentMarker:          DefaultAgentMarker,
+			ReviewerMarkerPrefix: DefaultReviewerMarkerPrefix,
+			Labels:               LabelsConfig{}.WithDefaults(),
+			IssueWorker:          ResolvedRole{Enabled: true, Schedule: DefaultCronSchedule, Model: DefaultModel},
+			PRWatcher:            ResolvedRole{Enabled: false, Schedule: DefaultCronSchedule, Model: DefaultModel},
+			PRReviewer:           ResolvedRole{Enabled: false, Schedule: DefaultCronSchedule, Model: DefaultModel},
+		}
+	}
+
+	// RequiredLabels reflects enabled roles in stable, deduplicated order.
+	workerOnly := baseProj()
+	wantWorker := []string{"agent:approved", "agent:in-progress", "agent:pr-ready", "agent:needs-human", "needs-human-review"}
+	if got := RequiredLabels(workerOnly); !reflect.DeepEqual(got, wantWorker) {
+		t.Fatalf("RequiredLabels(workerOnly) = %v, want %v", got, wantWorker)
+	}
+
+	allEnabled := baseProj()
+	allEnabled.PRWatcher.Enabled = true
+	allEnabled.PRReviewer.Enabled = true
+	wantAll := []string{"agent:approved", "agent:in-progress", "agent:pr-ready", "agent:needs-human", "needs-human-review", "agent:review-in-progress"}
+	if got := RequiredLabels(allEnabled); !reflect.DeepEqual(got, wantAll) {
+		t.Fatalf("RequiredLabels(allEnabled) = %v, want %v", got, wantAll)
+	}
+
+	noneEnabled := baseProj()
+	noneEnabled.IssueWorker.Enabled = false
+	if got := RequiredLabels(noneEnabled); len(got) != 0 {
+		t.Fatalf("RequiredLabels(noneEnabled) = %v, want empty", got)
+	}
+
+	// CheckProjectLabels matches case-insensitively and returns missing labels in stable order.
+	missing, err := CheckProjectLabels(context.Background(), workerOnly, func(context.Context, *ResolvedProject) ([]string, error) {
+		return []string{"Agent:Approved", "agent:in-progress", "AGENT:PR-READY", "agent:needs-human", "needs-human-review"}, nil
+	})
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("CheckProjectLabels(all present) = (%v, %v), want empty/nil", missing, err)
+	}
+
+	missing, err = CheckProjectLabels(context.Background(), workerOnly, func(context.Context, *ResolvedProject) ([]string, error) {
+		return []string{"agent:approved", "agent:in-progress", "agent:pr-ready"}, nil
+	})
+	if err != nil || !reflect.DeepEqual(missing, []string{"agent:needs-human", "needs-human-review"}) {
+		t.Fatalf("CheckProjectLabels(partial) = (%v, %v), want [agent:needs-human needs-human-review]", missing, err)
+	}
+
+	if _, err := CheckProjectLabels(context.Background(), workerOnly, func(context.Context, *ResolvedProject) ([]string, error) {
+		return nil, errors.New("offline")
+	}); err == nil {
+		t.Fatal("CheckProjectLabels expected error when lister fails")
+	}
+
+	// InstallProject emits clear stderr warnings for missing labels without failing install (including dry-run).
+	binSrc := filepath.Join(t.TempDir(), "review-panel-ctl")
+	if err := os.WriteFile(binSrc, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecarsDir := filepath.Join(t.TempDir(), "sidecars")
+
+	var stdout, stderr bytes.Buffer
+	if _, err := InstallProject(InstallOptions{
+		Project:     workerOnly,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binSrc,
+		DryRun:      true,
+		LabelChecker: func(context.Context, *ResolvedProject) ([]string, error) {
+			return []string{"agent:approved", "agent:in-progress", "agent:pr-ready"}, nil
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("InstallProject(missing labels, dry-run) unexpected err: %v", err)
+	}
+	if !strings.Contains(stderr.String(), `missing required GitHub label(s): agent:needs-human, needs-human-review`) {
+		t.Fatalf("expected missing label warning on stderr, got %q", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "missing required GitHub label") {
+		t.Fatalf("expected label warning only on stderr, got stdout=%q", stdout.String())
+	}
+
+	// No label warning when all required labels are present.
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := InstallProject(InstallOptions{
+		Project:     workerOnly,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binSrc,
+		LabelChecker: func(context.Context, *ResolvedProject) ([]string, error) {
+			return wantWorker, nil
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("InstallProject(all labels present) unexpected err: %v", err)
+	}
+	if strings.Contains(stderr.String(), "label") {
+		t.Fatalf("expected no label warning when all labels exist, got stderr=%q", stderr.String())
+	}
+
+	// Network/auth failure during label check emits a non-fatal warning on stderr.
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := InstallProject(InstallOptions{
+		Project:     workerOnly,
+		SidecarsDir: sidecarsDir,
+		BinaryPath:  binSrc,
+		DryRun:      true,
+		LabelChecker: func(context.Context, *ResolvedProject) ([]string, error) {
+			return nil, errors.New("network unreachable")
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("InstallProject(label check error) should be non-fatal, got err: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "skipping GitHub label check (network unreachable)") {
+		t.Fatalf("expected skip warning on stderr, got %q", stderr.String())
+	}
+
+	// InstallAllProjects forwards LabelChecker to each resolved project.
+	stdout.Reset()
+	stderr.Reset()
+	reg := &ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"alpha": {RepoDir: t.TempDir(), GitHubRepo: "owner/alpha"},
+			"beta":  {RepoDir: t.TempDir(), GitHubRepo: "owner/beta"},
+		},
+	}
+	checked := make(map[string]bool)
+	if _, err := InstallAllProjects(InstallAllOptions{
+		Registry:    reg,
+		HomeDir:     t.TempDir(),
+		SidecarsDir: filepath.Join(t.TempDir(), "all-sidecars"),
+		BinaryPath:  binSrc,
+		DryRun:      true,
+		LabelChecker: func(_ context.Context, p *ResolvedProject) ([]string, error) {
+			checked[p.Name] = true
+			return []string{"agent:approved"}, nil
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("InstallAllProjects(label check) unexpected err: %v", err)
+	}
+	if !checked["alpha"] || !checked["beta"] {
+		t.Fatalf("expected LabelChecker invoked for alpha and beta, got %v", checked)
+	}
+	if !strings.Contains(stderr.String(), `project "alpha": missing required GitHub label(s):`) ||
+		!strings.Contains(stderr.String(), `project "beta": missing required GitHub label(s):`) {
+		t.Fatalf("expected missing label warnings for both projects, got stderr=%q", stderr.String())
 	}
 }
