@@ -52,7 +52,7 @@ Create these repository labels once if they do not exist yet:
    - Otherwise, invoke **`code-review`**.
 2. Inspect the PR diff (`/opt/homebrew/bin/gh pr diff <N>`), check statuses (`/opt/homebrew/bin/gh pr checks <N>`), and inspect files inside `<REPO_DIR>/.review-panel/review-worktrees/pr-<N>`.
 3. Run the selected `review-panel` workflow in **fast mode** (per-persona model mapping defined in `shared/orchestrator.md`), strictly read-only (no edits, no `git add`/`commit`/`push`, no `./scripts/test.sh`, no `./install.sh`, no `go test`/`go build`). If the review hits blocking/clarifying scope or intent ambiguity or produces unresolved `❓ Question` findings that require user input, finish writing `review-pr-<N>.md` and follow the `clarify` exit path in Section 4 and Section 5 (do not pause mid-workflow before cleanup/release).
-4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`), and concrete file/line findings linked directly to the reviewed commit blob on GitHub (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line) as the standard clickable context. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<REVIEW_PANEL_CTL_BIN> lifecycle`.
+4. Write the synthesized findings to the Antigravity artifact **`review-pr-<N>.md`**, including PR `#<N>`, `headRefOid`, review round `<k>/<MAX_REVIEW_ROUNDS>`, mode, verdict (`approve` / `comment` / `request-changes`, chosen strictly per **Verdict Selection Criteria** in Section 4 and `shared/orchestrator.md`), and concrete file/line findings linked directly to the reviewed commit blob on GitHub (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line) as the standard clickable context. When syncing any intermediate artifact status before Sections 4–5 complete, pass `--no-auto-archive` to `<REVIEW_PANEL_CTL_BIN> lifecycle`.
    - **Re-reviews in the same conversation (`round > 1`):** `pr-review-gate` delivers Round 2+ runs into the existing PR reviewer conversation via `agentapi send-message`. When `review-pr-<N>.md` already exists, update it **in place** (`iterate` semantics: increment `Rev`, verify prior findings against the new `headRefOid`, move resolved items to `Audit Trail → Closed & Deferred Findings`, check new changes for regressions, and refresh the verdict/risk banner and commit blob line links).
    - **Convergence check (`round > 1`):** Evaluate whether the PR is converging and record the assessment with a brief rationale in `review-pr-<N>.md`:
      - `progressing` — meaningful progress toward resolving findings.
@@ -61,6 +61,14 @@ Create these repository labels once if they do not exist yet:
      Pass this assessment to `pr-review-register` in Section 5 (`--progress` / `--progress-reason`).
 
 ## 4. Publish According to `PR_REVIEW_MODE`
+
+### Verdict Selection Criteria
+
+Apply the same verdict bar (aligned with `shared/orchestrator.md` and `shared/surfaces/github-pr.md`) to both `review-pr-<N>.md` and `pr-review-submit --verdict`:
+
+- **`request-changes` (`REQUEST_CHANGES`):** Use **strictly** for merge-blocking `Critical` / `High` defects — any unresolved `blocker` finding, or `2+` high-confidence `in-diff` `high` findings (security vulnerabilities, broken trust boundaries, data loss/corruption, correctness bugs, or broken contracts). Do **not** use `request-changes` for nits, polish, hardening suggestions, or non-blocking test-coverage gaps.
+- **`comment` (`COMMENT`):** Use for all remaining non-blocking unresolved findings (`1` `high`, `high` only in `adjacent`/`pre-existing` scope, `medium`, `low`, or `question` — including nits, polish, hardening suggestions, and non-blocking test-coverage suggestions), whenever a degraded panel prevents approval, or on self-authored PRs (where `pr-review-submit` downgrades `APPROVE`/`REQUEST_CHANGES` to `COMMENT`).
+- **`approve` (`APPROVE`):** Use **only** when the panel is complete, zero unresolved findings remain, and zero inline comments are attached (`pr-review-submit` rejects `--verdict approve` when inline comments are present).
 
 Do **not** create or re-sync `PENDING` draft reviews on GitHub—iterate on finding wording solely inside the local `review-pr-<N>.md` artifact with clickable commit blob line links (`https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>`, or `#L<line>` for a single line).
 

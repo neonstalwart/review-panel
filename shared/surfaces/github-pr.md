@@ -28,7 +28,11 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 1. Preflight `command -v gh` and `gh auth status`.
 2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
    - `REQUEST_CHANGES`, `COMMENT`, or `APPROVE`. Do not create `PENDING` draft reviews on GitHub for iteration—refine finding wording in the local review artifact (with clickable commit blob line links) before publishing directly. Note: GitHub rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` and note it in the dry-run preview.
-   - Default to `COMMENT` (or `REQUEST_CHANGES` if any approved finding is `blocker` and the PR is not self-authored) only when proposing the dry-run preview; `APPROVE` is only valid when zero findings/inline comments are attached. Let the user override before confirmation.
+   - **Verdict selection** (aligned with [orchestrator.md](../orchestrator.md)):
+     - `REQUEST_CHANGES`: strictly for merge-blocking `Critical` / `High` defects — any approved `blocker` finding, or `2+` high-confidence `in-diff` `high` findings (security, correctness, data-loss, or broken-contract bugs) when the PR is not self-authored. Do not use `REQUEST_CHANGES` for nits, polish, hardening suggestions, or non-blocking test-coverage gaps.
+     - `COMMENT` (default): for any other approved findings (`1` `high`, `high` only in `adjacent`/`pre-existing` scope, `medium`, `low`, or `question` — including nits, polish, hardening suggestions, and non-blocking suggestions), degraded panels, or self-authored PRs.
+     - `APPROVE`: only when the panel is complete and zero unresolved findings or inline comments are attached.
+     Propose the matching event in the dry-run preview and let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
    - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
    - `gh api user --jq .login` *(to detect self-authored PRs before selecting `event`)*
