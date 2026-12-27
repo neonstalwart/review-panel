@@ -20,7 +20,7 @@ Create these repository labels once if they do not exist yet:
 
 ## 1. Confirm Target PR & Config
 
-*Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<REVIEW_PANEL_CTL_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/review-panel-ctl`) for all mutations and non-fatal Antigravity conversation lifecycle prefix, `review-panel:auto` tagging, and `--archive-sweep` calls (`<REVIEW_PANEL_CTL_BIN> lifecycle ...`).*
+*Note: Always invoke `/opt/homebrew/bin/gh` (not bare `gh`), because `/opt/homebrew/bin` may not be on `PATH`. Use `<REVIEW_PANEL_CTL_BIN>` (`~/.gemini/config/sidecars/review-panel-pr-reviewer/review-panel-ctl`) for all mutations and non-fatal Antigravity conversation lifecycle prefix, `review-panel:auto` tagging, and `--archive-sweep` calls (`<REVIEW_PANEL_CTL_BIN> lifecycle ...`). If a `<REVIEW_PANEL_CTL_BIN> lifecycle` call is blocked by sandbox restrictions, retry that command alone outside the sandbox (e.g., `BypassSandbox: true` when supported) per `shared/conversation-lifecycle.md`.*
 
 1. Use the gate-selected target PR `#<N>`, `head`, `round`, `MAX_REVIEW_ROUNDS` (default `10`), and `PR_REVIEW_MODE` (`artifact` default | `auto`; `draft` is deprecated—do not create `PENDING` draft reviews) from the prompt.
 2. Inspect the live PR state before claiming:
@@ -40,7 +40,7 @@ Create these repository labels once if they do not exist yet:
    <REVIEW_PANEL_CTL_BIN> pr-review-checkout --repo <REPO_DIR> --pr <N> --head-sha <headRefOid>
    ```
 3. Always execute Section 5 cleanup steps independently before exiting, even if a later step fails or is aborted.
-4. Mark this automated review conversation running (`⏳`) and tagged `review-panel` + `review-panel:auto` (including flipping back from `💤` to `⏳` when Round 2+ begins; non-fatal if `ConversationService` is unavailable; if blocked by sandbox loopback restrictions, retry this command alone with `BypassSandbox: true` per `shared/conversation-lifecycle.md`):
+4. Mark this automated review conversation running (`⏳`) and tagged `review-panel` + `review-panel:auto` (including flipping back from `💤` to `⏳` when Round 2+ begins; non-fatal if `ConversationService` is unavailable):
    ```bash
    <REVIEW_PANEL_CTL_BIN> lifecycle --state running --origin auto
    ```
@@ -116,7 +116,7 @@ All automated GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-
    ```bash
    <REVIEW_PANEL_CTL_BIN> pr-review-release --repo <REPO_DIR> --pr <N>
    ```
-3. Sync final lifecycle state and sweep any other finished automated conversations (non-fatal; if blocked by sandbox loopback restrictions, retry this command alone with `BypassSandbox: true` per `shared/conversation-lifecycle.md`). **Always run `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call after all artifact edits (`write_file`/`edit_file`) complete — never in parallel with other tool calls** (parallel calls risk cancelling the lifecycle sync when sibling edits complete):
+3. Sync final lifecycle state and sweep any other finished automated conversations (non-fatal). **Always run `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call after all artifact edits (`write_file`/`edit_file`) complete — never in parallel with other tool calls** (parallel calls risk cancelling the lifecycle sync when sibling edits complete):
    ```bash
    <REVIEW_PANEL_CTL_BIN> lifecycle --state <clarify|caution|degraded|warning|waiting|approval|clean|done> --origin auto --archive-sweep
    ```
