@@ -389,6 +389,7 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 		"MIN_QUOTA_5H=0.80",
 		"MIN_QUOTA_WEEKLY=0.70",
 		"MAX_OPEN_AGENT_PRS=3",
+		"LABEL_NEEDS_HUMAN=custom:needs-human",
 		"MAX_PENDING_REVIEWS=2",
 		"PR_REVIEW_MODE=draft",
 		"BLACKOUT_ENABLED=0",
@@ -414,6 +415,7 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 				"MIN_QUOTA_5H":               "0.80",
 				"MIN_QUOTA_WEEKLY":           "0.70",
 				"MAX_OPEN_AGENT_PRS":         "3",
+				"LABEL_NEEDS_HUMAN":          "custom:needs-human",
 			},
 		},
 		{
@@ -447,6 +449,34 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 				t.Errorf("%s %s = %q, want %q", tc.role, k, got, want)
 			}
 		}
+	}
+}
+
+func TestConfiguredLabelsDefaultsAndOverride(t *testing.T) {
+	for _, k := range []string{
+		"LABEL_APPROVED",
+		"LABEL_IN_PROGRESS",
+		"LABEL_PR_READY",
+		"LABEL_NEEDS_HUMAN",
+		"LABEL_REVIEW_IN_PROGRESS",
+		"LABEL_NEEDS_HUMAN_REVIEW",
+	} {
+		t.Setenv(k, "")
+	}
+	got := configuredLabels()
+	if got.Approved != ctl.DefaultLabelApproved ||
+		got.InProgress != ctl.DefaultLabelInProgress ||
+		got.PRReady != ctl.DefaultLabelPRReady ||
+		got.NeedsHuman != ctl.DefaultLabelNeedsHuman ||
+		got.ReviewInProgress != ctl.DefaultLabelReviewInProgress ||
+		got.NeedsHumanReview != ctl.DefaultLabelNeedsHumanReview {
+		t.Fatalf("unexpected default configuredLabels(): %+v", got)
+	}
+
+	t.Setenv("LABEL_NEEDS_HUMAN", "custom:needs-human")
+	got = configuredLabels()
+	if got.NeedsHuman != "custom:needs-human" || got.NeedsHumanReview != ctl.DefaultLabelNeedsHumanReview {
+		t.Fatalf("unexpected overridden configuredLabels(): %+v", got)
 	}
 }
 

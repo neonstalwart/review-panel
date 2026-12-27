@@ -22,6 +22,8 @@ Precedence (highest to lowest):
 
 `<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
 
+Configurable `labels` fields default to: `approved` (`agent:approved`), `in_progress` (`agent:in-progress`), `pr_ready` (`agent:pr-ready`), `needs_human` (`agent:needs-human` — issue-worker no-op/blocked handoff, distinct from PR reviews), `review_in_progress` (`agent:review-in-progress`), and `needs_human_review` (`needs-human-review` — PR review round cap or stall escalation).
+
 Installed sidecars live under `~/.gemini/config/sidecars/<project>-<role>/` (`0700` directory) with a `review-panel-ctl` binary (`0755`), least-privilege `sidecar.json` (`0600`), sibling pinned `config.env` (`0600`, opened with `O_NOFOLLOW`), and `.review-panel-ctl-managed` ownership marker (`0600`). At runtime, pinned `config.env` overrides ambient environment values and rejects `--repo` mismatches.
 
 ### Migrating from `autoworker`

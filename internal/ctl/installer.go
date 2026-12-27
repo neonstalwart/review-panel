@@ -113,7 +113,7 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "   Verification command: `%s`.\n", p.VerifyCmd)
 	}
 	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`.\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
-	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>`, remove `%s` and `%s`, add `%s`, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
+	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>`, remove `%s` and `%s` first, then add `%s` in a separate call, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` as a standalone final tool call via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()
 }
