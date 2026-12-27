@@ -574,6 +574,29 @@ func TestRunLifecycleSyncAutoArchiveAndSweep(t *testing.T) {
 		t.Fatalf("no-auto-archive = (%+v, %v) updates=%v", res, err, updates)
 	}
 
+	// Omitted/unknown runState fails closed for inline self-archiving.
+	updates = nil
+	emptyRunStateClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			_, _ = w.Write([]byte(`{"metadata":{"tags":["review-panel","review-panel:auto"]},"annotations":{"title":"⏳ Review PR #42"},"state":{}}`))
+			return
+		}
+		updates = append(updates, string(raw))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	res, err = RunLifecycle(ctx, LifecycleOptions{
+		HTTPClient:     emptyRunStateClient,
+		LSAddr:         "127.0.0.1:4242",
+		CSRFToken:      "tok",
+		ConversationID: "conv-1",
+		States:         []string{"done"},
+		Origin:         "auto",
+	})
+	if err != nil || !res.Updated || res.Archived || len(updates) != 1 || strings.Contains(updates[0], `"archived"`) {
+		t.Fatalf("empty runState must not inline self-archive = (%+v, %v) updates=%v", res, err, updates)
+	}
+
 	// Bare title skips auto-archive and does not write a bare emoji title.
 	updates = nil
 	bareClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

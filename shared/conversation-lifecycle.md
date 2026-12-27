@@ -57,7 +57,7 @@ After publishing a `Comment` or `Request changes` review to GitHub (awaiting aut
 - **Protected (never auto-archived):**
   - `annotations.pinned: true` or `annotations.starred: true`
   - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `💤`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix
-  - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during `--archive-sweep`
+  - Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) during inline sync or `--archive-sweep`
   - All `"review-panel:manual"` and untagged conversations (never match by emoji or title alone)
 - **Archive sweep (`--archive-sweep`):** Paginates `ListConversations` (`pageSize: 100`, `includeArchived: false`, without a server-side `tags` filter so conversations tagged only in `annotations.tags` are discovered) and archives any idle, unpinned, unstarred `"review-panel:auto"` conversation in `✅` (`done`). Invoked both inline on lifecycle transitions and periodically by `review-panel-pr-reviewer` / `review-panel-ctl`.
 
