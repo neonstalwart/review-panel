@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -129,7 +130,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
 	inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
 
-	launchArgs, shouldLaunch, err := ctl.RunPRReviewGate(gateCtx, ctl.PRReviewGateOptions{
+	launches, err := ctl.RunPRReviewGateBatch(gateCtx, ctl.PRReviewGateOptions{
 		ReviewsPath:          reviewsPath,
 		RepoDir:              repoDir,
 		StateDir:             stateDir,
@@ -159,16 +160,36 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		Stderr:              os.Stderr,
 	})
 	cancel()
-	if err != nil && !shouldLaunch {
+	if err != nil && len(launches) == 0 {
 		return err
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %v\n", err)
 	}
-	if !shouldLaunch {
+	if len(launches) == 0 {
 		return nil
 	}
-	return execCommand(launchArgs)
+	if len(launches) == 1 {
+		return execCommand(launches[0])
+	}
+	var launchErrs []error
+	for i, args := range launches {
+		if len(args) == 0 {
+			continue
+		}
+		runCtx, runCancel := context.WithTimeout(ctx, 60*time.Second)
+		cmd := exec.CommandContext(runCtx, args[0], args[1:]...)
+		cmd.Dir = repoDir
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		runErr := cmd.Run()
+		runCancel()
+		if runErr != nil {
+			fmt.Fprintf(os.Stderr, "warn: pr-review-gate: launch %d/%d failed: %v\n", i+1, len(launches), runErr)
+			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d: %w", i+1, len(launches), runErr))
+		}
+	}
+	return errors.Join(launchErrs...)
 }
 
 func runPRReviewDeferBlackoutCmd(args []string) error {

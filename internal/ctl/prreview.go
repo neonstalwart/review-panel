@@ -485,11 +485,13 @@ func (s *prReviewGateState) labelNeedsHuman(ctx context.Context, prNum int, reas
 	return nil
 }
 
-func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFile, openPRs []PullRequestInfo, skipRound1 bool) (*SelectedPR, bool, error) {
+func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFile, openPRs []PullRequestInfo, skipRound1 bool, batch bool) ([]*SelectedPR, bool, error) {
 	candidates := make([]PullRequestInfo, len(openPRs))
 	copy(candidates, openPRs)
 	sortPRsOldestFirst(candidates)
 
+	var reReviews []*SelectedPR
+	var round1 *SelectedPR
 	deferredRound1 := false
 	for _, pr := range candidates {
 		if pr.Draft {
@@ -543,9 +545,15 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 
 		// Optional MaxPendingReviews only gates initial (round 1) reviews so
 		// round > 1 re-reviews can always drain in-flight PRs.
-		if skipRound1 && round <= 1 {
-			deferredRound1 = true
-			continue
+		if round <= 1 {
+			if skipRound1 {
+				deferredRound1 = true
+				continue
+			}
+			// Per-tick throttling caps only round 1 reviews (at most 1 per tick).
+			if batch && round1 != nil {
+				continue
+			}
 		}
 
 		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
@@ -596,7 +604,7 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			continue
 		}
 
-		return &SelectedPR{
+		sel := &SelectedPR{
 			Number:                 pr.Number,
 			FormattedTitle:         FormatIssueTitle(pr.Title),
 			HTMLURL:                pr.HTMLURL,
@@ -606,9 +614,20 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 			MaxRounds:              s.maxRounds,
 			Mode:                   s.mode,
 			ExistingConversationID: existingConvID,
-		}, deferredRound1, nil
+		}
+		if !batch {
+			return []*SelectedPR{sel}, deferredRound1, nil
+		}
+		if round <= 1 {
+			round1 = sel
+		} else {
+			reReviews = append(reReviews, sel)
+		}
 	}
-	return nil, deferredRound1, nil
+	if round1 != nil {
+		reReviews = append(reReviews, round1)
+	}
+	return reReviews, deferredRound1, nil
 }
 
 // RunPRReviewGate archives conversations and cleans up worktrees for closed/merged
@@ -616,6 +635,21 @@ func (s *prReviewGateState) selectEligiblePR(ctx context.Context, rf *ReviewsFil
 // attempt/round caps, and live Gemini quota, records the launch attempt before
 // spawning, and returns launch args if a reviewer conversation should start.
 func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs []string, shouldLaunch bool, retErr error) {
+	launches, err := runPRReviewGate(ctx, opts, false)
+	if len(launches) > 0 {
+		return launches[0], true, err
+	}
+	return nil, false, err
+}
+
+// RunPRReviewGateBatch behaves like RunPRReviewGate except that per-tick throttling
+// applies only to round 1 reviews: it selects all eligible round > 1 re-reviews
+// (oldest first) plus at most one eligible round 1 review (appended last).
+func RunPRReviewGateBatch(ctx context.Context, opts PRReviewGateOptions) ([][]string, error) {
+	return runPRReviewGate(ctx, opts, true)
+}
+
+func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) (launches [][]string, retErr error) {
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = io.Discard
@@ -650,7 +684,7 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	}
 	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	labels := opts.Labels.WithDefaults()
 	markerPrefix := strings.TrimSpace(opts.ReviewerMarkerPrefix)
@@ -666,17 +700,17 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 
 	rf, _, err := LoadReviews(opts.ReviewsPath)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	gh, err := opts.GitHubFactory(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	openPRs, err := gh.ListOpenPullRequests(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	openByNum := make(map[int]PullRequestInfo, len(openPRs))
 	for _, pr := range openPRs {
@@ -709,7 +743,7 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	}()
 
 	if err := st.archiveClosedReviews(ctx, rf, openByNum); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if opts.ArchiveSweep != nil {
 		sweepRes, sweepErr := opts.ArchiveSweep(ctx)
@@ -733,7 +767,7 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 	if untilStr := strings.TrimSpace(rf.BlackoutUntil); untilStr != "" {
 		if until, parseErr := time.Parse(time.RFC3339, untilStr); parseErr == nil && st.now.Before(until) {
 			fmt.Fprintf(stdout, "pr-review-gate: show-day blackout active until %s; skipping.\n", until.UTC().Format(time.RFC3339))
-			return nil, false, nil
+			return nil, nil
 		}
 	}
 
@@ -744,56 +778,63 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 		skipRound1 = pending >= opts.MaxPendingReviews
 	}
 
-	selected, deferredRound1, err := st.selectEligiblePR(ctx, rf, openPRs, skipRound1)
+	selectedPRs, deferredRound1, err := st.selectEligiblePRs(ctx, rf, openPRs, skipRound1, batch)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if selected == nil {
+	if len(selectedPRs) == 0 {
 		if skipRound1 && deferredRound1 {
 			fmt.Fprintf(stdout, "pr-review-gate: %d/%d pending reviews waiting on human; skipping new (round 1) reviews.\n", pending, opts.MaxPendingReviews)
 		} else {
 			fmt.Fprintln(stdout, "pr-review-gate: no eligible PRs to review; skipping.")
 		}
-		return nil, false, nil
+		return nil, nil
 	}
 
-	if selected.FormattedTitle != "" {
-		fmt.Fprintf(stdout, "pr-review-gate: selected PR #%d (round %d/%d, mode=%s): %s\n", selected.Number, selected.Round, selected.MaxRounds, selected.Mode, selected.FormattedTitle)
-	} else {
-		fmt.Fprintf(stdout, "pr-review-gate: selected PR #%d (round %d/%d, mode=%s)\n", selected.Number, selected.Round, selected.MaxRounds, selected.Mode)
+	for _, selected := range selectedPRs {
+		if selected.FormattedTitle != "" {
+			fmt.Fprintf(stdout, "pr-review-gate: selected PR #%d (round %d/%d, mode=%s): %s\n", selected.Number, selected.Round, selected.MaxRounds, selected.Mode, selected.FormattedTitle)
+		} else {
+			fmt.Fprintf(stdout, "pr-review-gate: selected PR #%d (round %d/%d, mode=%s)\n", selected.Number, selected.Round, selected.MaxRounds, selected.Mode)
+		}
 	}
 
 	quota, err := opts.CheckQuota(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if !quota.OK {
 		fmt.Fprintf(stdout, "pr-review-gate: quota below low-water mark (%s); skipping.\n", quota.Summary)
-		return nil, false, nil
+		return nil, nil
 	}
 
 	if opts.DryRun {
-		if selected.ExistingConversationID != "" {
-			fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would wake existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
-		} else {
-			fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would launch reviewer for PR #%d.\n", quota.Summary, selected.Number)
+		for _, selected := range selectedPRs {
+			if selected.ExistingConversationID != "" {
+				fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would wake existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
+			} else {
+				fmt.Fprintf(stdout, "DRY_RUN: quota ok (%s); would launch reviewer for PR #%d.\n", quota.Summary, selected.Number)
+			}
 		}
-		return nil, false, nil
+		return nil, nil
 	}
 
-	_, alreadyCompleted, err := RecordReviewLaunchWithConversation(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.Round, selected.ExistingConversationID, st.now)
-	if err != nil {
-		return nil, false, fmt.Errorf("record review launch for PR #%d: %w", selected.Number, err)
-	}
-	if alreadyCompleted {
-		fmt.Fprintf(stdout, "pr-review-gate: PR #%d head %s already completed concurrently; skipping.\n", selected.Number, selected.HeadSHA)
-		return nil, false, nil
-	}
+	for _, selected := range selectedPRs {
+		_, alreadyCompleted, err := RecordReviewLaunchWithConversation(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.Round, selected.ExistingConversationID, st.now)
+		if err != nil {
+			return launches, fmt.Errorf("record review launch for PR #%d: %w", selected.Number, err)
+		}
+		if alreadyCompleted {
+			fmt.Fprintf(stdout, "pr-review-gate: PR #%d head %s already completed concurrently; skipping.\n", selected.Number, selected.HeadSHA)
+			continue
+		}
 
-	if selected.ExistingConversationID != "" {
-		fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); waking existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
-	} else {
-		fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); launching reviewer for PR #%d.\n", quota.Summary, selected.Number)
+		if selected.ExistingConversationID != "" {
+			fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); waking existing reviewer conversation %s for PR #%d.\n", quota.Summary, selected.ExistingConversationID, selected.Number)
+		} else {
+			fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); launching reviewer for PR #%d.\n", quota.Summary, selected.Number)
+		}
+		launches = append(launches, InjectReviewLaunchArgs(opts.CmdArgs, selected))
 	}
-	return InjectReviewLaunchArgs(opts.CmdArgs, selected), true, nil
+	return launches, nil
 }
