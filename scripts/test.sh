@@ -17,7 +17,7 @@ assert_rc() {
 }
 
 # 1. Syntax check
-bash -n "$INSTALL" "$0"
+bash -n "$INSTALL" "$ROOT/scripts/install_automation.sh" "$0"
 
 # 2. install.sh branches in isolated HOME
 FAKE_HOME="$TMP/home dir"
