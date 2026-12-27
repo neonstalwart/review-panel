@@ -30,3 +30,22 @@ func TestRunPRReviewLaunchesJoinsErrorsAndPreservesGateErr(t *testing.T) {
 		t.Fatalf("expected both launches executed despite first failure, got stdout=%q", stdout.String())
 	}
 }
+
+func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	launches := [][]string{
+		{"/bin/sh", "-c", "echo should-not-run"},
+		{"/bin/sh", "-c", "echo should-not-run-2"},
+	}
+	var stdout, stderr bytes.Buffer
+	err := runPRReviewLaunches(ctx, dir, launches, nil, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "launch 1/2 skipped") {
+		t.Fatalf("expected launch 1/2 skipped error, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected no launches executed, got stdout=%q", stdout.String())
+	}
+}

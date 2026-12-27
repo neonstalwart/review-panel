@@ -557,6 +557,7 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 				continue
 			}
 		} else if batch && len(reReviews) >= s.maxReReviewsPerTick {
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d deferred (reached max re-reviews per tick %d/%d).\n", pr.Number, len(reReviews), s.maxReReviewsPerTick)
 			continue
 		}
 
@@ -649,8 +650,9 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 }
 
 // RunPRReviewGateBatch behaves like RunPRReviewGate except that per-tick throttling
-// applies only to round 1 reviews: it selects all eligible round > 1 re-reviews
-// (oldest first) plus at most one eligible round 1 review (appended last).
+// applies primarily to round 1 reviews: it selects up to MaxReReviewsPerTick
+// (default DefaultMaxReReviewsPerTick) eligible round > 1 re-reviews (oldest first)
+// plus at most one eligible round 1 review (appended last).
 func RunPRReviewGateBatch(ctx context.Context, opts PRReviewGateOptions) ([][]string, error) {
 	return runPRReviewGate(ctx, opts, true)
 }
