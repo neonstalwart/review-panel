@@ -626,6 +626,35 @@ type InstalledSidecar struct {
 	BinaryPath string
 }
 
+func warnMissingProjectLabels(parentCtx context.Context, p *ResolvedProject, checker LabelLister, stderr io.Writer) {
+	if checker == nil {
+		return
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	checkCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	defer cancel()
+
+	missing, err := CheckProjectLabels(checkCtx, p, checker)
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: project %q: skipping GitHub label check (%v)\n", p.Name, err)
+		return
+	}
+	if len(missing) == 0 {
+		return
+	}
+	ghBin := p.GHBin
+	if strings.TrimSpace(ghBin) == "" {
+		ghBin = DefaultGHBin
+	}
+	repoArg := ""
+	if owner, repo, serr := resolveProjectGitHubSlug(checkCtx, p); serr == nil {
+		repoArg = fmt.Sprintf(" --repo %s/%s", owner, repo)
+	}
+	fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\"%s --force)\n", p.Name, strings.Join(missing, ", "), ghBin, repoArg)
+}
+
 // InstallProject atomically installs all enabled roles for proj under sidecarsDir/<project>-<role>/.
 func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 	if opts.Project == nil {
@@ -650,31 +679,7 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 	if warn := ReviewModeDeprecationWarning(opts.Project.PRReviewMode); warn != "" {
 		fmt.Fprintf(stderr, "warn: project %q: %s\n", opts.Project.Name, warn)
 	}
-	if opts.LabelChecker != nil {
-		parentCtx := opts.Context
-		if parentCtx == nil {
-			parentCtx = context.Background()
-		}
-		checkCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		missing, err := CheckProjectLabels(checkCtx, opts.Project, opts.LabelChecker)
-		if err != nil {
-			cancel()
-			fmt.Fprintf(stderr, "warn: project %q: skipping GitHub label check (%v)\n", opts.Project.Name, err)
-		} else if len(missing) > 0 {
-			ghBin := opts.Project.GHBin
-			if strings.TrimSpace(ghBin) == "" {
-				ghBin = DefaultGHBin
-			}
-			repoArg := ""
-			if owner, repo, serr := resolveProjectGitHubSlug(checkCtx, opts.Project); serr == nil {
-				repoArg = fmt.Sprintf(" --repo %s/%s", owner, repo)
-			}
-			cancel()
-			fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\"%s --force)\n", opts.Project.Name, strings.Join(missing, ", "), ghBin, repoArg)
-		} else {
-			cancel()
-		}
-	}
+	warnMissingProjectLabels(opts.Context, opts.Project, opts.LabelChecker, stderr)
 
 	var results []InstalledSidecar
 	for _, role := range AllRoles {
