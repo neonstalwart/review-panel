@@ -1066,3 +1066,63 @@ func TestPollWatchesSkipsNeedsHumanReviewLabel(t *testing.T) {
 		t.Fatalf("expected wakeup and quota skipped for needs-human-review PR, got woke=%v quotaCalled=%v stdout=%q", woke, quotaCalled, stdout.String())
 	}
 }
+
+func TestPollWatchesSkipsConflictOnArtifactReviewedPR(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, ".review-panel", "pr-watches.json")
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"20": {PR: 20, Issue: 5, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-5"), ConversationID: "conv-20"},
+			"21": {PR: 21, Issue: 6, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-6"), ConversationID: "conv-21"},
+			"22": {PR: 22, Issue: 7, Worktree: filepath.Join(dir, ".review-panel", "worktrees", "issue-7"), ConversationID: "conv-22"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+	rf := &ReviewsFile{
+		Reviews: map[string]*ReviewEntry{
+			"20": {PR: 20, HeadSHA: "aaa1111", ConversationID: "rev-20", Round: 2, Status: ReviewStatusCompleted},
+			"21": {PR: 21, HeadSHA: "bbb2222", ConversationID: "rev-21", Round: 1, Status: ReviewStatusLaunched},
+		},
+	}
+	if err := SaveReviewsAtomic(reviewsPath, rf); err != nil {
+		t.Fatal(err)
+	}
+	mergeableFalse := false
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			20: {Number: 20, State: "open", Head: PullRequestHead{SHA: "aaa1111"}, Mergeable: &mergeableFalse, MergeableState: "dirty"},
+			21: {Number: 21, State: "open", Head: PullRequestHead{SHA: "bbb2222"}, Mergeable: &mergeableFalse, MergeableState: "dirty"},
+			22: {Number: 22, State: "open", Head: PullRequestHead{SHA: "ccc3333"}, Mergeable: &mergeableFalse, MergeableState: "dirty"},
+		},
+	}
+	var woke []string
+	var stdout bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		ReviewsPath: reviewsPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			return &QuotaResult{OK: true, Summary: "ok"}, nil
+		},
+		SendMessage: func(_ context.Context, convID, _ string) error {
+			woke = append(woke, convID)
+			return nil
+		},
+		Stdout: &stdout,
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+	if !reflect.DeepEqual(woke, []string{"conv-21", "conv-22"}) {
+		t.Fatalf("expected only unreviewed conflicted PRs [conv-21 conv-22] woken, got %v (stdout=%q)", woke, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "PR #20 has merge conflicts") {
+		t.Fatalf("expected deferral log for artifact-reviewed PR #20, got %q", stdout.String())
+	}
+}

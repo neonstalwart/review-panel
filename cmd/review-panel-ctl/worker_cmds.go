@@ -196,6 +196,7 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 	agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(homeDir))
 	model := envOrDefault("MODEL", ctl.DefaultModel)
 	watchesPath := envOrDefault("WATCHES_FILE", filepath.Join(repoDir, stateDir, "pr-watches.json"))
+	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
 	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 	csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 	warnMissingLSEnv("pr-watch", lsAddr, csrfToken, "conversation archiving on PR merge/close")
@@ -205,6 +206,7 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 
 	return ctl.PollWatches(pollCtx, ctl.PollOptions{
 		WatchesPath:           watchesPath,
+		ReviewsPath:           reviewsPath,
 		RepoDir:               repoDir,
 		StateDir:              stateDir,
 		AgentMarker:           configuredAgentMarker(),
