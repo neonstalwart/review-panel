@@ -284,20 +284,18 @@ func MergeLifecycleTagsWithOrigin(metadataTags, annotationTags []string, request
 }
 
 // IsAutoArchiveEligibleWithOptions reports whether info may be auto-archived:
-// unarchived, unpinned, unstarred, optionally not actively running/cancelling,
+// unarchived, unpinned, unstarred, not actively running/cancelling,
 // tagged review-panel:auto (and not review-panel:manual), with state done.
-func IsAutoArchiveEligibleWithOptions(info *ConversationInfo, effectiveState string, checkRunState bool) bool {
+func IsAutoArchiveEligibleWithOptions(info *ConversationInfo, effectiveState string) bool {
 	if info == nil {
 		return false
 	}
 	if info.Annotations.Archived || info.Annotations.Pinned || info.Annotations.Starred {
 		return false
 	}
-	if checkRunState {
-		runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
-		if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
-			return false
-		}
+	runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
+	if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
+		return false
 	}
 	if !HasLifecycleTag(info, TagReviewPanelAuto) || HasLifecycleTag(info, TagReviewPanelManual) {
 		return false
@@ -319,7 +317,7 @@ func IsAutoArchiveEligibleWithOptions(info *ConversationInfo, effectiveState str
 // unarchived, unpinned, unstarred, not actively running/cancelling, tagged
 // review-panel:auto (and not review-panel:manual), with leading prefix done.
 func IsAutoArchiveEligible(info *ConversationInfo) bool {
-	return IsAutoArchiveEligibleWithOptions(info, "", true)
+	return IsAutoArchiveEligibleWithOptions(info, "")
 }
 
 // ArchiveSweepOptions configures SweepAutoArchiveConversations.
@@ -592,7 +590,8 @@ func syncConversationLifecycle(
 
 	shouldArchive := newTitle != "" &&
 		!opts.NoAutoArchive &&
-		IsAutoArchiveEligibleWithOptions(&synthetic, targetState, true)
+		strings.ToUpper(strings.TrimSpace(info.State.RunState)) == "RUN_STATE_IDLE" &&
+		IsAutoArchiveEligibleWithOptions(&synthetic, targetState)
 
 	patch := &ConversationAnnotationsUpdate{}
 	hasPatch := false
