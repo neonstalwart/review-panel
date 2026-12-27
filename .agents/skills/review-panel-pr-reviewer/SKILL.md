@@ -40,7 +40,7 @@ Create these repository labels once if they do not exist yet:
    <REVIEW_PANEL_CTL_BIN> pr-review-checkout --repo <REPO_DIR> --pr <N> --head-sha <headRefOid>
    ```
 3. Always execute Section 5 cleanup steps independently before exiting, even if a later step fails or is aborted.
-4. Mark this automated review conversation running (`⏳`) and tagged `review-panel` + `review-panel:auto` (including flipping back from `💤` to `⏳` when Round 2+ begins; non-fatal if `ConversationService` is unavailable):
+4. Mark this automated review conversation running (`⏳`) and tagged `review-panel` + `review-panel:auto` (including flipping back from `💤` to `⏳` when Round 2+ begins; non-fatal if `ConversationService` is unavailable; if blocked by sandbox loopback restrictions, retry this command alone with `BypassSandbox: true` per `shared/conversation-lifecycle.md`):
    ```bash
    <REVIEW_PANEL_CTL_BIN> lifecycle --state running --origin auto
    ```
@@ -116,7 +116,7 @@ All automated GitHub review writes go through `<REVIEW_PANEL_CTL_BIN> pr-review-
    ```bash
    <REVIEW_PANEL_CTL_BIN> pr-review-release --repo <REPO_DIR> --pr <N>
    ```
-3. Sync final lifecycle state and sweep any other finished automated conversations (non-fatal). **Always run `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call after all artifact edits (`write_file`/`edit_file`) complete — never in parallel with other tool calls** (parallel calls risk cancelling the lifecycle sync when sibling edits complete):
+3. Sync final lifecycle state and sweep any other finished automated conversations (non-fatal; if blocked by sandbox loopback restrictions, retry this command alone with `BypassSandbox: true` per `shared/conversation-lifecycle.md`). **Always run `<REVIEW_PANEL_CTL_BIN> lifecycle` as a standalone final tool call after all artifact edits (`write_file`/`edit_file`) complete — never in parallel with other tool calls** (parallel calls risk cancelling the lifecycle sync when sibling edits complete):
    ```bash
    <REVIEW_PANEL_CTL_BIN> lifecycle --state <clarify|caution|degraded|warning|waiting|approval|clean|done> --origin auto --archive-sweep
    ```
