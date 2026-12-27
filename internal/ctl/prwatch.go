@@ -406,9 +406,8 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			conflictKey = strings.TrimSpace(prInfo.Base.SHA) + ":" + strings.TrimSpace(prInfo.Head.SHA)
 		}
 		// Leave LastConflictKey unchanged while mergeability is UNKNOWN so GitHub
-		// finishing its calculation doesn't reset dedup or re-wake for the same pair.
+		// finishing its calculation doesn't reset dedup state.
 		mergeableKnown := prInfo.Mergeable != nil || !strings.EqualFold(strings.TrimSpace(prInfo.MergeableState), "unknown")
-		newConflict := conflictKey != "" && conflictKey != w.LastConflictKey
 		nextConflictKey := w.LastConflictKey
 		if prInfo.HasMergeConflicts() {
 			nextConflictKey = conflictKey
@@ -416,7 +415,9 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			nextConflictKey = ""
 		}
 
-		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure && !newConflict {
+		// Do not wake workers for merge conflicts alone; every feedback/check
+		// wakeup already rebases onto origin/main in step 2.
+		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
 			if newICMax != w.LastIssueCommentID ||
 				newRVMax != w.LastReviewID ||
 				!slices.Equal(nextPending, w.PendingReviewIDs) ||
@@ -431,7 +432,11 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 				w.LastConflictKey = nextConflictKey
 				recordUpdate(key, w)
 			}
-			fmt.Fprintf(stdout, "pr-watch: PR #%d has no new feedback.\n", w.PR)
+			if prInfo.HasMergeConflicts() {
+				fmt.Fprintf(stdout, "pr-watch: PR #%d has merge conflicts; deferring rebase until next feedback/check event.\n", w.PR)
+			} else {
+				fmt.Fprintf(stdout, "pr-watch: PR #%d has no new feedback.\n", w.PR)
+			}
 			continue
 		}
 
@@ -452,7 +457,7 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			continue
 		}
 
-		summary := buildFeedbackSummary(newRV, newIC, newRC, newFailure, prInfo.Head.SHA, sortedFailed, newConflict)
+		summary := buildFeedbackSummary(newRV, newIC, newRC, newFailure, prInfo.Head.SHA, sortedFailed, prInfo.HasMergeConflicts())
 		prURL := prInfo.HTMLURL
 		if prURL == "" {
 			prURL = fmt.Sprintf("PR #%d", w.PR)
