@@ -32,7 +32,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
      - `REQUEST_CHANGES`: strictly for merge-blocking `Critical` / `High` defects — any approved `blocker` finding, or `2+` high-confidence `in-diff` `high` findings (security, correctness, data-loss, or broken-contract bugs) when the PR is not self-authored. Do not use `REQUEST_CHANGES` for nits, polish, hardening suggestions, or non-blocking test-coverage gaps.
      - `COMMENT` (default): for any other approved findings (`1` `high`, `high` only in `adjacent`/`pre-existing` scope, `medium`, `low`, or `question` — including nits, polish, hardening suggestions, and non-blocking suggestions), degraded panels, or self-authored PRs.
      - `APPROVE`: only when the panel is complete and zero unresolved findings or inline comments are attached.
-     Propose the matching event in the dry-run preview and let the user override before confirmation.
+     Use this event directly for explicit scope-only requests that skip the preview (unless a self-authored PR forces downgrading `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, in which case fall back to Step 3); when proposing a Step 3 preview, let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
    - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
    - `gh api user --jq .login` *(to detect self-authored PRs before selecting `event`)*
