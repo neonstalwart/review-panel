@@ -53,8 +53,8 @@ Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / 
 When confirmation is still needed (ambiguous scope, stale `headRefOid`, or unexpected verdict downgrade), show the user:
 - **PR:** `<url>` (`{owner}/{repo}#<N>` @ short 7-char `<headRefOid>`)
 - **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE>`
-- **Findings (`comments[]` & body):** 1-line list of `F# -> path:line — <concise title>` *(local preview only; `F#` is omitted from posted GitHub text)*
-- **Verbatim payload:** Put the exact `body` and inline `comments[].body` inline when scope is ambiguous or the verdict is downgraded; otherwise collapse inside `<details><summary>Full comment text</summary>` (with blank lines inside the block) so the preview stays scannable.
+- **Findings (`comments[]` & body):** 1-line list of `F# -> path:line (inline | body) — <concise title>` *(local preview only; `F#` is omitted from posted GitHub text)*
+- **Verbatim payload:** Show the exact `body` and inline `comments[].body` inline when scope is ambiguous, `headRefOid` is stale, the verdict is downgraded, or the surface does not support collapsible Markdown (e.g., terminal TUI/CLI). On Antigravity otherwise, collapse inside `<details><summary>Full comment text</summary>` (with blank lines inside the block) so the preview stays scannable.
 
 On Antigravity, set the conversation lifecycle prefix to `✋` (`--state approval`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before ending the turn (non-fatal; no-op on `agy` TUI/CLI).
 
