@@ -900,7 +900,16 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		Stdout: &stdout,
 	}
 
-	// Poll 1: unreviewed conflict wakes once for head111 and records LastConflictKey.
+	// Poll 1: untrusted bot comment does not suppress unreviewed conflict wakeup;
+	// wakes once for head111 and records LastConflictKey.
+	gh.issueComments = map[int][]Comment{
+		41: {{
+			ID:                50,
+			User:              GitHubUser{Login: "random-bot[bot]"},
+			AuthorAssociation: "NONE",
+			Body:              "automated status notice",
+		}},
+	}
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 1: %v", err)
 	}
@@ -930,49 +939,73 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		t.Fatalf("poll 2 expected deferral log, got %q", stdout.String())
 	}
 
-	// Poll 3: UNKNOWN mergeability on a new head SHA does not wake.
+	// Poll 3: new conflicted head SHA after worker's agentMarker reply still wakes once.
 	gh.prs[41].Head.SHA = "head222"
-	gh.prs[41].Mergeable = nil
-	gh.prs[41].MergeableState = "unknown"
+	gh.issueComments[41] = append(gh.issueComments[41], Comment{
+		ID:                75,
+		User:              GitHubUser{Login: "worker-bot[bot]"},
+		AuthorAssociation: "MEMBER",
+		Body:              "rebased onto main\n\n<!-- autoworker-agent -->",
+	})
+	opts.AgentMarker = "<!-- autoworker-agent -->"
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 3: %v", err)
 	}
-	if len(woke) != 1 || quotaCalls != 1 {
-		t.Fatalf("poll 3 woke=%v quotaCalls=%d", woke, quotaCalls)
+	if len(woke) != 2 || quotaCalls != 2 {
+		t.Fatalf("poll 3 should wake once on new conflicted head SHA after agentMarker reply, woke=%v quotaCalls=%d", woke, quotaCalls)
+	}
+	if !strings.Contains(woke[1], "merge conflicts with base branch") {
+		t.Fatalf("poll 3 expected conflict note in wakeup prompt, got %q", woke[1])
+	}
+	wf, _, err = LoadWatches(watchesPath)
+	if err != nil {
+		t.Fatalf("load watches after poll 3: %v", err)
+	}
+	if wf.Watches["41"].LastConflictKey != "head222" {
+		t.Fatalf("poll 3 expected LastConflictKey=head222, got %q", wf.Watches["41"].LastConflictKey)
 	}
 
-	// Poll 4: once a PR has feedback/reviews, conflict on a new head SHA defers until next feedback/CI event.
-	gh.prs[41].Mergeable = &mergeableFalse
-	gh.prs[41].MergeableState = "dirty"
-	gh.issueComments = map[int][]Comment{
-		41: {{
-			ID:                101,
-			User:              GitHubUser{Login: "reviewer"},
-			AuthorAssociation: "MEMBER",
-			Body:              "please update this line",
-		}},
-	}
+	// Poll 4: UNKNOWN mergeability on a new head SHA does not wake.
+	gh.prs[41].Head.SHA = "head333"
+	gh.prs[41].Mergeable = nil
+	gh.prs[41].MergeableState = "unknown"
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 4: %v", err)
 	}
 	if len(woke) != 2 || quotaCalls != 2 {
 		t.Fatalf("poll 4 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
-	if !strings.Contains(woke[1], "merge conflicts with base branch") {
-		t.Fatalf("poll 4 expected conflict note in wakeup prompt, got %q", woke[1])
-	}
 
-	// Poll 5: new head SHA with conflict on already-reviewed PR defers without waking.
-	gh.prs[41].Head.SHA = "head333"
-	stdout.Reset()
+	// Poll 5: once a PR has trusted feedback/reviews, conflict wakes with that feedback.
+	gh.prs[41].Mergeable = &mergeableFalse
+	gh.prs[41].MergeableState = "dirty"
+	gh.issueComments[41] = append(gh.issueComments[41], Comment{
+		ID:                101,
+		User:              GitHubUser{Login: "reviewer"},
+		AuthorAssociation: "MEMBER",
+		Body:              "please update this line",
+	})
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 5: %v", err)
 	}
-	if len(woke) != 2 || quotaCalls != 2 {
-		t.Fatalf("poll 5 should defer conflict on already-reviewed PR, woke=%v quotaCalls=%d", woke, quotaCalls)
+	if len(woke) != 3 || quotaCalls != 3 {
+		t.Fatalf("poll 5 woke=%v quotaCalls=%d", woke, quotaCalls)
+	}
+	if !strings.Contains(woke[2], "merge conflicts with base branch") {
+		t.Fatalf("poll 5 expected conflict note in wakeup prompt, got %q", woke[2])
+	}
+
+	// Poll 6: new head SHA with conflict on already-reviewed PR defers without waking.
+	gh.prs[41].Head.SHA = "head444"
+	stdout.Reset()
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 6: %v", err)
+	}
+	if len(woke) != 3 || quotaCalls != 3 {
+		t.Fatalf("poll 6 should defer conflict on already-reviewed PR, woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
 	if !strings.Contains(stdout.String(), "deferring rebase until next feedback/check event") {
-		t.Fatalf("poll 5 expected deferral log, got %q", stdout.String())
+		t.Fatalf("poll 6 expected deferral log, got %q", stdout.String())
 	}
 }
 
