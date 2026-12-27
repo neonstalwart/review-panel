@@ -37,7 +37,7 @@ Follow [orchestrator.md](../../shared/orchestrator.md) with `mode: code`, [findi
 | "review `cmd/foo` / `file.go`" | `files` (`new`) | Target files/dirs + direct callers/tests |
 | "retrospective" / "full codebase sweep" / "audit repo" | `sweep` (`new`) | Repo tree, manifests, churn hotspots, docs, tests (sharded if large) |
 | Follow-up on existing review artifact | `iterate` (intent) | Update existing artifact IDs/statuses in place |
-| "publish approved findings to PR #42" | `publish` (intent) | [github-pr.md](../../shared/surfaces/github-pr.md) (mandatory dry-run confirm) |
+| "publish approved findings to PR #42" | `publish` (intent) | [github-pr.md](../../shared/surfaces/github-pr.md) (direct if explicit; preview if ambiguous/risky) |
 
 ## Guardrails
 

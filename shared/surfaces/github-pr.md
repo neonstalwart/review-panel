@@ -4,7 +4,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 
 ## Hard Safety Rules
 1. **Never auto-publish:** Only invoke this flow when the user explicitly requests publishing a PR review.
-2. **Mandatory dry-run confirmation:** Always display the exact payload preview (PR URL, `headRefOid`, review event, inline comments, and top-level body) and wait for **explicit user confirmation** before executing `gh api ... POST`.
+2. **Confirm ambiguous or risky posts:** If the user's chat instruction already explicitly names what to publish (e.g., `"post all findings"`, `"publish F1, F2"`, or `"approve"` on a zero-finding review) and `headRefOid` matches with no unexpected verdict downgrade, treat it as confirmation and proceed straight to Step 4 (no extra dry-run turn). Otherwise—when the scope is ambiguous, the head commit is stale, or a self-authored PR requires downgrading `APPROVE`/`REQUEST_CHANGES` to `COMMENT`—display the Step 3 dry-run preview (PR URL, `headRefOid`, review event, inline comments, and top-level body) and wait for **explicit user confirmation** before executing `gh api ... POST`.
 3. **Never publish dismissed or resolved findings:** Only include findings explicitly named by the user or marked `Approved to publish` in the current review.
 4. **Mandatory secret redaction:** Never include unredacted API keys, tokens, private keys, or real secret/calendar IDs in inline comments or `body`.
 5. **Never combine `APPROVE` with findings or inline comments:** Either publish `APPROVE` cleanly with zero inline `comments[]` and no unresolved findings in `body`, or publish `COMMENT` / `REQUEST_CHANGES` with the findings/nits.
@@ -47,9 +47,9 @@ Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / 
   - Multi-line (only if both `start_line` and `line` are in the same hunk and `start_line < line`): add `"start_line": <start>, "start_side": "RIGHT"`.
 - **Body-only findings:** Any approved finding on deleted (`LEFT`-only) lines, outside diff hunks, `pre-existing` outside changed files, or `repo-wide` MUST go into the top-level `body` as natural prose or bullets citing the relevant file/line—without `F#` IDs, severity tags, or process headings (never send out-of-hunk lines in `comments[]`, which causes GitHub HTTP 422).
 
-## Step 3: Present Mandatory Dry-Run Preview
+## Step 3: Present Dry-Run Preview (When Required)
 
-Show the user:
+When confirmation is still needed (ambiguous scope, stale `headRefOid`, or unexpected verdict downgrade), show the user:
 - **PR:** `<url>` (`{owner}/{repo}#<N>`)
 - **Commit (`commit_id`):** `<headRefOid>`
 - **Action / Event:** `<COMMENT | REQUEST_CHANGES | APPROVE>`
@@ -61,7 +61,7 @@ On Antigravity, set the conversation lifecycle prefix to `✋` (`--state approva
 
 Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`). **Stop and wait.**
 
-## Step 4: Execute Only After Explicit Confirmation
+## Step 4: Execute Only After Explicit Request or Confirmation
 
 1. On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before posting (non-fatal; no-op on `agy` TUI/CLI). Build the payload JSON (`commit_id`, `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
    ```bash
