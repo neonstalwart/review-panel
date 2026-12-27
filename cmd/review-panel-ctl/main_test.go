@@ -695,10 +695,24 @@ func TestCLIDeployMain(t *testing.T) {
 		t.Fatalf("deploy-main --dry-run --json = (%q, %v)", out, err)
 	}
 
-	// Unsupported command in --commands fails closed.
+	// Unsupported or empty-token --commands fails closed.
 	if out, err := run("deploy-main", "--repo", repoDir, "--commands", "./evil.sh"); err == nil || !strings.Contains(out, "unsupported deploy command") {
 		t.Fatalf("expected unsupported command rejection, got (%q, %v)", out, err)
 	}
+	if out, err := run("deploy-main", "--repo", repoDir, "--commands", " , "); err == nil || !strings.Contains(out, "no commands specified") {
+		t.Fatalf("expected empty-token --commands rejection, got (%q, %v)", out, err)
+	}
+
+	// Running deploy-main without --repo from a linked worktree fails closed instead of resolving to main.
+	wtDir := filepath.Join(tmp, "wt")
+	gitRun(repoDir, "worktree", "add", "-b", "auto/issue-wt", wtDir, "main")
+	wtCmd := exec.Command(bin, "deploy-main", "--dry-run")
+	wtCmd.Dir = wtDir
+	wtCmd.Env = append(os.Environ(), "HOME="+fakeHome)
+	if out, err := wtCmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "linked git worktree") {
+		t.Fatalf("expected linked worktree rejection without --repo, got (%q, %v)", string(out), err)
+	}
+	gitRun(repoDir, "worktree", "remove", wtDir)
 
 	// Dirty checkout fails closed.
 	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("x\n"), 0o644); err != nil {

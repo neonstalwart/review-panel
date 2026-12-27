@@ -793,12 +793,12 @@ type MergePRResult struct {
 	DeployCheckWarning  string   `json:"deploy_check_warning,omitempty"`
 }
 
-// DetectDeployCommands returns deterministic post-merge deploy commands implied by changed PR files.
-func DetectDeployCommands(files []PullRequestFile) []string {
+// DetectDeployCommandsForPaths returns deterministic post-merge deploy commands implied by changed repo-relative paths.
+func DetectDeployCommandsForPaths(paths []string) []string {
 	needInstallPlugin := false
 	needInstallAutomation := false
-	for _, f := range files {
-		norm := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(f.Filename), "\\", "/")), "./")
+	for _, p := range paths {
+		norm := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")), "./")
 		if norm == "plugin.json" || norm == "install.sh" ||
 			strings.HasPrefix(norm, "skills/") || strings.HasPrefix(norm, "shared/") ||
 			strings.HasPrefix(norm, "cmd/review-panel-ctl/") || strings.HasPrefix(norm, "internal/ctl/") {
@@ -813,12 +813,21 @@ func DetectDeployCommands(files []PullRequestFile) []string {
 	}
 	var cmds []string
 	if needInstallPlugin {
-		cmds = append(cmds, "./install.sh")
+		cmds = append(cmds, DeployCmdInstallPlugin)
 	}
 	if needInstallAutomation {
-		cmds = append(cmds, "./scripts/install_automation.sh")
+		cmds = append(cmds, DeployCmdInstallAutomation)
 	}
 	return cmds
+}
+
+// DetectDeployCommands returns deterministic post-merge deploy commands implied by changed PR files.
+func DetectDeployCommands(files []PullRequestFile) []string {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Filename
+	}
+	return DetectDeployCommandsForPaths(paths)
 }
 
 // MergePR enforces PR eligibility, exact reviewed head SHA matching, conflict-free state,

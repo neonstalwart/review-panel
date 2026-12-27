@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -59,9 +60,19 @@ func runDeployMainCmd(ctx context.Context, args []string) error {
 			return err
 		}
 	} else {
-		repoDir, err = ctl.InferRepoDir(ctx, *repoFlag, "", os.Getenv("REPO_DIR"), "")
+		rawRepo := strings.TrimSpace(*repoFlag)
+		if rawRepo == "" {
+			rawRepo = strings.TrimSpace(os.Getenv("REPO_DIR"))
+		}
+		if rawRepo == "" {
+			rawRepo, err = os.Getwd()
+			if err != nil {
+				return fmt.Errorf("resolve working directory: %w", err)
+			}
+		}
+		repoDir, err = filepath.Abs(rawRepo)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolve repo path %q: %w", rawRepo, err)
 		}
 	}
 
@@ -71,6 +82,9 @@ func runDeployMainCmd(ctx context.Context, args []string) error {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
 				explicitCmds = append(explicitCmds, trimmed)
 			}
+		}
+		if len(explicitCmds) == 0 {
+			return fmt.Errorf("invalid --commands %q: no commands specified", *commandsCSV)
 		}
 	}
 
