@@ -71,6 +71,7 @@ func TestRunGateQueueSelectionAndQuota(t *testing.T) {
 				{"number": 2, "title": "Already active", "state": "open", "labels": [{"name": "agent:approved"}, {"name": "agent:in-progress"}]},
 				{"number": 3, "title": "Blocked issue", "state": "open", "labels": [{"name": "agent:approved"}]},
 				{"number": 4, "title": "PR ready issue", "state": "open", "labels": [{"name": "agent:approved"}, {"name": "agent:pr-ready"}]},
+				{"number": 6, "title": "Needs human issue", "state": "open", "labels": [{"name": "agent:approved"}, {"name": "agent:needs-human"}]},
 				{"number": 8, "title": "   First   unblocked issue with a very long title exceeding sixty runes   ", "state": "open", "labels": [{"name": "agent:approved"}]},
 				{"number": 5, "title": "Closed blocker candidate", "state": "open", "labels": [{"name": "agent:approved"}]}
 			]`))
@@ -302,5 +303,94 @@ func TestRunGateWIPCapDeduplicationAndDisable(t *testing.T) {
 	})
 	if err != nil || !shouldLaunch || quotaCalls != 2 {
 		t.Fatalf("disabled cap = (shouldLaunch=%v, quotaCalls=%d, err=%v)", shouldLaunch, quotaCalls, err)
+	}
+}
+
+func TestSelectNextIssueSkipsNeedsHumanAndUnapproved(t *testing.T) {
+	// 1. Default agent:needs-human is skipped even if agent:approved is still present.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/issues":
+			switch r.URL.Query().Get("labels") {
+			case DefaultLabelApproved:
+				_, _ = w.Write([]byte(`[
+					{"number": 10, "title": "Needs human default", "state": "open", "labels": [{"name": "agent:approved"}, {"name": "agent:needs-human"}]}
+				]`))
+			case "custom:approved":
+				_, _ = w.Write([]byte(`[
+					{"number": 11, "title": "Needs human custom", "state": "open", "labels": [{"name": "custom:approved"}, {"name": "custom:needs-human"}]},
+					{"number": 12, "title": "Eligible custom", "state": "open", "labels": [{"name": "custom:approved"}]}
+				]`))
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		case "/repos/o/r/issues/12/dependencies/blocked_by":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &GitHubClient{
+		BaseURL:    "http://github.test",
+		Owner:      "o",
+		Repo:       "r",
+		HTTPClient: newTestHTTPClient(handler),
+	}
+
+	selected, blocked, err := SelectNextIssue(context.Background(), client, LabelsConfig{})
+	if err != nil {
+		t.Fatalf("SelectNextIssue default: %v", err)
+	}
+	if selected != nil || len(blocked) != 0 {
+		t.Fatalf("expected nil selection for agent:needs-human issue, got selected=%+v blocked=%v", selected, blocked)
+	}
+
+	// 2. Custom NeedsHuman label is skipped while next eligible issue is selected.
+	customLabels := LabelsConfig{Approved: "custom:approved", NeedsHuman: "custom:needs-human"}
+	selected, blocked, err = SelectNextIssue(context.Background(), client, customLabels)
+	if err != nil {
+		t.Fatalf("SelectNextIssue custom: %v", err)
+	}
+	if selected == nil || selected.Number != 12 || len(blocked) != 0 {
+		t.Fatalf("expected issue #12, got selected=%+v blocked=%v", selected, blocked)
+	}
+
+	// 3. Re-running RunGate skips an issue after handoff (agent:approved removed, agent:needs-human added).
+	handoffHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/issues":
+			// GitHub's labels=agent:approved query returns empty once agent:approved is removed.
+			if r.URL.Query().Get("labels") == DefaultLabelApproved {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	var stdout bytes.Buffer
+	quotaCalled := false
+	_, shouldLaunch, err := RunGate(context.Background(), GateOptions{
+		QueueClientFactory: func(context.Context) (IssueQueueClient, error) {
+			return &GitHubClient{
+				BaseURL:    "http://github.test",
+				Owner:      "o",
+				Repo:       "r",
+				HTTPClient: newTestHTTPClient(handoffHandler),
+			}, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			quotaCalled = true
+			return &QuotaResult{OK: true}, nil
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunGate after handoff: %v", err)
+	}
+	if shouldLaunch || quotaCalled {
+		t.Fatalf("expected skip after agent:approved removal, got shouldLaunch=%v quotaCalled=%v", shouldLaunch, quotaCalled)
 	}
 }

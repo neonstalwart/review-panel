@@ -20,7 +20,7 @@ Use this procedure during unattended Antigravity App Scheduled Tasks or `/goal` 
    ```bash
    /opt/homebrew/bin/gh issue list --state open --label "agent:approved" --search "sort:created-asc" --json number,title,labels --limit 100
    ```
-2. Sort ascending by `number` as a tiebreaker and skip any issue that already has `agent:in-progress` or `agent:pr-ready`.
+2. Sort ascending by `number` as a tiebreaker and skip any issue that already has `agent:in-progress`, `agent:pr-ready`, or `agent:needs-human`.
 3. For each remaining candidate `#<N>`, check native GitHub **Blocked by** dependencies (GET only):
    ```bash
    /opt/homebrew/bin/gh api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by --jq '[.[] | select(.state == "open") | .number]'
@@ -97,8 +97,20 @@ When woken by `review-panel-pr-watcher` for new review comments, failing CI chec
    /opt/homebrew/bin/gh pr comment <PR_NUM> --body "...\n\n<!-- review-panel-agent -->"
    ```
 
-## 6. Failure / Rate-Limit Recovery
-- If blocked by ambiguity, failing tests that cannot be cleanly resolved, or a quota/rate-limit error:
-  1. Remove `agent:in-progress` (`/opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress"`) so the issue is not stranded.
-  2. Post a concise comment on `#<N>` explaining the blocker or open question (`/opt/homebrew/bin/gh issue comment <N> --body "..."`).
-  3. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force .review-panel/worktrees/issue-<N> && git branch -D auto/issue-<N>`); otherwise leave the worktree intact and note the branch in your blocker comment.
+## 6. No-Op, Blocked Handoff & Rate-Limit Recovery
+- **No-op / already satisfied / invalid / blocked on human input** (concluding no PR should be opened, or blocked by ambiguity or unresolvable test failures):
+  1. **Do not auto-close the issue.**
+  2. Post an evidence comment on `#<N>` explaining why no PR was opened (`/opt/homebrew/bin/gh issue comment <N> --body "..."`).
+  3. Remove `agent:in-progress` and `agent:approved` and add `agent:needs-human` so the gate stops re-picking the issue and surfaces it for human review:
+     ```bash
+     /opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress" --remove-label "agent:approved" --add-label "agent:needs-human"
+     ```
+  4. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force .review-panel/worktrees/issue-<N> && git branch -D auto/issue-<N>`); otherwise leave the worktree intact and note the branch in your comment.
+  5. Set the conversation lifecycle state to `waiting` (`💤`) as a standalone final tool call so it surfaces in the sidebar for review:
+     ```bash
+     ~/.gemini/config/sidecars/review-panel-issue-worker/review-panel-ctl lifecycle --state waiting --origin auto
+     ```
+- **Transient quota / rate-limit error** (where retrying on a later run is desired):
+  1. Remove only `agent:in-progress` (`/opt/homebrew/bin/gh issue edit <N> --remove-label "agent:in-progress"`)—keep `agent:approved` so a future scheduled run can retry once quota recovers.
+  2. Post a concise comment on `#<N>` noting the transient error (`/opt/homebrew/bin/gh issue comment <N> --body "..."`).
+  3. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force .review-panel/worktrees/issue-<N> && git branch -D auto/issue-<N>`).

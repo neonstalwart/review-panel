@@ -82,6 +82,7 @@ func configuredLabels() ctl.LabelsConfig {
 		Approved:         os.Getenv("LABEL_APPROVED"),
 		InProgress:       os.Getenv("LABEL_IN_PROGRESS"),
 		PRReady:          os.Getenv("LABEL_PR_READY"),
+		NeedsHuman:       os.Getenv("LABEL_NEEDS_HUMAN"),
 		ReviewInProgress: os.Getenv("LABEL_REVIEW_IN_PROGRESS"),
 		NeedsHumanReview: os.Getenv("LABEL_NEEDS_HUMAN_REVIEW"),
 	}).WithDefaults()

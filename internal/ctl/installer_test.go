@@ -63,9 +63,19 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if !strings.Contains(workerPrompt, "1. Read `/tmp/demo/.agents/skills/demo-worker/SKILL.md`") || !strings.Contains(workerPrompt, "go test ./...") {
 		t.Fatalf("unexpected worker prompt: %q", workerPrompt)
 	}
+	for _, tok := range []string{
+		"skip `agent:in-progress` / `agent:pr-ready` / `agent:needs-human`",
+		"do NOT close it",
+		"remove `agent:in-progress` and `agent:approved`, add `agent:needs-human`",
+		"/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto",
+	} {
+		if !strings.Contains(workerPrompt, tok) {
+			t.Errorf("worker prompt missing %q:\n%s", tok, workerPrompt)
+		}
+	}
 	joinedGrants := strings.Join(workerCfg.AgentPermissions.AccessGrants, "\n")
-	if !strings.Contains(joinedGrants, "command(go test)") || !strings.Contains(joinedGrants, "command(make lint)") {
-		t.Fatalf("missing verify/extra grants in worker sidecar: %q", joinedGrants)
+	if !strings.Contains(joinedGrants, "command(go test)") || !strings.Contains(joinedGrants, "command(make lint)") || !strings.Contains(joinedGrants, "command(/sidecars/demo-issue-worker/autoworker lifecycle)") {
+		t.Fatalf("missing verify/extra/lifecycle grants in worker sidecar: %q", joinedGrants)
 	}
 	// Without WorkerSkillPath, worker prompt still starts numbering at step 1.
 	savedSkillPath := proj.WorkerSkillPath

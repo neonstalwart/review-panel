@@ -37,8 +37,8 @@ func FormatIssueTitle(raw string) string {
 }
 
 // SelectNextIssue picks the lowest-numbered open unblocked issue with
-// labels.Approved, skipping pull requests and issues labeled labels.InProgress
-// or labels.PRReady. It also returns skipped blocked issue numbers.
+// labels.Approved, skipping pull requests and issues labeled labels.InProgress,
+// labels.PRReady, or labels.NeedsHuman. It also returns skipped blocked issue numbers.
 func SelectNextIssue(ctx context.Context, gh IssueQueueClient, labels LabelsConfig) (*SelectedIssue, []int, error) {
 	lbls := labels.WithDefaults()
 	issues, err := gh.ListIssuesByLabel(ctx, lbls.Approved)
@@ -51,7 +51,7 @@ func SelectNextIssue(ctx context.Context, gh IssueQueueClient, labels LabelsConf
 		if issue.PullRequest != nil {
 			continue
 		}
-		if issue.HasLabel(lbls.InProgress) || issue.HasLabel(lbls.PRReady) {
+		if issue.HasLabel(lbls.InProgress) || issue.HasLabel(lbls.PRReady) || issue.HasLabel(lbls.NeedsHuman) {
 			continue
 		}
 		candidates = append(candidates, issue)

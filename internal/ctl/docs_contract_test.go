@@ -268,6 +268,19 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 	if !strings.Contains(art, "https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>") {
 		t.Errorf("antigravity-artifact.md missing commit blob link template")
 	}
+
+	workerSkill := readRepoFile(t, ".agents/skills/review-panel-issue-worker/SKILL.md")
+	for _, tok := range []string{
+		"agent:needs-human",
+		"Do not auto-close",
+		`--remove-label "agent:in-progress" --remove-label "agent:approved" --add-label "agent:needs-human"`,
+		"lifecycle --state waiting --origin auto",
+		"💤",
+	} {
+		if !strings.Contains(workerSkill, tok) {
+			t.Errorf("review-panel-issue-worker/SKILL.md missing %q", tok)
+		}
+	}
 }
 
 func TestVerdictTaxonomyContract(t *testing.T) {
