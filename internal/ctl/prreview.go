@@ -568,7 +568,10 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 				return nil, deferredRound1, fmt.Errorf("fetch PR #%d mergeability: %w", pr.Number, err)
 			}
 		} else if detail != nil && detail.HasMergeConflicts() {
-			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d has merge conflicts (mergeable_state=%q); skipping until rebased.\n", pr.Number, detail.MergeableState)
+			reason := fmt.Sprintf("has merge conflicts (mergeable_state=%q)", detail.MergeableState)
+			if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
+				return nil, deferredRound1, err
+			}
 			continue
 		}
 

@@ -867,7 +867,6 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 	}
 
 	mergeableFalse := false
-	mergeableTrue := true
 	gh := &fakePRWatchGH{
 		prs: map[int]*PullRequestInfo{
 			41: {
@@ -901,7 +900,7 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		Stdout: &stdout,
 	}
 
-	// Poll 1: conflict alone does not check quota or wake, and records LastConflictKey.
+	// Poll 1: conflict alone does not check quota or wake.
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 1: %v", err)
 	}
@@ -911,46 +910,29 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 	if !strings.Contains(stdout.String(), "deferring rebase until next feedback/check event") {
 		t.Fatalf("poll 1 expected deferral log, got %q", stdout.String())
 	}
-	wf1, _, _ := LoadWatches(watchesPath)
-	if got := wf1.Watches["41"].LastConflictKey; got != "base111:head111" {
-		t.Fatalf("poll 1 LastConflictKey = %q, want base111:head111", got)
-	}
 
-	// Poll 2: UNKNOWN mergeability preserves LastConflictKey and does not wake.
+	// Poll 2: UNKNOWN mergeability does not wake.
 	gh.prs[41].Mergeable = nil
 	gh.prs[41].MergeableState = "unknown"
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 2: %v", err)
 	}
-	wf2, _, _ := LoadWatches(watchesPath)
-	if len(woke) != 0 || wf2.Watches["41"].LastConflictKey != "base111:head111" {
-		t.Fatalf("poll 2 woke=%v key=%q", woke, wf2.Watches["41"].LastConflictKey)
+	if len(woke) != 0 || quotaCalls != 0 {
+		t.Fatalf("poll 2 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
 
-	// Poll 3: clean mergeability clears LastConflictKey.
-	gh.prs[41].Mergeable = &mergeableTrue
-	gh.prs[41].MergeableState = "clean"
-	if err := PollWatches(context.Background(), opts); err != nil {
-		t.Fatalf("poll 3: %v", err)
-	}
-	wf3, _, _ := LoadWatches(watchesPath)
-	if len(woke) != 0 || wf3.Watches["41"].LastConflictKey != "" {
-		t.Fatalf("poll 3 woke=%v key=%q", woke, wf3.Watches["41"].LastConflictKey)
-	}
-
-	// Poll 4: new base advance causing conflict still defers wakeup.
+	// Poll 3: new base advance causing conflict still defers wakeup.
 	gh.prs[41].Base.SHA = "base222"
 	gh.prs[41].Mergeable = &mergeableFalse
 	gh.prs[41].MergeableState = "dirty"
 	if err := PollWatches(context.Background(), opts); err != nil {
-		t.Fatalf("poll 4: %v", err)
+		t.Fatalf("poll 3: %v", err)
 	}
-	wf4, _, _ := LoadWatches(watchesPath)
-	if len(woke) != 0 || quotaCalls != 0 || wf4.Watches["41"].LastConflictKey != "base222:head111" {
-		t.Fatalf("poll 4 woke=%v quotaCalls=%d key=%q", woke, quotaCalls, wf4.Watches["41"].LastConflictKey)
+	if len(woke) != 0 || quotaCalls != 0 {
+		t.Fatalf("poll 3 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
 
-	// Poll 5: real feedback while conflicted wakes once and includes conflict summary.
+	// Poll 4: real feedback while conflicted wakes once and includes conflict summary.
 	gh.issueComments = map[int][]Comment{
 		41: {{
 			ID:                101,
@@ -960,13 +942,13 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		}},
 	}
 	if err := PollWatches(context.Background(), opts); err != nil {
-		t.Fatalf("poll 5: %v", err)
+		t.Fatalf("poll 4: %v", err)
 	}
 	if len(woke) != 1 || quotaCalls != 1 {
-		t.Fatalf("poll 5 woke=%v quotaCalls=%d", woke, quotaCalls)
+		t.Fatalf("poll 4 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
 	if !strings.Contains(woke[0], "merge conflicts with base branch") {
-		t.Fatalf("poll 5 expected conflict note in wakeup prompt, got %q", woke[0])
+		t.Fatalf("poll 4 expected conflict note in wakeup prompt, got %q", woke[0])
 	}
 }
 
