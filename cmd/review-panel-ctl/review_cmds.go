@@ -20,7 +20,7 @@ import (
 const (
 	prReviewArchiveSweepTimeout = 20 * time.Second
 	prReviewLaunchTimeout       = 60 * time.Second
-	prReviewBatchTimeout        = 3 * time.Minute
+	prReviewBatchTimeout        = (ctl.DefaultMaxReReviewsPerTick + 1) * prReviewLaunchTimeout
 )
 
 func runPRReviewLaunches(ctx context.Context, repoDir string, launches [][]string, gateErr error, stdout, stderr io.Writer) error {
