@@ -215,7 +215,7 @@ func TestParseNonNegativeIntEnvAndValidators(t *testing.T) {
 	}
 
 	lbls := (LabelsConfig{Approved: "ready"}).WithDefaults()
-	if lbls.Approved != "ready" || lbls.InProgress != DefaultLabelInProgress || lbls.NeedsHumanReview != DefaultLabelNeedsHumanReview {
+	if lbls.Approved != "ready" || lbls.InProgress != DefaultLabelInProgress || lbls.PRReady != DefaultLabelPRReady || lbls.NeedsHuman != DefaultLabelNeedsHuman || lbls.NeedsHumanReview != DefaultLabelNeedsHumanReview {
 		t.Fatalf("unexpected LabelsConfig.WithDefaults: %+v", lbls)
 	}
 }

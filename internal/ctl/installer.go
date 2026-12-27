@@ -107,13 +107,13 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	if clause := buildBlackoutPromptClause(p.Blackout); clause != "" {
 		b.WriteString("   " + clause)
 	}
-	fmt.Fprintf(&b, "2. Always invoke `%s` (not bare `gh`). Poll open `%s` issues oldest-first with `--search \"sort:created-asc\" --limit 100`, skip `%s` / `%s`, and skip any candidate with an `open` native blocker via `%s api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by`. If none qualify, stop and report `No approved issues in queue.`\n", p.GHBin, p.Labels.Approved, p.Labels.InProgress, p.Labels.PRReady, p.GHBin)
+	fmt.Fprintf(&b, "2. Always invoke `%s` (not bare `gh`). Poll open `%s` issues oldest-first with `--search \"sort:created-asc\" --limit 100`, skip `%s` / `%s` / `%s`, and skip any candidate with an `open` native blocker via `%s api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by`. If none qualify, stop and report `No approved issues in queue.`\n", p.GHBin, p.Labels.Approved, p.Labels.InProgress, p.Labels.PRReady, p.Labels.NeedsHuman, p.GHBin)
 	fmt.Fprintf(&b, "3. Guard against an existing local/remote `%sissue-<N>` branch, worktree, or open PR, then claim `#<N>` with `%s`, read the issue and comments, and create an isolated worktree at `%s/worktrees/issue-<N>` via `git worktree add -b %sissue-<N> %s/worktrees/issue-<N> origin/main` (leaving the main checkout untouched on `main`). Perform all edits, tests, commits, and pushes inside `%s/worktrees/issue-<N>` (do not install sidecars or plugins from an unmerged branch).\n", p.BranchPrefix, p.Labels.InProgress, p.StateDir, p.BranchPrefix, p.StateDir, p.StateDir)
 	if p.VerifyCmd != "" {
 		fmt.Fprintf(&b, "   Verification command: `%s`.\n", p.VerifyCmd)
 	}
 	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`.\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
-	fmt.Fprintf(&b, "5. If blocked, remove `%s`, comment on `#<N>`, and clean up the worktree if nothing was pushed.\n\n", p.Labels.InProgress)
+	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>`, remove `%s` and `%s`, add `%s`, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()
 }
@@ -167,6 +167,7 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 	case RoleIssueWorker:
 		grants := []string{
 			fmt.Sprintf("command(%s pr-watch register)", binDest),
+			fmt.Sprintf("command(%s lifecycle)", binDest),
 			fmt.Sprintf("command(%s issue list)", p.GHBin),
 			fmt.Sprintf("command(%s issue view)", p.GHBin),
 			fmt.Sprintf("command(%s issue edit)", p.GHBin),
@@ -334,6 +335,7 @@ func PrivilegedEnvKeys(role string) []string {
 			"LABEL_APPROVED",
 			"LABEL_IN_PROGRESS",
 			"LABEL_PR_READY",
+			"LABEL_NEEDS_HUMAN",
 			"MAX_OPEN_AGENT_PRS",
 			"WATCHES_FILE",
 		)
@@ -402,6 +404,7 @@ func RenderPinnedConfigEnv(p *ResolvedProject, role string) ([]byte, error) {
 		"LABEL_APPROVED":              p.Labels.Approved,
 		"LABEL_IN_PROGRESS":           p.Labels.InProgress,
 		"LABEL_PR_READY":              p.Labels.PRReady,
+		"LABEL_NEEDS_HUMAN":           p.Labels.NeedsHuman,
 		"LABEL_REVIEW_IN_PROGRESS":    p.Labels.ReviewInProgress,
 		"LABEL_NEEDS_HUMAN_REVIEW":    p.Labels.NeedsHumanReview,
 		"MAX_OPEN_AGENT_PRS":          strconv.Itoa(p.MaxOpenAgentPRs),

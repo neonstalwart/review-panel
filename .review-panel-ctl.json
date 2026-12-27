@@ -7,6 +7,7 @@
     "approved": "agent:approved",
     "in_progress": "agent:in-progress",
     "pr_ready": "agent:pr-ready",
+    "needs_human": "agent:needs-human",
     "review_in_progress": "agent:review-in-progress",
     "needs_human_review": "needs-human-review"
   },

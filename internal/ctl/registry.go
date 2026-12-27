@@ -485,6 +485,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		Approved:         firstNonEmpty(pc.Labels.Approved, repoDefaults.Labels.Approved),
 		InProgress:       firstNonEmpty(pc.Labels.InProgress, repoDefaults.Labels.InProgress),
 		PRReady:          firstNonEmpty(pc.Labels.PRReady, repoDefaults.Labels.PRReady),
+		NeedsHuman:       firstNonEmpty(pc.Labels.NeedsHuman, repoDefaults.Labels.NeedsHuman),
 		ReviewInProgress: firstNonEmpty(pc.Labels.ReviewInProgress, repoDefaults.Labels.ReviewInProgress),
 		NeedsHumanReview: firstNonEmpty(pc.Labels.NeedsHumanReview, repoDefaults.Labels.NeedsHumanReview),
 	}.WithDefaults()

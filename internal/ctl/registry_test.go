@@ -22,6 +22,9 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
   "branch_prefix": "bot/",
   "agent_marker": "<!-- repo-agent -->",
   "reviewer_marker_prefix": "repo-reviewer",
+  "labels": {
+    "needs_human": "repo:needs-human"
+  },
   "min_quota_5h": 0.4,
   "max_pending_reviews": 3,
   "worker_skill": "repo-worker",
@@ -83,6 +86,9 @@ func TestLoadProjectRegistrySecurityAndPrecedence(t *testing.T) {
 	}
 	if proj.StateDir != ".custom" || proj.BranchPrefix != "bot/" || proj.AgentMarker != "<!-- repo-agent -->" || proj.ReviewerMarkerPrefix != "repo-reviewer" {
 		t.Fatalf("unexpected repo defaults applied: %+v", proj)
+	}
+	if proj.Labels.NeedsHuman != "repo:needs-human" || proj.Labels.Approved != DefaultLabelApproved {
+		t.Fatalf("unexpected labels resolved: %+v", proj.Labels)
 	}
 	if proj.PRReviewMode != "draft" || proj.Blackout.Enabled {
 		t.Fatalf("unexpected mode/blackout: mode=%q blackout=%+v", proj.PRReviewMode, proj.Blackout)

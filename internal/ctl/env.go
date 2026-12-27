@@ -43,6 +43,7 @@ const (
 	DefaultLabelApproved         = "agent:approved"
 	DefaultLabelInProgress       = "agent:in-progress"
 	DefaultLabelPRReady          = "agent:pr-ready"
+	DefaultLabelNeedsHuman       = "agent:needs-human"
 	DefaultLabelReviewInProgress = "agent:review-in-progress"
 	DefaultLabelNeedsHumanReview = "needs-human-review"
 	DefaultAgentMarker           = "<!-- review-panel-ctl-agent -->"
@@ -56,6 +57,7 @@ type LabelsConfig struct {
 	Approved         string `json:"approved,omitempty"`
 	InProgress       string `json:"in_progress,omitempty"`
 	PRReady          string `json:"pr_ready,omitempty"`
+	NeedsHuman       string `json:"needs_human,omitempty"`
 	ReviewInProgress string `json:"review_in_progress,omitempty"`
 	NeedsHumanReview string `json:"needs_human_review,omitempty"`
 }
@@ -71,6 +73,9 @@ func (c LabelsConfig) WithDefaults() LabelsConfig {
 	}
 	if strings.TrimSpace(out.PRReady) == "" {
 		out.PRReady = DefaultLabelPRReady
+	}
+	if strings.TrimSpace(out.NeedsHuman) == "" {
+		out.NeedsHuman = DefaultLabelNeedsHuman
 	}
 	if strings.TrimSpace(out.ReviewInProgress) == "" {
 		out.ReviewInProgress = DefaultLabelReviewInProgress
