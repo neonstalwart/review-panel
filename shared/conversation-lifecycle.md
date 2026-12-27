@@ -53,7 +53,7 @@ After publishing a `Comment` or `Request changes` review to GitHub (awaiting aut
 
 ## Auto-Archive Rules
 
-- **Immediate archive (`0` delay):** When an eligible `review-panel:auto` conversation transitions to `done` (`✅`), archive it immediately by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update). Conversations in `clean` (`🟢`) stay open so the user can review, approve, and merge.
+- **Auto-archive on idle (`done` / `✅`):** When an eligible idle `review-panel:auto` conversation transitions to `done` (`✅`), archive it by setting `annotations.archived: true` (unless `--no-auto-archive` is passed for an intermediate update). Active conversations (`RUN_STATE_RUNNING` or `RUN_STATE_CANCELLING`) are never self-archived inline so the in-flight turn is not canceled; they are archived by a subsequent `--archive-sweep` once idle. Conversations in `clean` (`🟢`) stay open so the user can review, approve, and merge.
 - **Protected (never auto-archived):**
   - `annotations.pinned: true` or `annotations.starred: true`
   - Any state other than `done` (`⏳`, `❓`, `✋`, `🔴`, `⚠️`, `🟡`, `💤`, `🟢`), stacked prefixes containing a higher-precedence icon, or conversations without a leading lifecycle prefix

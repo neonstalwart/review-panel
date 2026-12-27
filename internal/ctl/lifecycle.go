@@ -592,7 +592,7 @@ func syncConversationLifecycle(
 
 	shouldArchive := newTitle != "" &&
 		!opts.NoAutoArchive &&
-		IsAutoArchiveEligibleWithOptions(&synthetic, targetState, false)
+		IsAutoArchiveEligibleWithOptions(&synthetic, targetState, true)
 
 	patch := &ConversationAnnotationsUpdate{}
 	hasPatch := false
