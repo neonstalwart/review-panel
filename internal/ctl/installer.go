@@ -1,6 +1,7 @@
 package ctl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -112,7 +114,7 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	if p.VerifyCmd != "" {
 		fmt.Fprintf(&b, "   Verification command: `%s`.\n", p.VerifyCmd)
 	}
-	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`.\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
+	fmt.Fprintf(&b, "4. Open a PR referencing `Closes #<N>` and ending with `%s`, swap `%s` to `%s`, and register the PR with `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`. Always use single-quoted `--body` or `--body-file` for `gh pr create`, `gh pr comment`, and `gh issue comment`—never use `$(...)`, heredocs, or unescaped backticks inside double-quoted `--body` (they break AccessGrants prefix matching).\n", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
 	fmt.Fprintf(&b, "5. If the issue is a no-op (already satisfied/invalid) or blocked on human input, do NOT close it: post an evidence comment on `#<N>`, remove `%s` and `%s` first, then add `%s` in a separate call, clean up the worktree if nothing was pushed, and set conversation lifecycle to `waiting` as a standalone final tool call via `%s lifecycle --state waiting --origin auto`. Only on transient quota/rate-limit errors, remove `%s` while keeping `%s`.\n\n", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, p.Labels.InProgress, p.Labels.Approved)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()
@@ -494,14 +496,122 @@ func copyFileAtomic(src, dest string, perm os.FileMode) error {
 	})
 }
 
+// LabelLister returns the list of label names currently configured on a project's GitHub repository.
+type LabelLister func(ctx context.Context, p *ResolvedProject) ([]string, error)
+
+// RequiredLabels returns the deduplicated GitHub labels required by p's enabled roles in stable order.
+func RequiredLabels(p *ResolvedProject) []string {
+	if p == nil {
+		return nil
+	}
+	var required []string
+	if p.IssueWorker.Enabled {
+		required = append(required,
+			p.Labels.Approved,
+			p.Labels.InProgress,
+			p.Labels.PRReady,
+			p.Labels.NeedsHuman,
+			p.Labels.NeedsHumanReview,
+		)
+	}
+	if p.PRWatcher.Enabled {
+		required = append(required, p.Labels.NeedsHumanReview)
+	}
+	if p.PRReviewer.Enabled {
+		required = append(required,
+			p.Labels.ReviewInProgress,
+			p.Labels.NeedsHumanReview,
+		)
+	}
+	return dedupeStrings(required)
+}
+
+// CheckProjectLabels compares RequiredLabels(p) against existing repository labels
+// returned by listLabels (case-insensitive, matching GitHub semantics) and returns
+// any missing labels in stable order.
+func CheckProjectLabels(ctx context.Context, p *ResolvedProject, listLabels LabelLister) ([]string, error) {
+	required := RequiredLabels(p)
+	if len(required) == 0 || listLabels == nil {
+		return nil, nil
+	}
+	existing, err := listLabels(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]struct{}, len(existing))
+	for _, name := range existing {
+		if norm := strings.ToLower(strings.TrimSpace(name)); norm != "" {
+			present[norm] = struct{}{}
+		}
+	}
+	var missing []string
+	for _, lbl := range required {
+		if _, ok := present[strings.ToLower(lbl)]; !ok {
+			missing = append(missing, lbl)
+		}
+	}
+	return missing, nil
+}
+
+// ListProjectGitHubLabels resolves the project's GitHub repository slug and credentials,
+// then lists all labels configured on the repository.
+func ListProjectGitHubLabels(ctx context.Context, p *ResolvedProject) ([]string, error) {
+	if p == nil {
+		return nil, errors.New("project is required")
+	}
+	var owner, repo string
+	if slug := strings.TrimSpace(p.GitHubRepo); slug != "" {
+		parts := strings.Split(slug, "/")
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("invalid github_repo %q", slug)
+		}
+		if err := ValidateGitHubRepoSlug(parts[0], parts[1]); err != nil {
+			return nil, fmt.Errorf("invalid github_repo %q: %w", slug, err)
+		}
+		owner, repo = parts[0], parts[1]
+	} else {
+		var err error
+		owner, repo, err = ResolveRepoSlug(ctx, p.RepoDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	identity := p.Identities.Builder
+	if !identity.IsAppConfigured() && strings.TrimSpace(identity.TokenEnv) == "" {
+		identity = p.Identities.Reviewer
+	}
+	creds, err := ResolveGitHubCredentials(ctx, GitHubCredentialOptions{
+		Identity: identity,
+		GHBin:    p.GHBin,
+	})
+	if err != nil {
+		return nil, err
+	}
+	client := &GitHubClient{
+		Owner: owner,
+		Repo:  repo,
+		Token: creds.Token,
+	}
+	labels, err := client.ListRepoLabels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(labels))
+	for _, lbl := range labels {
+		names = append(names, lbl.Name)
+	}
+	return names, nil
+}
+
 // InstallOptions configures InstallProject.
 type InstallOptions struct {
-	Project     *ResolvedProject
-	SidecarsDir string
-	BinaryPath  string
-	DryRun      bool
-	Stdout      io.Writer
-	Stderr      io.Writer
+	Project      *ResolvedProject
+	SidecarsDir  string
+	BinaryPath   string
+	DryRun       bool
+	LabelChecker LabelLister
+	Stdout       io.Writer
+	Stderr       io.Writer
 }
 
 // InstalledSidecar describes one installed (or dry-run previewed) sidecar directory.
@@ -537,6 +647,20 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 	}
 	if warn := ReviewModeDeprecationWarning(opts.Project.PRReviewMode); warn != "" {
 		fmt.Fprintf(stderr, "warn: project %q: %s\n", opts.Project.Name, warn)
+	}
+	if opts.LabelChecker != nil {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		missing, err := CheckProjectLabels(checkCtx, opts.Project, opts.LabelChecker)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(stderr, "warn: project %q: skipping GitHub label check (%v)\n", opts.Project.Name, err)
+		} else if len(missing) > 0 {
+			ghBin := opts.Project.GHBin
+			if strings.TrimSpace(ghBin) == "" {
+				ghBin = DefaultGHBin
+			}
+			fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\" --force)\n", opts.Project.Name, strings.Join(missing, ", "), ghBin)
+		}
 	}
 
 	var results []InstalledSidecar
@@ -620,13 +744,14 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 
 // InstallAllOptions configures InstallAllProjects.
 type InstallAllOptions struct {
-	Registry    *ProjectRegistry
-	HomeDir     string
-	SidecarsDir string
-	BinaryPath  string
-	DryRun      bool
-	Stdout      io.Writer
-	Stderr      io.Writer
+	Registry     *ProjectRegistry
+	HomeDir      string
+	SidecarsDir  string
+	BinaryPath   string
+	DryRun       bool
+	LabelChecker LabelLister
+	Stdout       io.Writer
+	Stderr       io.Writer
 }
 
 // InstallAllProjects pre-resolves every project in opts.Registry before mutating
@@ -647,12 +772,13 @@ func InstallAllProjects(opts InstallAllOptions) ([]InstalledSidecar, error) {
 	var all []InstalledSidecar
 	for _, proj := range resolved {
 		installed, err := InstallProject(InstallOptions{
-			Project:     proj,
-			SidecarsDir: opts.SidecarsDir,
-			BinaryPath:  opts.BinaryPath,
-			DryRun:      opts.DryRun,
-			Stdout:      opts.Stdout,
-			Stderr:      opts.Stderr,
+			Project:      proj,
+			SidecarsDir:  opts.SidecarsDir,
+			BinaryPath:   opts.BinaryPath,
+			DryRun:       opts.DryRun,
+			LabelChecker: opts.LabelChecker,
+			Stdout:       opts.Stdout,
+			Stderr:       opts.Stderr,
 		})
 		if err != nil {
 			return nil, err

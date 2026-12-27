@@ -604,3 +604,34 @@ func TestGitHubClientMergeChecksFilesAndDeleteBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestListRepoLabelsPaginated(t *testing.T) {
+	const baseURL = "http://github.test"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/octo/repo/labels" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(`[{"name":"agent:needs-human"},{"name":"needs-human-review"}]`))
+			return
+		}
+		w.Header().Set("Link", `<`+baseURL+`/repos/octo/repo/labels?per_page=100&page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"name":"agent:approved"},{"name":"agent:in-progress"}]`))
+	})
+
+	client := &GitHubClient{
+		BaseURL:    baseURL,
+		Owner:      "octo",
+		Repo:       "repo",
+		Token:      "tok",
+		HTTPClient: newTestHTTPClient(handler),
+	}
+	labels, err := client.ListRepoLabels(context.Background())
+	if err != nil {
+		t.Fatalf("ListRepoLabels: %v", err)
+	}
+	if len(labels) != 4 || labels[0].Name != "agent:approved" || labels[3].Name != "needs-human-review" {
+		t.Fatalf("unexpected labels: %+v", labels)
+	}
+}

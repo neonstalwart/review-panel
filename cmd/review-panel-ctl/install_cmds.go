@@ -30,6 +30,7 @@ func runInstallCmd(args []string) error {
 	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars destination root (defaults to ~/.gemini/config/sidecars)")
 	binFlag := fs.String("bin", "", "Path to review-panel-ctl binary to install (defaults to current executable)")
 	dryRun := fs.Bool("dry-run", false, "Preview sidecars without writing files")
+	skipLabelCheck := fs.Bool("skip-label-check", false, "Skip best-effort GitHub label preflight check")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -41,7 +42,7 @@ func runInstallCmd(args []string) error {
 	}
 	projectName := strings.TrimSpace(*projectFlag)
 	if projectName == "" {
-		return errors.New("usage: review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run]")
+		return errors.New("usage: review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run] [--skip-label-check]")
 	}
 	homeDir, err := resolveHomeDir()
 	if err != nil {
@@ -67,13 +68,18 @@ func runInstallCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	var labelChecker ctl.LabelLister
+	if !*skipLabelCheck {
+		labelChecker = ctl.ListProjectGitHubLabels
+	}
 	_, err = ctl.InstallProject(ctl.InstallOptions{
-		Project:     proj,
-		SidecarsDir: sidecarsDir,
-		BinaryPath:  binPath,
-		DryRun:      *dryRun,
-		Stdout:      os.Stdout,
-		Stderr:      os.Stderr,
+		Project:      proj,
+		SidecarsDir:  sidecarsDir,
+		BinaryPath:   binPath,
+		DryRun:       *dryRun,
+		LabelChecker: labelChecker,
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
 	})
 	return err
 }
@@ -84,6 +90,7 @@ func runInstallAllCmd(args []string) error {
 	sidecarsFlag := fs.String("sidecars-dir", "", "Sidecars destination root (defaults to ~/.gemini/config/sidecars)")
 	binFlag := fs.String("bin", "", "Path to review-panel-ctl binary to install (defaults to current executable)")
 	dryRun := fs.Bool("dry-run", false, "Preview sidecars without writing files")
+	skipLabelCheck := fs.Bool("skip-label-check", false, "Skip best-effort GitHub label preflight check")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -113,14 +120,19 @@ func runInstallAllCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	var labelChecker ctl.LabelLister
+	if !*skipLabelCheck {
+		labelChecker = ctl.ListProjectGitHubLabels
+	}
 	_, err = ctl.InstallAllProjects(ctl.InstallAllOptions{
-		Registry:    reg,
-		HomeDir:     homeDir,
-		SidecarsDir: sidecarsDir,
-		BinaryPath:  binPath,
-		DryRun:      *dryRun,
-		Stdout:      os.Stdout,
-		Stderr:      os.Stderr,
+		Registry:     reg,
+		HomeDir:      homeDir,
+		SidecarsDir:  sidecarsDir,
+		BinaryPath:   binPath,
+		DryRun:       *dryRun,
+		LabelChecker: labelChecker,
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
 	})
 	return err
 }

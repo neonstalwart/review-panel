@@ -18,6 +18,7 @@ Create these repository labels once if they do not exist yet:
 /opt/homebrew/bin/gh label create "agent:in-progress" --color "d4a017" --description "Autonomous issue worker active" --force
 /opt/homebrew/bin/gh label create "agent:pr-ready" --color "6e5494" --description "Autonomous PR opened and tests passing" --force
 /opt/homebrew/bin/gh label create "agent:needs-human" --color "b60205" --description "No-op or blocked issue awaiting human triage" --force
+/opt/homebrew/bin/gh label create "needs-human-review" --color "e99695" --description "PR or issue requires human review or conflict resolution" --force
 ```
 
 ## 1. Quota Low-Water-Mark Check
@@ -70,7 +71,7 @@ Create these repository labels once if they do not exist yet:
    ```bash
    ./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...
    ```
-4. Commit (standalone imperative subject stating *what* changed + concise body explaining *what* and *why*—never `"Fix bug"`, `"Phase 1"`, or `"Address review feedback"`), push `auto/issue-<N>` from the worktree, and open a PR ending with `<!-- review-panel-agent -->` (use single-quoted `--body` or `--body-file`, and never use `$(...)` or unescaped backticks inside double-quoted `--body`, which trigger command substitution and break `AccessGrants` prefix matching):
+4. Commit (standalone imperative subject stating *what* changed + concise body explaining *what* and *why*—never `"Fix bug"`, `"Phase 1"`, or `"Address review feedback"`), push `auto/issue-<N>` from the worktree, and open a PR ending with `<!-- review-panel-agent -->` (use single-quoted `--body` or `--body-file` for `gh pr create`, `gh pr comment`, and `gh issue comment`, and never use `$(...)`, heredocs, or unescaped backticks inside double-quoted `--body`, which trigger command substitution and break `AccessGrants` prefix matching):
    ```bash
    git -C .review-panel/worktrees/issue-<N> push -u origin auto/issue-<N>
    /opt/homebrew/bin/gh pr create --title '<concise title>' --body 'Closes #<N>
