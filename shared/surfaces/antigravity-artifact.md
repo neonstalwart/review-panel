@@ -26,7 +26,7 @@ Place **one** GFM alert immediately below the compact metadata strip (and mirror
 4. `> [!TIP]` (title prefix `🟢`) — `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (only when the panel is complete and no unresolved finding blocks approval).
 
 Use readable line breaks inside the banner:
-- Put `Verdict` and `Risk` on separate lines using a Markdown hard break (`  ` two trailing spaces) or separate `>` lines.
+- Put `Verdict`, `Risk`, and an optional 1-line `Action` (`Merge as-is`, `Publish & wait`, `Needs fixes`, `Answer questions`) on separate lines using a Markdown hard break (`  ` two trailing spaces) or separate `>` lines.
 - Put a blank `>` line between the verdict/health lines and the severity count chips.
 - Render non-zero active counts as backticked icon chips (`` `1 🔴 Blocker` · `2 🟠 High` ``); omit zero counts or write `No active findings`.
 
@@ -42,12 +42,14 @@ Use readable line breaks inside the banner:
   - On update, `Resolved`, `Published`, `Deferred`, and `Dismissed` move out of `Active Findings` into `Audit Trail → Closed & Deferred Findings`.
 
 ### Side-Pane & Tiered Density Rules
-- **No heavy header table:** Use one compact metadata line under H1 (omit static 3-persona names from the header).
-- **Zero-noise counts:** Omit zero-count severities from the active count strip, or write `No active findings`.
+- **No heavy header table or metadata dump:** Use one compact metadata line under H1 (short 7-char SHA, not 40-char; omit static 3-persona names and extra `**Review Metadata:**` lines). Put full SHAs and prior review URL lists inside `Audit Trail → Coverage & Scope Notes`.
+- **Zero-noise counts & empty sections:** Omit zero-count severities from the active count strip, or write `No active findings`. On clean PRs (`0` active findings), omit `Action Checklist`, `Triage Overview`, and `Active Findings` rather than emitting three empty `"No active ..."` blocks.
+- **Avoid duplicate triage lists:** When there are `≤ 5` active findings and no cross-cutting multi-finding action groups, `Triage Overview` alone is enough—omit `Action Checklist`.
 - **4-column overview table & clickable line links:** Keep `Triage Overview` narrow for the side pane (`ID | Sev | Location | Issue & Status`). Emit clickable line links in priority order: (1) for GitHub PR reviews (`scope: pr` / `review-pr-<N>.md`), always emit GitHub commit blob links (`[file.go#L12-L24](https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>)`, or `#L<line>` for a single line); (2) for local `diff`/`range`/`files`/`sweep` reviews matching the workspace ref, emit `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`); (3) otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
-- **Collapsible finding details:**
+- **Plain-English headers, collapsible proofs:**
+  - Start every finding title and visible 1–2 sentence summary with the **concrete symptom or outcome** in plain English (keep regexes, function signatures, and long line proofs inside `<details>`).
   - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep a 2-line scannable header visible (heading + inline metadata strip with clickable location + 1–2 sentence issue summary) and collapse **Evidence**, **Impact**, **Fix**, and optional non-trivial **Trade-off / Counter-argument** inside a **single** `<details><summary>Details — Evidence, Impact & Fix</summary>` block (avoid nested `<details>`). Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
-  - Group all active `🔵 Low` and `❓ Question` findings inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag so polish nits never obscure higher-risk items.
+  - Surface unresolved `❓ Question` findings that need user input directly (do not bury them inside collapsed polish). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
 - **GFM `<details>` spacing:** Always leave a blank line after `</summary>` and before `</details>` so Markdown renders cleanly inside collapsible blocks.
 - **Secret redaction:** Per [finding-schema.md](../finding-schema.md), never emit unredacted API keys, tokens, private keys, or real secret/calendar IDs in **Evidence** or anywhere in the artifact; cite only `file:line`, symbol/key name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
 
@@ -256,8 +258,10 @@ All `ConversationService` operations (title prefix format & precedence, origin t
 ```
 
 ## Chat Reply Rule
-After creating or updating the artifact, **do not re-summarize its contents in chat**. Reply concisely (3–5 lines max) with:
-- Clickable link to the artifact (`review-<slug>.md`)
-- Current Verdict/Risk (or Overall Health) + active severity counts (on `iterate` or `publish`, include a short delta, e.g., `Rev 2: F1 resolved`)
-- If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended)
-- Otherwise, a 1-line next-step prompt (e.g., iterate on `F#`, apply approved fixes, or confirm to publish PR review)
+After creating or updating the artifact, **do not re-summarize its contents in chat**. Reply concisely (3–4 lines max), decision-first:
+- **Line 1 (Outcome):** Verdict/Risk (or Overall Health) + 1 short plain-English sentence on what matters most (use short 7-char SHAs, never 40-char SHAs).
+- **Line 2 (Link & counts):** Clickable link to `review-<slug>.md` + non-zero active severity counts (on `iterate` or `publish`, include a short delta, e.g., `Rev 2: F1 resolved`).
+- **Line 3 (Next step):**
+  - If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended).
+  - Otherwise, a 1-line next-step prompt (e.g., `Reply "publish" to post F1–F3, or "approve and merge" if clean`).
+- **No happy-path ops plumbing:** Omit blackout checks, worktree cleanup, label release, lifecycle flags, and `mode=artifact` from chat replies unless a step failed or requires user attention.
