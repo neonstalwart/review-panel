@@ -1494,3 +1494,121 @@ func TestRunPRReviewGateSkipsConflictedPR(t *testing.T) {
 	}
 }
 
+func TestRunPRReviewGateBatchThrottlesOnlyRound1(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	if err := SaveReviewsAtomic(reviewsPath, &ReviewsFile{
+		Reviews: map[string]*ReviewEntry{
+			"11": {PR: 11, HeadSHA: "old1111", ConversationID: "11111111-1111-1111-1111-111111111111", Round: 1, Status: ReviewStatusCompleted},
+			"13": {PR: 13, HeadSHA: "old3333", ConversationID: "33333333-3333-3333-3333-333333333333", Round: 2, Status: ReviewStatusCompleted},
+		},
+	}); err != nil {
+		t.Fatalf("SaveReviewsAtomic: %v", err)
+	}
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 10, State: "open", CreatedAt: "2026-12-26T20:00:00Z", Title: "Round 1 oldest", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1010"}},
+			{Number: 11, State: "open", CreatedAt: "2026-12-26T20:05:00Z", Title: "Round 2 first", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "bbb1111"}},
+			{Number: 12, State: "open", CreatedAt: "2026-12-26T20:10:00Z", Title: "Round 1 newer", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "ccc1212"}},
+			{Number: 13, State: "open", CreatedAt: "2026-12-26T20:15:00Z", Title: "Round 3 second", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "ddd1313"}},
+		},
+	}
+
+	var stdout bytes.Buffer
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:   reviewsPath,
+		RepoDir:       dir,
+		StateDir:      ".review-panel",
+		RepoOwner:     "owner",
+		Mode:          "artifact",
+		GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		CleanupWT:     func(context.Context, string, int, io.Writer) {},
+		CmdArgs:       []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:        &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches) != 3 {
+		t.Fatalf("got %d launches, want 3 (PR #11, #13, #10); stdout=%q", len(launches), stdout.String())
+	}
+	// Verify order: round > 1 first (#11 then #13), then single round 1 (#10).
+	wantOrder := []string{"PR #11", "PR #13", "PR #10"}
+	for i, want := range wantOrder {
+		joined := strings.Join(launches[i], " ")
+		if !strings.Contains(joined, want) {
+			t.Fatalf("launch[%d] = %q, want substring %q", i, joined, want)
+		}
+	}
+	if strings.Contains(stdout.String(), "selected PR #12") {
+		t.Fatalf("expected second round-1 PR #12 throttled, got stdout=%q", stdout.String())
+	}
+
+	// Verify all three launches were persisted.
+	rf, _, err := LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatalf("LoadReviews: %v", err)
+	}
+	for _, key := range []string{"10", "11", "13"} {
+		if rf.Reviews[key] == nil || rf.Reviews[key].Status != ReviewStatusLaunched {
+			t.Fatalf("expected PR #%s recorded as launched, got %+v", key, rf.Reviews[key])
+		}
+	}
+	if rf.Reviews["12"] != nil {
+		t.Fatalf("expected PR #12 not recorded, got %+v", rf.Reviews["12"])
+	}
+}
+
+func TestRunPRReviewGateBatchPendingCapAndDryRun(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	if err := SaveReviewsAtomic(reviewsPath, &ReviewsFile{
+		Reviews: map[string]*ReviewEntry{
+			"20": {PR: 20, HeadSHA: "old2020", ConversationID: "20202020-2020-2020-2020-202020202020", Round: 1, Status: ReviewStatusCompleted},
+			"21": {PR: 21, HeadSHA: "old2121", ConversationID: "21212121-2121-2121-2121-212121212121", Round: 2, Status: ReviewStatusCompleted},
+			"22": {PR: 22, HeadSHA: "done222", ConversationID: "22222222-2222-2222-2222-222222222222", Round: 1, Status: ReviewStatusCompleted},
+		},
+	}); err != nil {
+		t.Fatalf("SaveReviewsAtomic: %v", err)
+	}
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 19, State: "open", CreatedAt: "2026-12-26T20:00:00Z", Title: "Round 1 blocked by cap", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "aaa1919"}},
+			{Number: 20, State: "open", CreatedAt: "2026-12-26T20:05:00Z", Title: "Round 2 drain", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "bbb2020"}},
+			{Number: 21, State: "open", CreatedAt: "2026-12-26T20:10:00Z", Title: "Round 3 drain", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "ccc2121"}},
+			{Number: 22, State: "open", CreatedAt: "2026-12-26T20:15:00Z", Title: "Waiting on human", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "done222"}},
+		},
+	}
+
+	var stdout bytes.Buffer
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:       reviewsPath,
+		RepoDir:           dir,
+		StateDir:          ".review-panel",
+		RepoOwner:         "owner",
+		Mode:              "artifact",
+		MaxPendingReviews: 1,
+		DryRun:            true,
+		GitHubFactory:     func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:        func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		CleanupWT:         func(context.Context, string, int, io.Writer) {},
+		CmdArgs:           []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:            &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch dry-run: %v", err)
+	}
+	if len(launches) != 0 {
+		t.Fatalf("expected 0 launches in dry-run, got %d", len(launches))
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "would wake existing reviewer conversation 20202020-2020-2020-2020-202020202020 for PR #20") ||
+		!strings.Contains(out, "would wake existing reviewer conversation 21212121-2121-2121-2121-212121212121 for PR #21") ||
+		strings.Contains(out, "PR #19") {
+		t.Fatalf("unexpected dry-run batch output: %q", out)
+	}
+}
+
