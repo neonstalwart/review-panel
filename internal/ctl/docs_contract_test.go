@@ -272,7 +272,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 
 func TestVerdictTaxonomyContract(t *testing.T) {
 	root := repoRoot(t)
-	for _, dir := range []string{"shared", "skills"} {
+	for _, dir := range []string{"shared", "skills", ".agents/skills"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
 				return nil
@@ -310,12 +310,6 @@ func TestVerdictTaxonomyContract(t *testing.T) {
 		}
 	}
 	reviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
-	reviewerLow := strings.ToLower(reviewerSkill)
-	for _, banned := range []string{"approve with nits", "approve with reservations"} {
-		if strings.Contains(reviewerLow, banned) {
-			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md contains banned phrase %q", banned)
-		}
-	}
 	for _, tok := range []string{
 		"### Verdict Selection Criteria",
 		"`request-changes` (`REQUEST_CHANGES`):",
@@ -324,6 +318,7 @@ func TestVerdictTaxonomyContract(t *testing.T) {
 		"`comment` (`COMMENT`):",
 		"`approve` (`APPROVE`):",
 		"zero inline comments are attached",
+		"true semantic verdict",
 	} {
 		if !strings.Contains(reviewerSkill, tok) {
 			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md missing %q", tok)
