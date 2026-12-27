@@ -900,39 +900,50 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 		Stdout: &stdout,
 	}
 
-	// Poll 1: conflict alone does not check quota or wake.
+	// Poll 1: unreviewed conflict wakes once for head111 and records LastConflictKey.
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 1: %v", err)
 	}
-	if len(woke) != 0 || quotaCalls != 0 {
-		t.Fatalf("poll 1 should defer conflict-only wakeup, woke=%v quotaCalls=%d", woke, quotaCalls)
+	if len(woke) != 1 || quotaCalls != 1 {
+		t.Fatalf("poll 1 should wake unreviewed conflicted PR once, woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
-	if !strings.Contains(stdout.String(), "deferring rebase until next feedback/check event") {
-		t.Fatalf("poll 1 expected deferral log, got %q", stdout.String())
+	if !strings.Contains(woke[0], "merge conflicts with base branch") {
+		t.Fatalf("poll 1 expected conflict note in wakeup prompt, got %q", woke[0])
+	}
+	wf, _, err := LoadWatches(watchesPath)
+	if err != nil {
+		t.Fatalf("load watches after poll 1: %v", err)
+	}
+	if wf.Watches["41"].LastConflictKey != "head111" {
+		t.Fatalf("poll 1 expected LastConflictKey=head111, got %q", wf.Watches["41"].LastConflictKey)
 	}
 
-	// Poll 2: UNKNOWN mergeability does not wake.
-	gh.prs[41].Mergeable = nil
-	gh.prs[41].MergeableState = "unknown"
+	// Poll 2: repeat poll on the same conflicted head SHA defers without checking quota.
+	stdout.Reset()
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 2: %v", err)
 	}
-	if len(woke) != 0 || quotaCalls != 0 {
-		t.Fatalf("poll 2 woke=%v quotaCalls=%d", woke, quotaCalls)
+	if len(woke) != 1 || quotaCalls != 1 {
+		t.Fatalf("poll 2 should defer repeat conflict on same head SHA, woke=%v quotaCalls=%d", woke, quotaCalls)
+	}
+	if !strings.Contains(stdout.String(), "deferring rebase until next feedback/check event") {
+		t.Fatalf("poll 2 expected deferral log, got %q", stdout.String())
 	}
 
-	// Poll 3: new base advance causing conflict still defers wakeup.
-	gh.prs[41].Base.SHA = "base222"
-	gh.prs[41].Mergeable = &mergeableFalse
-	gh.prs[41].MergeableState = "dirty"
+	// Poll 3: UNKNOWN mergeability on a new head SHA does not wake.
+	gh.prs[41].Head.SHA = "head222"
+	gh.prs[41].Mergeable = nil
+	gh.prs[41].MergeableState = "unknown"
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 3: %v", err)
 	}
-	if len(woke) != 0 || quotaCalls != 0 {
+	if len(woke) != 1 || quotaCalls != 1 {
 		t.Fatalf("poll 3 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
 
-	// Poll 4: real feedback while conflicted wakes once and includes conflict summary.
+	// Poll 4: once a PR has feedback/reviews, conflict on a new head SHA defers until next feedback/CI event.
+	gh.prs[41].Mergeable = &mergeableFalse
+	gh.prs[41].MergeableState = "dirty"
 	gh.issueComments = map[int][]Comment{
 		41: {{
 			ID:                101,
@@ -944,11 +955,24 @@ func TestPollWatchesMergeConflictDetection(t *testing.T) {
 	if err := PollWatches(context.Background(), opts); err != nil {
 		t.Fatalf("poll 4: %v", err)
 	}
-	if len(woke) != 1 || quotaCalls != 1 {
+	if len(woke) != 2 || quotaCalls != 2 {
 		t.Fatalf("poll 4 woke=%v quotaCalls=%d", woke, quotaCalls)
 	}
-	if !strings.Contains(woke[0], "merge conflicts with base branch") {
-		t.Fatalf("poll 4 expected conflict note in wakeup prompt, got %q", woke[0])
+	if !strings.Contains(woke[1], "merge conflicts with base branch") {
+		t.Fatalf("poll 4 expected conflict note in wakeup prompt, got %q", woke[1])
+	}
+
+	// Poll 5: new head SHA with conflict on already-reviewed PR defers without waking.
+	gh.prs[41].Head.SHA = "head333"
+	stdout.Reset()
+	if err := PollWatches(context.Background(), opts); err != nil {
+		t.Fatalf("poll 5: %v", err)
+	}
+	if len(woke) != 2 || quotaCalls != 2 {
+		t.Fatalf("poll 5 should defer conflict on already-reviewed PR, woke=%v quotaCalls=%d", woke, quotaCalls)
+	}
+	if !strings.Contains(stdout.String(), "deferring rebase until next feedback/check event") {
+		t.Fatalf("poll 5 expected deferral log, got %q", stdout.String())
 	}
 }
 

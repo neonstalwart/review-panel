@@ -26,8 +26,8 @@ type WatchEntry struct {
 	PendingReviewIDs    []int64 `json:"pending_review_ids,omitempty"`
 	LastReviewCommentID int64   `json:"last_review_comment_id"`
 	LastFailedCheckKey  string  `json:"last_failed_check_key"`
-	// LastConflictKey is deprecated and no longer read or updated by pr-watch;
-	// retained for schema compatibility with existing pr-watches.json files.
+	// LastConflictKey records the head SHA for which pr-watch already sent a
+	// one-time rebase wakeup on an unreviewed conflicted PR, preventing loops.
 	LastConflictKey string `json:"last_conflict_key,omitempty"`
 }
 

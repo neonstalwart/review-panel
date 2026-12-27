@@ -240,6 +240,9 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 					curEntry.LastReviewCommentID = upd.LastReviewCommentID
 				}
 				curEntry.LastFailedCheckKey = upd.LastFailedCheckKey
+				if upd.LastConflictKey != "" {
+					curEntry.LastConflictKey = upd.LastConflictKey
+				}
 			}
 			return SaveWatchesAtomic(opts.WatchesPath, cur)
 		})
@@ -400,11 +403,25 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		}
 		newFailure := failedKey != "" && failedKey != w.LastFailedCheckKey
 
-		// Do not wake workers for merge conflicts alone; every feedback/check
-		// wakeup already rebases onto origin/main in step 2. Stalled unreviewed
-		// conflicted PRs intentionally wait for real feedback/CI or manual
-		// intervention rather than burning automatic rebase-only quota.
-		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure {
+		// Defer merge-conflict-only wakeups on already-reviewed PRs (every
+		// feedback/check wakeup already rebases onto origin/main in step 2).
+		// Exception: wake once per head SHA for unreviewed conflicted PRs with
+		// no feedback yet so pr-review-gate and pr-watch do not deadlock.
+		headSHA := strings.TrimSpace(prInfo.Head.SHA)
+		hasNoFeedbackYet := w.LastReviewID == 0 &&
+			w.LastIssueCommentID == 0 &&
+			w.LastReviewCommentID == 0 &&
+			newRVMax == 0 &&
+			newICMax == 0 &&
+			newRCMax == 0 &&
+			len(nextPending) == 0 &&
+			len(w.PendingReviewIDs) == 0
+		unreviewedConflict := prInfo.HasMergeConflicts() &&
+			hasNoFeedbackYet &&
+			headSHA != "" &&
+			w.LastConflictKey != headSHA
+
+		if len(newIC) == 0 && len(newRV) == 0 && len(newRC) == 0 && !newFailure && !unreviewedConflict {
 			if newICMax != w.LastIssueCommentID ||
 				newRVMax != w.LastReviewID ||
 				!slices.Equal(nextPending, w.PendingReviewIDs) ||
@@ -464,6 +481,9 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		w.PendingReviewIDs = nextPending
 		w.LastReviewCommentID = newRCMax
 		w.LastFailedCheckKey = failedKey
+		if unreviewedConflict {
+			w.LastConflictKey = headSHA
+		}
 		recordUpdate(key, w)
 		fmt.Fprintf(stdout, "pr-watch: woke %s for PR #%d (%s); quota %s.\n", w.ConversationID, w.PR, summary, quotaRes.Summary)
 	}
