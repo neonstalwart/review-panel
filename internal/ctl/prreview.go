@@ -561,20 +561,6 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 			continue
 		}
 
-		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
-		// individual PR before dispatching review quota onto a conflicted branch.
-		if detail, err := s.gh.GetPullRequest(ctx, pr.Number); err != nil {
-			if s.handleError(pr.Number, "fetch PR mergeability", err) {
-				return nil, deferredRound1, fmt.Errorf("fetch PR #%d mergeability: %w", pr.Number, err)
-			}
-		} else if detail != nil && detail.HasMergeConflicts() {
-			reason := fmt.Sprintf("has merge conflicts (mergeable_state=%q)", detail.MergeableState)
-			if err := s.labelNeedsHuman(ctx, pr.Number, reason); err != nil {
-				return nil, deferredRound1, err
-			}
-			continue
-		}
-
 		existingConvID := ""
 		if cand := entry.LatestConversationID(); cand != "" && validateConversationID(cand) == nil {
 			existingConvID = cand
@@ -602,6 +588,20 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 					fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d: %v (reusing via send-message)\n", existingConvID, pr.Number, err)
 				}
 			}
+		}
+
+		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
+		// individual PR before dispatching review quota onto a conflicted branch.
+		// Checked after InspectConversation so active/clarify conversations are
+		// skipped first, and without adding needs-human-review so pr-watch
+		// keeps routing real feedback/CI failures and MaxPendingReviews is unaffected.
+		if detail, err := s.gh.GetPullRequest(ctx, pr.Number); err != nil {
+			if s.handleError(pr.Number, "fetch PR mergeability", err) {
+				return nil, deferredRound1, fmt.Errorf("fetch PR #%d mergeability: %w", pr.Number, err)
+			}
+		} else if detail != nil && detail.HasMergeConflicts() {
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d has merge conflicts (mergeable_state=%q); skipping until rebased.\n", pr.Number, detail.MergeableState)
+			continue
 		}
 
 		if isLaunchedSameSHA && entry.Attempts >= s.maxLaunchAttempts {
