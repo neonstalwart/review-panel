@@ -240,18 +240,19 @@ All `ConversationService` operations (title prefix format & precedence, origin t
 | Priority | Condition / Banner Tier | `--state` | Prefix |
 | :--- | :--- | :--- | :--- |
 | 1 | Unresolved `❓ Question` finding or blocking/clarifying question awaiting user input via `ask_question` | `clarify` | `❓` |
-| 2 | `🔴 Caution banner` | `caution` | `🔴` |
+| 2 | Unpublished `🔴 Caution banner` | `caution` | `🔴` |
 | 3 | `🟣 Important banner` | `degraded` | `⚠️` |
-| 4 | `🟡 Warning banner` | `warning` | `🟡` |
-| 5 | `🟢 Tip banner` (0 unresolved findings, complete panel — ready to approve/merge; stays open) | `clean` | `🟢` |
-| 6 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
+| 4 | Unpublished `🟡 Warning banner` | `warning` | `🟡` |
+| 5 | Published `Comment` / `Request changes` awaiting external action (author response, CI, or next poll — non-archivable) | `waiting` | `💤` |
+| 6 | `🟢 Tip banner` (0 unresolved findings, complete panel — ready to approve/merge; stays open) | `clean` | `🟢` |
+| 7 | Merged or explicitly finished with 0 unresolved risk (auto-archive eligible for `review-panel:auto`) | `done` | `✅` |
 
-- Because `clarify` (`❓`, rank 2 in [conversation-lifecycle.md](../conversation-lifecycle.md)) outranks `approval`/`caution`/`degraded`/`warning`/`clean`/`done`, do not overwrite `❓` with a lower-precedence banner state when ending a turn to wait for user answers (and it is never auto-archived). On user reply, flip back to `⏳` (`--state running`), process the answers, update `review-<slug>.md`, and transition to the resulting state.
-- Reviews with remaining `Published` risk (e.g., `Request changes` or `Comment` awaiting author fixes) stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`) rather than transitioning to `done` (`✅`).
+- Because `clarify` (`❓`, rank 2 in [conversation-lifecycle.md](../conversation-lifecycle.md)) outranks `approval`/`caution`/`degraded`/`warning`/`waiting`/`clean`/`done`, do not overwrite `❓` with a lower-precedence banner state when ending a turn to wait for user answers (and it is never auto-archived). On user reply, flip back to `⏳` (`--state running`), process the answers, update `review-<slug>.md`, and transition to the resulting state.
+- Published `Comment` / `Request changes` reviews awaiting author fixes or CI transition to `waiting` (`💤`, non-archivable) via `--state waiting` alone rather than staying in active `🔴`/`🟡`/`✋` or transitioning to `done` (`✅`); unpublished artifacts with remaining unresolved/`Deferred` risk stay at `caution` (`🔴`), `degraded` (`⚠️`), or `warning` (`🟡`).
 - **Invoke** (`$REVIEW_PANEL_CTL_BIN` when set, otherwise the installed plugin binary):
 
 ```bash
-~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle --state <clarify|caution|degraded|warning|clean|done> [--fallback-title "<safe label>"] --archive-sweep
+~/.gemini/config/plugins/review-panel/bin/review-panel-ctl lifecycle --state <clarify|caution|degraded|warning|waiting|clean|done> [--fallback-title "<safe label>"] --archive-sweep
 ```
 
 ## Chat Reply Rule

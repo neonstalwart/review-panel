@@ -146,9 +146,10 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"$REVIEW_PANEL_CTL_BIN",
 		"standalone final tool call",
 		"allowlist only `<binary> lifecycle`",
-		"👤", "⏳", "❓", "✋", "🔴", "⚠️", "🟡", "🟢", "✅",
+		"👤", "⏳", "❓", "✋", "🔴", "⚠️", "🟡", "💤", "🟢", "✅",
+		"waiting", "idle-external",
 		"review-panel", "review-panel:manual", "review-panel:auto",
-		"--archive-sweep", "--project-id <id>", "ask_question", "❓ Question", "--state clarify", "Published",
+		"--archive-sweep", "--project-id <id>", "ask_question", "❓ Question", "--state clarify", "--state waiting", "published",
 		"annotations.tags", "metadata.tags", "no CLI override flag",
 	} {
 		if !strings.Contains(lcDoc, tok) {
@@ -178,6 +179,8 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"ask_question",
 		"--no-auto-archive",
 		`[--fallback-title "<safe label>"]`,
+		"waiting",
+		"💤",
 	} {
 		if !strings.Contains(sec, tok) {
 			t.Errorf("antigravity-artifact.md Conversation Lifecycle Sync missing %q", tok)
@@ -215,7 +218,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		t.Errorf("orchestrator.md Step 6 missing conversation title rule")
 	}
 	step7 := extractH2Section(t, orch, "Step 7: Iterate & Optional PR Publishing")
-	for _, tok := range []string{"antigravity-artifact.md", "conversation-lifecycle.md", "--state clarify", "Published", "✅", "standalone final tool call", "stay open for approval/merge"} {
+	for _, tok := range []string{"antigravity-artifact.md", "conversation-lifecycle.md", "--state clarify", "Published", "💤", "✅", "standalone final tool call", "stay open for approval/merge"} {
 		if !strings.Contains(step7, tok) {
 			t.Errorf("orchestrator.md Step 7 missing %q", tok)
 		}
@@ -226,7 +229,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		t.Errorf("github-pr.md Step 3 missing ✋")
 	}
 	step4PR := extractH2Section(t, ghPRDoc, "Step 4: Execute Only After Explicit Confirmation")
-	for _, tok := range []string{"conversation-lifecycle.md", "--archive-sweep", "Published", "`🟢` (`clean`) for a zero-finding `APPROVE`", "back from `⏳`", "stays open until merged", "standalone final tool call"} {
+	for _, tok := range []string{"conversation-lifecycle.md", "--archive-sweep", "Published", "💤", "waiting", "`🟢` (`clean`) for a zero-finding `APPROVE`", "back from `⏳`", "stays open until merged", "standalone final tool call"} {
 		if !strings.Contains(step4PR, tok) {
 			t.Errorf("github-pr.md Step 4 missing %q", tok)
 		}
@@ -242,7 +245,9 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"standalone final tool call",
 		"ask_question",
 		"--state clarify",
-		"<clarify|caution|degraded|warning|approval|clean|done>",
+		"<clarify|caution|degraded|warning|waiting|approval|clean|done>",
+		"💤",
+		"waiting",
 		"If `pr-review-submit` fails",
 		"https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>",
 		"--confirm-interactive",

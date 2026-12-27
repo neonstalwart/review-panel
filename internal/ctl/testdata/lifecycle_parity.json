@@ -7,6 +7,7 @@
       "caution",
       "degraded",
       "warning",
+      "waiting",
       "clean",
       "done"
     ],
@@ -31,10 +32,14 @@
     { "title": "⚠️ Review PR #5", "want": "degraded" },
     { "title": "⚠ Review PR #5b", "want": "degraded" },
     { "title": "🟡 Review PR #6", "want": "warning" },
+    { "title": "💤 Review PR #6b", "want": "waiting" },
     { "title": "🟢 Review PR #7", "want": "clean" },
     { "title": "✅ Review PR #8", "want": "done" },
     { "title": "🔴 🟢 Stacked PR #9", "want": "caution" },
     { "title": "  🟡  ✅ Stacked PR #10", "want": "warning" },
+    { "title": "🟡 💤 Stacked PR #10b", "want": "warning" },
+    { "title": "💤 🟢 Stacked PR #10c", "want": "waiting" },
+    { "title": "💤 ✅ Stacked PR #10d", "want": "waiting" },
     { "title": "⏳ ❓ ✋ PR", "want": "running" },
     { "title": "\n\t ⚠  Review PR #12", "want": "degraded" },
     { "title": "👤 🟡 Review PR #13", "want": "warning" },
@@ -303,11 +308,31 @@
       "want": false
     },
     {
+      "name": "waiting prefix blocked",
+      "conv": {
+        "id": "conv-17b",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "💤 PR #17b", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
       "name": "stacked caution+done blocked",
       "conv": {
         "id": "conv-18",
         "metadata": { "tags": ["review-panel:auto"] },
         "annotations": { "title": "🔴 ✅ PR #18", "tags": [], "pinned": false, "starred": false, "archived": false },
+        "state": { "runState": "RUN_STATE_IDLE" }
+      },
+      "want": false
+    },
+    {
+      "name": "stacked waiting+done blocked",
+      "conv": {
+        "id": "conv-18b",
+        "metadata": { "tags": ["review-panel:auto"] },
+        "annotations": { "title": "💤 ✅ PR #18b", "tags": [], "pinned": false, "starred": false, "archived": false },
         "state": { "runState": "RUN_STATE_IDLE" }
       },
       "want": false

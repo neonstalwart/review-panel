@@ -21,8 +21,8 @@ const (
 )
 
 var (
-	lifecyclePrefixRE       = regexp.MustCompile(`^(?:\s*(?:👤|⏳|❓|✋|🔴|🟡|🟢|✅|\x{26a0}\x{fe0f}?))+\s*`)
-	lifecycleSinglePrefixRE = regexp.MustCompile(`(?:⏳|❓|✋|🔴|🟡|🟢|✅|\x{26a0}\x{fe0f}?)`)
+	lifecyclePrefixRE       = regexp.MustCompile(`^(?:\s*(?:👤|⏳|❓|✋|🔴|🟡|💤|🟢|✅|\x{26a0}\x{fe0f}?))+\s*`)
+	lifecycleSinglePrefixRE = regexp.MustCompile(`(?:⏳|❓|✋|🔴|🟡|💤|🟢|✅|\x{26a0}\x{fe0f}?)`)
 	lifecycleCtrlRE         = regexp.MustCompile(`[\x00-\x1f\x7f]+`)
 
 	// LifecycleStateOrder defines canonical lifecycle states from highest to lowest precedence.
@@ -33,6 +33,7 @@ var (
 		"caution",
 		"degraded",
 		"warning",
+		"waiting",
 		"clean",
 		"done",
 	}
@@ -45,6 +46,7 @@ var (
 		"caution":  "🔴",
 		"degraded": "\u26a0\ufe0f",
 		"warning":  "🟡",
+		"waiting":  "💤",
 		"clean":    "🟢",
 		"done":     "✅",
 	}
@@ -56,8 +58,9 @@ var (
 		"caution":  3,
 		"degraded": 4,
 		"warning":  5,
-		"clean":    6,
-		"done":     7,
+		"waiting":  6,
+		"clean":    7,
+		"done":     8,
 	}
 
 	lifecycleEmojiToState = map[string]string{
@@ -68,6 +71,7 @@ var (
 		"\u26a0\ufe0f": "degraded",
 		"\u26a0":       "degraded",
 		"🟡":             "warning",
+		"💤":             "waiting",
 		"🟢":             "clean",
 		"✅":             "done",
 	}
@@ -80,6 +84,7 @@ var (
 		"caution":  "caution",
 		"degraded": "degraded",
 		"warning":  "warning",
+		"waiting":  "waiting",
 		"clean":    "clean",
 		"done":     "done",
 		// Readable aliases
@@ -93,6 +98,7 @@ var (
 		"incomplete":        "degraded",
 		"comment":           "warning",
 		"needs-attention":   "warning",
+		"idle-external":     "waiting",
 		"approve":           "clean",
 		"healthy":           "clean",
 		"resolved":          "done",
