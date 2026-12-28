@@ -196,8 +196,7 @@ func callConversationServiceWithLimit(ctx context.Context, httpClient *http.Clie
 	return respBody, nil
 }
 
-// GetConversation queries ConversationService/GetConversation on the local Antigravity LS.
-func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) (*ConversationInfo, error) {
+func getConversationRaw(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) (*ConversationInfo, error) {
 	convID = strings.TrimSpace(convID)
 	if err := validateConversationID(convID); err != nil {
 		return nil, err
@@ -206,7 +205,7 @@ func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfT
 		ConversationID string `json:"conversationId"`
 	}{ConversationID: convID}, defaultLSResponseLimitBytes)
 	if err != nil {
-		return nil, wrapLSUnavailable("LS unavailable", err)
+		return nil, err
 	}
 
 	var envelope struct {
@@ -227,6 +226,15 @@ func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfT
 		return nil, fmt.Errorf("decode GetConversation response: %w", err)
 	}
 	return &direct, nil
+}
+
+// GetConversation queries ConversationService/GetConversation on the local Antigravity LS.
+func GetConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) (*ConversationInfo, error) {
+	info, err := getConversationRaw(ctx, httpClient, lsAddr, csrfToken, convID)
+	if err != nil {
+		return nil, wrapLSUnavailable("LS unavailable", err)
+	}
+	return info, nil
 }
 
 // ListConversationsRequest filters ConversationService/ListConversations requests.

@@ -2,6 +2,7 @@ package ctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -351,7 +352,7 @@ func SweepAutoArchiveConversations(ctx context.Context, opts ArchiveSweepOptions
 	archiveFn := opts.Archive
 	if archiveFn == nil {
 		archiveFn = func(ctx context.Context, convID string) error {
-			return ArchiveConversation(ctx, opts.HTTPClient, opts.LSAddr, opts.CSRFToken, convID)
+			return archiveConversationUnchecked(ctx, opts.HTTPClient, opts.LSAddr, opts.CSRFToken, convID)
 		}
 	}
 
@@ -396,6 +397,9 @@ func SweepAutoArchiveConversations(ctx context.Context, opts ArchiveSweepOptions
 				continue
 			}
 			if err := archiveFn(ctx, convID); err != nil {
+				if errors.Is(err, ErrArchiveSkipped) {
+					continue
+				}
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", convID, err))
 				continue
 			}

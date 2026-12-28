@@ -366,6 +366,10 @@ func (s *prReviewGateState) archiveClosedReviews(ctx context.Context, rf *Review
 		if s.opts.Archive != nil {
 			for _, convID := range pendingIDs {
 				if err := s.opts.Archive(ctx, convID); err != nil {
+					if errors.Is(err, ErrArchiveSkipped) {
+						fmt.Fprintf(s.stdout, "pr-review-gate: skipping archive for review conversation %s for PR #%d (%v).\n", convID, entry.PR, err)
+						continue
+					}
 					fmt.Fprintf(s.stderr, "warn: cannot archive review conversation %s for PR #%d: %v\n", convID, entry.PR, err)
 					failedIDs = append(failedIDs, convID)
 				} else {
