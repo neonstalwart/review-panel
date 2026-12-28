@@ -28,7 +28,7 @@ jobs:
     with:
       issue_number: ${{ github.event_name == 'workflow_dispatch' && inputs.issue_number || '' }}
       model: ${{ vars.TRIAGE_MODEL }}
-      repo_context: "the `review-panel` Antigravity plugin and multi-project autoworker repository"
+      repo_context: "the `review-panel` Antigravity plugin and multi-project automation repository (`review-panel-ctl`)"
       context_files: "AGENTS.md,README.md,docs/review-panel-ctl.md"
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
