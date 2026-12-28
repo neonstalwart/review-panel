@@ -93,6 +93,38 @@ func withFileLock(lockPath string, fn func() error) error {
 	return fn()
 }
 
+// ErrLockBusy is returned by withFileLockNonBlocking when another process holds the lock.
+var ErrLockBusy = errors.New("lock busy")
+
+func withFileLockNonBlocking(lockPath string, fn func() error) error {
+	dir := filepath.Dir(lockPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open lock %s: %w", lockPath, err)
+	}
+	defer f.Close()
+
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return ErrLockBusy
+		}
+		return fmt.Errorf("flock %s: %w", lockPath, err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}()
+	return fn()
+}
+
 func sortedNumericKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

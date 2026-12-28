@@ -347,7 +347,7 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveProject safe: %v", err)
 	}
-	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || DefaultMaxPendingReviews != 0 || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 10 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir || proj.NeedsHumanMinQuota5H != DefaultNeedsHumanMinQuota5H || proj.NeedsHumanMinQuotaWeekly != DefaultNeedsHumanMinQuotaWeekly || proj.NeedsHumanCooldown != DefaultNeedsHumanCooldown || !proj.NeedsHuman.Enabled {
+	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || DefaultMaxPendingReviews != 0 || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 10 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir || proj.NeedsHumanMinQuota5H != DefaultNeedsHumanMinQuota5H || proj.NeedsHumanMinQuotaWeekly != DefaultNeedsHumanMinQuotaWeekly || proj.NeedsHumanCooldown != DefaultNeedsHumanCooldown || proj.NeedsHuman.Enabled {
 		t.Fatalf("unexpected safe defaults: %+v", proj)
 	}
 

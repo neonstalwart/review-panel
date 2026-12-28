@@ -299,4 +299,13 @@ func TestCollectFleetStatusAndBroadcast(t *testing.T) {
 	if len(nhStatus.Members) != 1 || nhStatus.Members[0].Group != "needs-human" || nhStatus.Members[0].Issue != 67 || nhStatus.Members[0].ConversationID != "conv-nh-67" {
 		t.Fatalf("unexpected needs-human fleet members: %+v", nhStatus.Members)
 	}
+	nhBroadcast, err := BroadcastFleet(ctx, FleetBroadcastOptions{
+		Members: nhStatus.Members,
+		Group:   "needs-human",
+		Message: "ping",
+		DryRun:  true,
+	})
+	if err != nil || len(nhBroadcast.Targets) != 1 || nhBroadcast.Targets[0].Issue != 67 || nhBroadcast.Targets[0].ConversationID != "conv-nh-67" {
+		t.Fatalf("unexpected needs-human broadcast result: (%+v, %v)", nhBroadcast, err)
+	}
 }

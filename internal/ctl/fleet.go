@@ -203,9 +203,9 @@ type ConversationInfo struct {
 	State       ConversationState       `json:"state"`
 }
 
-// FleetMember represents one tracked reviewer or worker conversation.
+// FleetMember represents one tracked reviewer, worker, or needs-human conversation.
 type FleetMember struct {
-	Group          string `json:"group"` // "reviewer" | "worker"
+	Group          string `json:"group"` // "reviewer" | "worker" | "needs-human"
 	PR             int    `json:"pr"`
 	Issue          int    `json:"issue,omitempty"`
 	Branch         string `json:"branch,omitempty"`
@@ -264,7 +264,7 @@ func normalizeFleetGroup(raw string) (string, error) {
 	}
 }
 
-// CollectFleetStatus aggregates tracked reviewer/worker conversations and optional live LS state.
+// CollectFleetStatus aggregates tracked reviewer/worker/needs-human conversations and optional live LS state.
 func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetStatus, error) {
 	group, err := normalizeFleetGroup(opts.Group)
 	if err != nil {
@@ -462,7 +462,7 @@ func SendFleetMessage(ctx context.Context, repoDir, agentAPIBin, title, convID, 
 // FleetBroadcastOptions configures BroadcastFleet filtering and delivery.
 type FleetBroadcastOptions struct {
 	Members         []FleetMember
-	Group           string // "all" | "reviewers" | "workers"
+	Group           string // "all" | "reviewers" | "workers" | "needs-human"
 	PRFilter        []int
 	StatusFilter    string
 	ExcludeConvIDs  []string
@@ -477,6 +477,7 @@ type FleetBroadcastOptions struct {
 type FleetBroadcastTarget struct {
 	Group          string `json:"group"`
 	PR             int    `json:"pr"`
+	Issue          int    `json:"issue,omitempty"`
 	ConversationID string `json:"conversation_id"`
 	Status         string `json:"status"` // "dry-run" | "sent" | "failed"
 	Error          string `json:"error,omitempty"`
@@ -575,6 +576,7 @@ func BroadcastFleet(ctx context.Context, opts FleetBroadcastOptions) (*FleetBroa
 		target := FleetBroadcastTarget{
 			Group:          m.Group,
 			PR:             m.PR,
+			Issue:          m.Issue,
 			ConversationID: convID,
 		}
 		if opts.DryRun {

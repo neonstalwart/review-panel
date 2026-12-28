@@ -217,4 +217,31 @@ func TestCreateConversation(t *testing.T) {
 	if _, err := CreateConversation(ctx, client, "", "tok", CreateConversationRequest{}); err == nil || !strings.Contains(err.Error(), "LS unavailable") {
 		t.Fatalf("expected LS unavailable error, got %v", err)
 	}
+
+	// Direct (unwrapped) JSON response works.
+	directClient := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.WriteString(`{"id":"conv-direct-2"}`)
+			return rec.Result(), nil
+		}),
+	}
+	directInfo, err := CreateConversation(ctx, directClient, "127.0.0.1:4242", "csrf-tok", CreateConversationRequest{Title: "direct"})
+	if err != nil || directInfo == nil || directInfo.ID != "conv-direct-2" {
+		t.Fatalf("direct CreateConversation = (%+v, %v)", directInfo, err)
+	}
+
+	// Invalid returned conversation ID is rejected.
+	badIDClient := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.WriteString(`{"conversation":{"id":"../bad"}}`)
+			return rec.Result(), nil
+		}),
+	}
+	if _, err := CreateConversation(ctx, badIDClient, "127.0.0.1:4242", "csrf-tok", CreateConversationRequest{Title: "bad"}); err == nil || !strings.Contains(err.Error(), "invalid conversation ID") {
+		t.Fatalf("expected invalid conversation ID error, got %v", err)
+	}
 }

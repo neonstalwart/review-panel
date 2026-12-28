@@ -280,7 +280,8 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cooldown, err := ctl.ParseNonNegativeDurationEnv("NEEDS_HUMAN_COOLDOWN", time.Hour)
+	defaultCooldown, _ := time.ParseDuration(ctl.DefaultNeedsHumanCooldown)
+	cooldown, err := ctl.ParseNonNegativeDurationEnv("NEEDS_HUMAN_COOLDOWN", defaultCooldown)
 	if err != nil {
 		return err
 	}
@@ -307,17 +308,18 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 	}
 
 	return ctl.PollNeedsHuman(pollCtx, ctl.NeedsHumanPollOptions{
-		StatePath: statePath,
-		RepoDir:   repoDir,
-		StateDir:  stateDir,
-		RepoSlug:  repoSlug,
-		Labels:    configuredLabels(),
-		GHBin:     ghBin,
-		CTLBin:    ctlBin,
-		Model:     model,
-		ProjectID: projectID,
-		Cooldown:  cooldown,
-		DryRun:    os.Getenv("NEEDS_HUMAN_DRY_RUN") == "1",
+		StatePath:      statePath,
+		RepoDir:        repoDir,
+		StateDir:       stateDir,
+		RepoSlug:       repoSlug,
+		Labels:         configuredLabels(),
+		AllowedAuthors: ctl.ParseAllowedAuthorsEnv(os.Getenv("ALLOWED_AUTHORS")),
+		GHBin:          ghBin,
+		CTLBin:         ctlBin,
+		Model:          model,
+		ProjectID:      projectID,
+		Cooldown:       cooldown,
+		DryRun:         os.Getenv("NEEDS_HUMAN_DRY_RUN") == "1",
 		GitHubFactory: func(ctx context.Context) (ctl.NeedsHumanGitHubClient, error) {
 			gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
 			return gh, err

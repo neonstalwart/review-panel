@@ -135,6 +135,13 @@ func resolveFleetTarget(ctx context.Context, repoFlag, projectFlag, registryFlag
 	return buildFleetTarget(homeDir, repoDir, validStateDir, ignoreAmbientFiles)
 }
 
+func formatFleetTargetRef(pr, issue int) string {
+	if pr > 0 {
+		return fmt.Sprintf("PR #%-4d", pr)
+	}
+	return fmt.Sprintf("Issue #%-4d", issue)
+}
+
 func splitCSV(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
@@ -269,11 +276,7 @@ func runFleetStatusCmd(ctx context.Context, args []string) error {
 		} else if m.Group == "worker" && m.Issue > 0 {
 			extra = fmt.Sprintf(" issue=#%d", m.Issue)
 		}
-		if m.PR > 0 {
-			fmt.Printf("  %-11s PR #%-4d %s  state=%s%s%s\n", m.Group, m.PR, m.ConversationID, state, extra, archived)
-		} else {
-			fmt.Printf("  %-11s Issue #%-4d %s  state=%s%s%s\n", m.Group, m.Issue, m.ConversationID, state, extra, archived)
-		}
+		fmt.Printf("  %-11s %s %s  state=%s%s%s\n", m.Group, formatFleetTargetRef(m.PR, m.Issue), m.ConversationID, state, extra, archived)
 	}
 	return nil
 }
@@ -374,9 +377,9 @@ func runFleetBroadcastCmd(ctx context.Context, args []string) error {
 	}
 	for _, t := range res.Targets {
 		if t.Error != "" {
-			fmt.Printf("  %-8s PR #%-4d %s  %s (%s)\n", t.Group, t.PR, t.ConversationID, t.Status, t.Error)
+			fmt.Printf("  %-11s %s %s  %s (%s)\n", t.Group, formatFleetTargetRef(t.PR, t.Issue), t.ConversationID, t.Status, t.Error)
 		} else {
-			fmt.Printf("  %-8s PR #%-4d %s  %s\n", t.Group, t.PR, t.ConversationID, t.Status)
+			fmt.Printf("  %-11s %s %s  %s\n", t.Group, formatFleetTargetRef(t.PR, t.Issue), t.ConversationID, t.Status)
 		}
 	}
 	if res.Failed > 0 {
