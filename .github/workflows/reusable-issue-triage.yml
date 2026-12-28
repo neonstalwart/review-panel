@@ -63,6 +63,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue_number || github.event.issue.number }}
+          EVENT_NAME: ${{ github.event_name }}
           EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
@@ -286,25 +287,34 @@ jobs:
 
           def wrap_untrusted(tag, text):
               safe = re.sub(
-                  rf"</\s*{re.escape(tag)}\s*>",
-                  f"&lt;/{tag}&gt;",
+                  r"<(\s*/?\s*untrusted_issue_(?:title|body)\b)",
+                  r"&lt;\1",
                   text,
                   flags=re.IGNORECASE,
               )
               return f"<{tag}>\n{safe}\n</{tag}>"
 
 
+          def should_skip_untrusted_event(event_name, author_association):
+              event = (event_name or "").strip()
+              if event == "workflow_dispatch":
+                  return False
+              assoc = (author_association or "").strip().upper()
+              return assoc not in TRUSTED_AUTHOR_ASSOCIATIONS
+
+
           def evaluate_triage_result(
               model, spec_ready_label, author_association, text, finish_reason
           ):
-              truncated = finish_reason == "MAX_TOKENS"
+              reason = (finish_reason or "").strip()
+              abnormal_finish = bool(reason) and reason != "STOP"
               open_questions = has_open_questions(text)
               assoc = (author_association or "").strip().upper()
               trusted_author = assoc in TRUSTED_AUTHOR_ASSOCIATIONS
               ready = (
                   bool(spec_ready_label)
                   and trusted_author
-                  and not truncated
+                  and not abnormal_finish
                   and not open_questions
               )
               if ready:
@@ -312,9 +322,10 @@ jobs:
                       f"_Triaged by `{model}`. No blocking open questions detected — added "
                       f"**`{spec_ready_label}`**. Add **`agent:approved`** when ready for autonomous PR implementation._"
                   )
-              elif truncated and spec_ready_label:
+              elif abnormal_finish and spec_ready_label:
+                  kind = "truncated" if reason == "MAX_TOKENS" else "incomplete"
                   footer = (
-                      f"_Triaged by `{model}` (truncated: `MAX_TOKENS`). **`{spec_ready_label}`** "
+                      f"_Triaged by `{model}` ({kind}: `{reason}`). **`{spec_ready_label}`** "
                       f"was not added. Review manually or re-run triage._"
                   )
               elif open_questions and spec_ready_label:
@@ -402,6 +413,7 @@ jobs:
               repo_context = os.environ.get("REPO_CONTEXT", "").strip() or "this repository"
               context_files_raw = os.environ.get("CONTEXT_FILES", "").strip()
               spec_ready_label = os.environ.get("SPEC_READY_LABEL", "").strip()
+              event_name = os.environ.get("EVENT_NAME", "").strip()
               repo = os.environ["GITHUB_REPOSITORY"]
               gh_token = os.environ["GITHUB_TOKEN"]
 
@@ -415,6 +427,13 @@ jobs:
                       os.environ.get("ISSUE_BODY", ""),
                       os.environ.get("ISSUE_AUTHOR_ASSOCIATION", ""),
                   )
+                  if should_skip_untrusted_event(event_name, author_association):
+                      assoc_display = (author_association or "").strip().upper() or "NONE"
+                      print(
+                          f"Skipping issue #{issue_num} on event {event_name!r}: "
+                          f"author_association {assoc_display!r} is outside OWNER/MEMBER/COLLABORATOR."
+                      )
+                      return 0
                   file_tree = get_file_tree()
                   prompt = build_prompt(
                       repo_context, context_files_raw, file_tree, issue_num, title, body
