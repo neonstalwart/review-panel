@@ -601,4 +601,29 @@ func TestRecordCommentReplyWake(t *testing.T) {
 	if reg.LastCommentID != 8163992334 || reg.LastCommentAt != "2026-12-28T10:05:00Z" || reg.CompletedAt == "" {
 		t.Fatalf("expected LastComment preserved and CompletedAt set, got %+v", reg)
 	}
+
+	// RollbackCommentReplyWake restores previous watermark only when SHA and recordedID match.
+	if _, _, err := RecordCommentReplyWake(reviewsPath, 68, "newsha4", 8163999000, "2026-12-28T12:00:00Z"); err != nil {
+		t.Fatalf("RecordCommentReplyWake 8163999000: %v", err)
+	}
+	// Mismatched recordedCommentID is a no-op.
+	if err := RollbackCommentReplyWake(reviewsPath, 68, "newsha4", 8163998888, 8163992334, "2026-12-28T10:05:00Z"); err != nil {
+		t.Fatalf("RollbackCommentReplyWake mismatch id: %v", err)
+	}
+	// Mismatched headSHA is a no-op.
+	if err := RollbackCommentReplyWake(reviewsPath, 68, "wrongsha", 8163999000, 8163992334, "2026-12-28T10:05:00Z"); err != nil {
+		t.Fatalf("RollbackCommentReplyWake mismatch sha: %v", err)
+	}
+	rfMid, _, _ := LoadReviews(reviewsPath)
+	if rfMid.Reviews["68"].LastCommentID != 8163999000 {
+		t.Fatalf("expected mismatched rollback no-op, got LastCommentID=%d", rfMid.Reviews["68"].LastCommentID)
+	}
+	// Matching rollback restores previous watermark.
+	if err := RollbackCommentReplyWake(reviewsPath, 68, "newsha4", 8163999000, 8163992334, "2026-12-28T10:05:00Z"); err != nil {
+		t.Fatalf("RollbackCommentReplyWake: %v", err)
+	}
+	rfAfter, _, _ := LoadReviews(reviewsPath)
+	if rfAfter.Reviews["68"].LastCommentID != 8163992334 || rfAfter.Reviews["68"].LastCommentAt != "2026-12-28T10:05:00Z" {
+		t.Fatalf("expected watermark restored, got %+v", rfAfter.Reviews["68"])
+	}
 }

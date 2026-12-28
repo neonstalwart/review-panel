@@ -406,19 +406,26 @@ func RegisterReviewWithProgress(reviewsPath string, pr int, headSHA string, roun
 // It returns alreadyHandled=true when the entry was concurrently updated or already
 // recorded a comment ID >= commentID.
 func RecordCommentReplyWake(reviewsPath string, pr int, headSHA string, commentID int64, commentAt string) (*ReviewEntry, bool, error) {
+	entry, _, _, alreadyHandled, err := recordCommentReplyWakeWithPrev(reviewsPath, pr, headSHA, commentID, commentAt)
+	return entry, alreadyHandled, err
+}
+
+func recordCommentReplyWakeWithPrev(reviewsPath string, pr int, headSHA string, commentID int64, commentAt string) (*ReviewEntry, int64, string, bool, error) {
 	if pr <= 0 {
-		return nil, false, fmt.Errorf("invalid pr number: %d", pr)
+		return nil, 0, "", false, fmt.Errorf("invalid pr number: %d", pr)
 	}
 	headSHA = strings.TrimSpace(headSHA)
 	if headSHA == "" {
-		return nil, false, errors.New("head-sha is required")
+		return nil, 0, "", false, errors.New("head-sha is required")
 	}
 	if commentID <= 0 {
-		return nil, false, fmt.Errorf("invalid comment id: %d", commentID)
+		return nil, 0, "", false, fmt.Errorf("invalid comment id: %d", commentID)
 	}
 	commentAt = strings.TrimSpace(commentAt)
 
 	var entry *ReviewEntry
+	var prevID int64
+	var prevAt string
 	var alreadyHandled bool
 	err := WithReviewsLock(reviewsPath, func() error {
 		rf, _, err := LoadReviews(reviewsPath)
@@ -437,6 +444,8 @@ func RecordCommentReplyWake(reviewsPath string, pr int, headSHA string, commentI
 			alreadyHandled = true
 			return nil
 		}
+		prevID = existing.LastCommentID
+		prevAt = existing.LastCommentAt
 		existing.LastCommentID = commentID
 		if commentAt != "" {
 			existing.LastCommentAt = commentAt
@@ -446,9 +455,42 @@ func RecordCommentReplyWake(reviewsPath string, pr int, headSHA string, commentI
 		return SaveReviewsAtomic(reviewsPath, rf)
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, 0, "", false, err
 	}
-	return entry, alreadyHandled, nil
+	return entry, prevID, prevAt, alreadyHandled, nil
+}
+
+// RollbackCommentReplyWake restores prevCommentID/prevCommentAt on a completed
+// review entry when a comment-reply wakeup delivery fails transiently, only if
+// the entry still matches headSHA and recordedCommentID.
+func RollbackCommentReplyWake(reviewsPath string, pr int, headSHA string, recordedCommentID int64, prevCommentID int64, prevCommentAt string) error {
+	if pr <= 0 {
+		return fmt.Errorf("invalid pr number: %d", pr)
+	}
+	headSHA = strings.TrimSpace(headSHA)
+	if headSHA == "" {
+		return errors.New("head-sha is required")
+	}
+	if recordedCommentID <= 0 {
+		return fmt.Errorf("invalid recorded comment id: %d", recordedCommentID)
+	}
+	return WithReviewsLock(reviewsPath, func() error {
+		rf, _, err := LoadReviews(reviewsPath)
+		if err != nil {
+			return err
+		}
+		key := strconv.Itoa(pr)
+		existing := rf.Reviews[key]
+		if existing == nil || !existing.IsCompleted() || !strings.EqualFold(strings.TrimSpace(existing.HeadSHA), headSHA) {
+			return nil
+		}
+		if existing.LastCommentID != recordedCommentID {
+			return nil
+		}
+		existing.LastCommentID = prevCommentID
+		existing.LastCommentAt = strings.TrimSpace(prevCommentAt)
+		return SaveReviewsAtomic(reviewsPath, rf)
+	})
 }
 
 // AttachReviewConversation records convID on an in-flight launched review entry
