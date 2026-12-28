@@ -98,6 +98,9 @@ func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, c
 	if err := validateConversationID(convID); err != nil {
 		return fmt.Errorf("archive unavailable: %w", err)
 	}
+	if httpClient == nil {
+		httpClient = newDefaultLSHTTPClient(defaultLSHTTPTimeout)
+	}
 	info, err := getConversationRaw(ctx, httpClient, lsAddr, csrfToken, convID)
 	if err != nil {
 		return wrapLSUnavailable("archive unavailable", err)
