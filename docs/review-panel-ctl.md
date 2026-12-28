@@ -202,7 +202,7 @@ If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/p
 
 ## Optional GitHub Issue Triage
 
-[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx`/transport errors with exponential backoff, configures `thinkingConfig`, checks `finishReason`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions and output was not truncated.
+[`.github/workflows/reusable-issue-triage.yml`](../.github/workflows/reusable-issue-triage.yml) provides a reusable `workflow_call` Gemini issue triage job outside the installed plugin payload. It injects `git ls-files` plus configured context files (32k chars/file), wraps issue title and body in untrusted-data XML delimiters (neutralizing embedded tag variants), sends `GEMINI_API_KEY` via `x-goog-api-key`, retries transient `429`/`5xx`/transport errors with exponential backoff, configures `thinkingConfig`, skips untrusted `issues` events outside `OWNER`/`MEMBER`/`COLLABORATOR`, fails closed on non-`STOP` `finishReason`, and only adds `agent:spec-ready` when **Open Questions / Decisions Needed** has no blocking questions and the author association is `OWNER`, `MEMBER`, or `COLLABORATOR`.
 
 | Input | Default | Description |
 | --- | --- | --- |
