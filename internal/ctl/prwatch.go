@@ -59,8 +59,27 @@ func isTrustedAuthor(login, association string, allowed map[string]struct{}) boo
 	}
 }
 
-// ArchiveConversation archives an Antigravity conversation via ConversationService.
-func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) error {
+// ErrArchiveSkipped is returned (wrapped) by ArchiveConversation when a
+// conversation is intentionally left unarchived (for example, pinned or starred).
+var ErrArchiveSkipped = errors.New("archive skipped")
+
+// ArchiveSkippedError describes why ArchiveConversation skipped archiving.
+type ArchiveSkippedError struct {
+	Reason string
+}
+
+func (e *ArchiveSkippedError) Error() string {
+	if e == nil || strings.TrimSpace(e.Reason) == "" {
+		return ErrArchiveSkipped.Error()
+	}
+	return fmt.Sprintf("archive skipped: %s", e.Reason)
+}
+
+func (e *ArchiveSkippedError) Unwrap() error {
+	return ErrArchiveSkipped
+}
+
+func archiveConversationUnchecked(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) error {
 	convID = strings.TrimSpace(convID)
 	if err := validateConversationID(convID); err != nil {
 		return fmt.Errorf("archive unavailable: %w", err)
@@ -70,6 +89,35 @@ func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, c
 		Archived: &archived,
 	})
 	return wrapLSUnavailable("archive unavailable", err)
+}
+
+// ArchiveConversation archives an Antigravity conversation via ConversationService,
+// skipping conversations that are pinned, starred, or already archived.
+func ArchiveConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) error {
+	convID = strings.TrimSpace(convID)
+	if err := validateConversationID(convID); err != nil {
+		return fmt.Errorf("archive unavailable: %w", err)
+	}
+	info, err := getConversationRaw(ctx, httpClient, lsAddr, csrfToken, convID)
+	if err != nil {
+		return wrapLSUnavailable("archive unavailable", err)
+	}
+	if info != nil {
+		if info.Annotations.Archived {
+			return nil
+		}
+		var reasons []string
+		if info.Annotations.Pinned {
+			reasons = append(reasons, "pinned")
+		}
+		if info.Annotations.Starred {
+			reasons = append(reasons, "starred")
+		}
+		if len(reasons) > 0 {
+			return &ArchiveSkippedError{Reason: strings.Join(reasons, " and ")}
+		}
+	}
+	return archiveConversationUnchecked(ctx, httpClient, lsAddr, csrfToken, convID)
 }
 
 // CleanupWorktree removes an isolated git worktree contained under
@@ -310,7 +358,11 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 			archived := false
 			if opts.Archive != nil {
 				if err := opts.Archive(ctx, w.ConversationID); err != nil {
-					fmt.Fprintf(stderr, "warn: cannot archive %s: %v\n", w.ConversationID, err)
+					if errors.Is(err, ErrArchiveSkipped) {
+						fmt.Fprintf(stdout, "pr-watch: skipping archive for %s (%v).\n", w.ConversationID, err)
+					} else {
+						fmt.Fprintf(stderr, "warn: cannot archive %s: %v\n", w.ConversationID, err)
+					}
 				} else {
 					archived = true
 				}

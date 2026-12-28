@@ -108,34 +108,127 @@ func TestPollWatchesMissingOrEmptySkipsEverything(t *testing.T) {
 }
 
 func TestArchiveConversationRequest(t *testing.T) {
-	var gotHeader, gotProto, gotCT, gotPath string
-	var gotBody map[string]any
+	var seenPaths []string
+	var gotHeader, gotProto, gotCT string
+	var gotUpdateBody map[string]any
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
+		seenPaths = append(seenPaths, r.URL.Path)
 		gotHeader = r.Header.Get("x-antigravity-csrf-token")
 		gotProto = r.Header.Get("Connect-Protocol-Version")
 		gotCT = r.Header.Get("Content-Type")
 		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &gotBody)
-		w.WriteHeader(http.StatusOK)
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/GetConversation":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-123","annotations":{"pinned":false,"starred":false,"archived":false}}}`))
+		case "/product.v1.ConversationService/UpdateConversation":
+			_ = json.Unmarshal(b, &gotUpdateBody)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	})
 
 	if err := ArchiveConversation(context.Background(), newTestHTTPClient(handler), "127.0.0.1:8080", "csrf-xyz", "conv-123"); err != nil {
 		t.Fatalf("ArchiveConversation: %v", err)
 	}
-	if gotPath != "/product.v1.ConversationService/UpdateConversation" {
-		t.Fatalf("path = %q", gotPath)
+	wantPaths := []string{
+		"/product.v1.ConversationService/GetConversation",
+		"/product.v1.ConversationService/UpdateConversation",
+	}
+	if !reflect.DeepEqual(seenPaths, wantPaths) {
+		t.Fatalf("paths = %v, want %v", seenPaths, wantPaths)
 	}
 	if gotHeader != "csrf-xyz" || gotProto != "1" || gotCT != "application/json" {
 		t.Fatalf("unexpected headers: csrf=%q proto=%q ct=%q", gotHeader, gotProto, gotCT)
 	}
-	if gotBody["conversationId"] != "conv-123" {
-		t.Fatalf("unexpected body: %+v", gotBody)
+	if gotUpdateBody["conversationId"] != "conv-123" {
+		t.Fatalf("unexpected body: %+v", gotUpdateBody)
 	}
-	anns, _ := gotBody["annotations"].(map[string]any)
+	anns, _ := gotUpdateBody["annotations"].(map[string]any)
 	if anns["archived"] != true {
-		t.Fatalf("expected annotations.archived=true, got %+v", gotBody)
+		t.Fatalf("expected annotations.archived=true, got %+v", gotUpdateBody)
+	}
+}
+
+func TestArchiveConversationSkipsPinnedStarredAndArchived(t *testing.T) {
+	cases := []struct {
+		name         string
+		getResp      string
+		wantSkipped  bool
+		wantReason   string
+		wantUpdated  bool
+	}{
+		{
+			name:        "pinned",
+			getResp:     `{"conversation":{"id":"conv-pin","annotations":{"pinned":true,"starred":false,"archived":false}}}`,
+			wantSkipped: true,
+			wantReason:  "pinned",
+			wantUpdated: false,
+		},
+		{
+			name:        "starred",
+			getResp:     `{"conversation":{"id":"conv-star","annotations":{"pinned":false,"starred":true,"archived":false}}}`,
+			wantSkipped: true,
+			wantReason:  "starred",
+			wantUpdated: false,
+		},
+		{
+			name:        "pinned and starred",
+			getResp:     `{"conversation":{"id":"conv-both","annotations":{"pinned":true,"starred":true,"archived":false}}}`,
+			wantSkipped: true,
+			wantReason:  "pinned and starred",
+			wantUpdated: false,
+		},
+		{
+			name:        "already archived",
+			getResp:     `{"conversation":{"id":"conv-arch","annotations":{"pinned":false,"starred":false,"archived":true}}}`,
+			wantSkipped: false,
+			wantUpdated: false,
+		},
+		{
+			name:        "normal unpinned unstarred",
+			getResp:     `{"conversation":{"id":"conv-norm","annotations":{"pinned":false,"starred":false,"archived":false}}}`,
+			wantSkipped: false,
+			wantUpdated: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			updateCalled := false
+			client := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/product.v1.ConversationService/GetConversation":
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.getResp))
+				case "/product.v1.ConversationService/UpdateConversation":
+					updateCalled = true
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+
+			err := ArchiveConversation(context.Background(), client, "127.0.0.1:8080", "csrf-xyz", "conv-test")
+			if tc.wantSkipped {
+				if !errors.Is(err, ErrArchiveSkipped) {
+					t.Fatalf("ArchiveConversation err = %v, want ErrArchiveSkipped", err)
+				}
+				var skippedErr *ArchiveSkippedError
+				if !errors.As(err, &skippedErr) || skippedErr.Reason != tc.wantReason {
+					t.Fatalf("ArchiveSkippedError = (%+v, %v), want reason %q", skippedErr, err, tc.wantReason)
+				}
+			} else if err != nil {
+				t.Fatalf("ArchiveConversation unexpected err: %v", err)
+			}
+			if updateCalled != tc.wantUpdated {
+				t.Fatalf("updateCalled = %v, want %v", updateCalled, tc.wantUpdated)
+			}
+		})
 	}
 }
 
@@ -165,11 +258,142 @@ func TestMissingLSEnvVarsAndArchiveConversationErrors(t *testing.T) {
 		_, _ = w.Write([]byte("backend unavailable"))
 	}))
 	err = ArchiveConversation(context.Background(), client, "https://127.0.0.1:8443/", "secret-tok", "conv-1")
-	if gotURL != "https://127.0.0.1:8443/product.v1.ConversationService/UpdateConversation" {
+	if gotURL != "https://127.0.0.1:8443/product.v1.ConversationService/GetConversation" {
 		t.Fatalf("unexpected endpoint URL %q", gotURL)
 	}
 	if err == nil || !strings.Contains(err.Error(), "HTTP 500: backend unavailable") {
-		t.Fatalf("expected HTTP 500 snippet, got %v", err)
+		t.Fatalf("expected HTTP 500 snippet from GetConversation, got %v", err)
+	}
+
+	updateFailClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.String()
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/GetConversation":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-1","annotations":{"pinned":false,"starred":false,"archived":false}}}`))
+		case "/product.v1.ConversationService/UpdateConversation":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("update unavailable"))
+		}
+	}))
+	err = ArchiveConversation(context.Background(), updateFailClient, "https://127.0.0.1:8443/", "secret-tok", "conv-1")
+	if gotURL != "https://127.0.0.1:8443/product.v1.ConversationService/UpdateConversation" {
+		t.Fatalf("unexpected update endpoint URL %q", gotURL)
+	}
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500: update unavailable") {
+		t.Fatalf("expected HTTP 500 snippet from UpdateConversation, got %v", err)
+	}
+}
+
+func TestPollWatchesSkipsArchivingPinnedOrStarredConversations(t *testing.T) {
+	dir := t.TempDir()
+	wt := func(name string) string { return filepath.Join(dir, ".review-panel", "worktrees", name) }
+	watchesPath := filepath.Join(dir, "pr-watches.json")
+	wf := &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"20": {PR: 20, Issue: 20, Branch: "auto/issue-20", Worktree: wt("issue-20"), ConversationID: "conv-pinned"},
+			"21": {PR: 21, Issue: 21, Branch: "auto/issue-21", Worktree: wt("issue-21"), ConversationID: "conv-starred"},
+			"22": {PR: 22, Issue: 22, Branch: "auto/issue-22", Worktree: wt("issue-22"), ConversationID: "conv-archived"},
+			"23": {PR: 23, Issue: 23, Branch: "auto/issue-23", Worktree: wt("issue-23"), ConversationID: "conv-normal"},
+		},
+	}
+	if err := SaveWatchesAtomic(watchesPath, wf); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRWatchGH{
+		prs: map[int]*PullRequestInfo{
+			20: {Number: 20, State: "closed", Merged: true},
+			21: {Number: 21, State: "closed", Merged: false},
+			22: {Number: 22, State: "closed", Merged: true},
+			23: {Number: 23, State: "closed", Merged: true},
+		},
+	}
+
+	var updatedIDs []string
+	lsClient := newTestHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ConversationID string `json:"conversationId"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &req)
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/GetConversation":
+			w.WriteHeader(http.StatusOK)
+			switch req.ConversationID {
+			case "conv-pinned":
+				_, _ = w.Write([]byte(`{"conversation":{"id":"conv-pinned","annotations":{"pinned":true}}}`))
+			case "conv-starred":
+				_, _ = w.Write([]byte(`{"conversation":{"id":"conv-starred","annotations":{"starred":true}}}`))
+			case "conv-archived":
+				_, _ = w.Write([]byte(`{"conversation":{"id":"conv-archived","annotations":{"archived":true}}}`))
+			case "conv-normal":
+				_, _ = w.Write([]byte(`{"conversation":{"id":"conv-normal","annotations":{"pinned":false,"starred":false,"archived":false}}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/product.v1.ConversationService/UpdateConversation":
+			updatedIDs = append(updatedIDs, req.ConversationID)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	var cleaned []string
+	var stdout, stderr bytes.Buffer
+	err := PollWatches(context.Background(), PollOptions{
+		WatchesPath: watchesPath,
+		RepoDir:     dir,
+		GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+			return gh, nil
+		},
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			t.Fatal("CheckQuota should not run for closed/merged PRs")
+			return nil, nil
+		},
+		Archive: func(ctx context.Context, convID string) error {
+			return ArchiveConversation(ctx, lsClient, "127.0.0.1:8080", "csrf-tok", convID)
+		},
+		CleanupWorktree: func(_ context.Context, _ string, worktree string, _ io.Writer) {
+			cleaned = append(cleaned, worktree)
+		},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err != nil {
+		t.Fatalf("PollWatches: %v", err)
+	}
+	if !reflect.DeepEqual(updatedIDs, []string{"conv-normal"}) {
+		t.Fatalf("UpdateConversation called for %v, want only [conv-normal]", updatedIDs)
+	}
+	wantCleaned := []string{wt("issue-20"), wt("issue-21"), wt("issue-22"), wt("issue-23")}
+	if !reflect.DeepEqual(cleaned, wantCleaned) {
+		t.Fatalf("cleaned = %v, want %v", cleaned, wantCleaned)
+	}
+	wfAfter, _, err := LoadWatches(watchesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wfAfter.Watches) != 0 {
+		t.Fatalf("expected all 4 watches removed, got %+v", wfAfter.Watches)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr for skipped archives, got %q", stderr.String())
+	}
+	out := stdout.String()
+	for _, wantSub := range []string{
+		"pr-watch: skipping archive for conv-pinned (archive skipped: pinned).",
+		"pr-watch: PR #20 is MERGED; removed watch, cleaned up worktree, archived=false.",
+		"pr-watch: skipping archive for conv-starred (archive skipped: starred).",
+		"pr-watch: PR #21 is CLOSED; removed watch, cleaned up worktree, archived=false.",
+		"pr-watch: PR #22 is MERGED; removed watch, cleaned up worktree, archived=true.",
+		"pr-watch: PR #23 is MERGED; removed watch, cleaned up worktree, archived=true.",
+	} {
+		if !strings.Contains(out, wantSub) {
+			t.Fatalf("stdout missing %q:\n%s", wantSub, out)
+		}
 	}
 }
 

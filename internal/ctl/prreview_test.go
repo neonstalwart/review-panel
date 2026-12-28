@@ -1746,3 +1746,58 @@ func TestRunPRReviewGateBatchReReviewCapAndAlreadyCompleted(t *testing.T) {
 	}
 }
 
+func TestRunPRReviewGateSkipsPinnedOrStarredArchiveWithoutRetrying(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, "pr-reviews.json")
+	if _, err := RegisterReview(reviewsPath, 50, "sha50", 1, "conv-pinned-50"); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRReviewGH{
+		prsByNum: map[int]*PullRequestInfo{
+			50: {Number: 50, State: "closed", Merged: true},
+		},
+	}
+
+	var cleaned []int
+	var stdout, stderr bytes.Buffer
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:   reviewsPath,
+		RepoDir:       dir,
+		RepoOwner:     "owner",
+		GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:    func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		Archive: func(_ context.Context, convID string) error {
+			return &ArchiveSkippedError{Reason: "pinned"}
+		},
+		CleanupWT: func(_ context.Context, _ string, prNum int, _ io.Writer) {
+			cleaned = append(cleaned, prNum)
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches) != 0 {
+		t.Fatalf("expected 0 launches, got %d", len(launches))
+	}
+	if !reflect.DeepEqual(cleaned, []int{50}) {
+		t.Fatalf("cleaned = %v, want [50]", cleaned)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr for skipped archive, got %q", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "pr-review-gate: skipping archive for review conversation conv-pinned-50 for PR #50 (archive skipped: pinned).") {
+		t.Fatalf("unexpected stdout:\n%s", stdout.String())
+	}
+	rf, _, err := LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rf.Reviews) != 0 {
+		t.Fatalf("expected tracked PR #50 removed without pending retries, got %+v", rf.Reviews)
+	}
+}
+
