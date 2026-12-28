@@ -130,7 +130,7 @@ Every permission below corresponds to the exact REST endpoints called in `intern
 
 #### Optional Additions for Interactive / LLM Worker Conversations
 
-By default, `identities.builder` authenticates `review-panel-ctl gate` and `pr-watch` API calls only; launched worker LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
+By default, `identities.builder` authenticates `review-panel-ctl gate`, `pr-watch`, and `needs-human` API calls only; launched worker/triage LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
 
 | Repository Permission | Level | Purpose in Worker Conversations |
 | :--- | :--- | :--- |
@@ -184,7 +184,7 @@ go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 ./bin/review-panel-ctl install-all [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run] [--skip-label-check]
 ./bin/review-panel-ctl uninstall --project <name> [--sidecars-dir <dir>] [--dry-run]
 
-./bin/review-panel-ctl fleet status --project <name> [--no-ls] [--json]
+./bin/review-panel-ctl fleet status --project <name> [--group all|reviewers|workers|needs-human] [--no-ls] [--json]
 ./bin/review-panel-ctl fleet pause --project <name> --reason "maintenance"
 ./bin/review-panel-ctl fleet resume --project <name>
 ```
@@ -251,5 +251,5 @@ See [`.agents/skills/review-panel-issue-worker/SKILL.md`](../.agents/skills/revi
    ./bin/review-panel-ctl project validate --project example-app
    ./bin/review-panel-ctl install --project example-app --dry-run
    ```
-3. Install sidecars from `main`, confirm a clean gate tick in each role via `fleet status --project example-app`, and verify state files under `.example-app/pr-watches.json` and `.example-app/pr-reviews.json` (created lazily once watches or reviews are registered).
+3. Install sidecars from `main`, confirm a clean gate tick in each role via `fleet status --project example-app`, and verify state files under `.example-app/pr-watches.json`, `.example-app/pr-reviews.json`, and (when `roles.needs_human.enabled: true`) `.example-app/needs-human.json` (created lazily once watches, reviews, or needs-human issues are registered).
 4. If migrating from an ad-hoc per-repo `autoworker` setup, once parity is verified, remove that repository's legacy `cmd/autoworker`, `internal/autoworker/`, and any in-repo automation prompt or config files in a follow-up PR in the target repository.

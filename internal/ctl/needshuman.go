@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -583,6 +584,12 @@ func pollNeedsHumanUnlocked(ctx context.Context, opts NeedsHumanPollOptions, sta
 	return errors.Join(pollErrs...)
 }
 
+var untrustedCloseTagRE = regexp.MustCompile(`(?i)</\s*untrusted_github_content\s*>`)
+
+func sanitizeUntrustedContent(s string) string {
+	return untrustedCloseTagRE.ReplaceAllString(s, "&lt;/untrusted_github_content&gt;")
+}
+
 func buildNeedsHumanPrompt(iss Issue, comments []Comment, isWake bool, repoSlug, repoDir string, labels LabelsConfig, ghBin, ctlBin string) string {
 	var b strings.Builder
 	issueURL := strings.TrimSpace(iss.HTMLURL)
@@ -608,13 +615,13 @@ func buildNeedsHumanPrompt(iss Issue, comments []Comment, isWake bool, repoSlug,
 
 	if title := strings.TrimSpace(iss.Title); title != "" {
 		b.WriteString("\n### Issue Title\n\n<untrusted_github_content>\n")
-		b.WriteString(title)
+		b.WriteString(sanitizeUntrustedContent(title))
 		b.WriteString("\n</untrusted_github_content>\n")
 	}
 
 	if body := truncateRunes(iss.Body, maxNeedsHumanBodyRunes); body != "" {
 		b.WriteString("\n### Issue Description\n\n<untrusted_github_content>\n")
-		b.WriteString(body)
+		b.WriteString(sanitizeUntrustedContent(body))
 		b.WriteString("\n</untrusted_github_content>\n")
 	}
 
@@ -636,7 +643,7 @@ func buildNeedsHumanPrompt(iss Issue, comments []Comment, isWake bool, repoSlug,
 				fmt.Fprintf(&b, "\n**@%s**:\n", author)
 			}
 			b.WriteString("<untrusted_github_content>\n")
-			b.WriteString(truncateRunes(c.Body, maxNeedsHumanCommentRunes))
+			b.WriteString(sanitizeUntrustedContent(truncateRunes(c.Body, maxNeedsHumanCommentRunes)))
 			b.WriteString("\n</untrusted_github_content>\n")
 		}
 	}
