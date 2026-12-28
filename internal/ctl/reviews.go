@@ -19,6 +19,7 @@ const (
 	ReviewStatusLaunched                   = "launched"
 	ReviewStatusCompleted                  = "completed"
 	ReviewStatusDeferred                   = "deferred"
+	ReviewWakeCommentReply                 = "comment-reply"
 	ReviewProgressProgressing              = "progressing"
 	ReviewProgressStalled                  = "stalled"
 	ReviewProgressOscillating              = "oscillating"
@@ -53,7 +54,10 @@ type ReviewEntry struct {
 	Progress             string   `json:"progress,omitempty"`
 	ProgressReason       string   `json:"progress_reason,omitempty"`
 	StartedAt            string   `json:"started_at,omitempty"`
+	CompletedAt          string   `json:"completed_at,omitempty"`
 	Attempts             int      `json:"attempts,omitempty"`
+	LastCommentID        int64    `json:"last_comment_id,omitempty"`
+	LastCommentAt        string   `json:"last_comment_at,omitempty"`
 	PendingArchiveIDs    []string `json:"pending_archive_ids,omitempty"`
 	ArchiveAttempts      int      `json:"archive_attempts,omitempty"`
 	ClosedState          string   `json:"closed_state,omitempty"`
@@ -215,6 +219,12 @@ func RecordReviewLaunchWithConversation(reviewsPath string, pr int, headSHA stri
 			strings.EqualFold(strings.TrimSpace(existing.HeadSHA), headSHA) {
 			attempts = existing.Attempts + 1
 		}
+		var lastCommentID int64
+		var lastCommentAt string
+		if existing != nil {
+			lastCommentID = existing.LastCommentID
+			lastCommentAt = existing.LastCommentAt
+		}
 		entry = &ReviewEntry{
 			PR:                   pr,
 			HeadSHA:              headSHA,
@@ -224,6 +234,8 @@ func RecordReviewLaunchWithConversation(reviewsPath string, pr int, headSHA stri
 			Status:               ReviewStatusLaunched,
 			StartedAt:            now.UTC().Format(time.RFC3339),
 			Attempts:             attempts,
+			LastCommentID:        lastCommentID,
+			LastCommentAt:        lastCommentAt,
 		}
 		rf.Reviews[key] = entry
 		return SaveReviewsAtomic(reviewsPath, rf)
@@ -359,15 +371,25 @@ func RegisterReviewWithProgress(reviewsPath string, pr int, headSHA string, roun
 			return err
 		}
 		key := strconv.Itoa(pr)
+		existing := rf.Reviews[key]
+		var lastCommentID int64
+		var lastCommentAt string
+		if existing != nil {
+			lastCommentID = existing.LastCommentID
+			lastCommentAt = existing.LastCommentAt
+		}
 		entry = &ReviewEntry{
 			PR:                   pr,
 			HeadSHA:              headSHA,
 			ConversationID:       convID,
-			PriorConversationIDs: collectPriorConversationIDs(rf.Reviews[key], convID),
+			PriorConversationIDs: collectPriorConversationIDs(existing, convID),
 			Round:                round,
 			Status:               ReviewStatusCompleted,
 			Progress:             normProgress,
 			ProgressReason:       normReason,
+			CompletedAt:          time.Now().UTC().Format(time.RFC3339),
+			LastCommentID:        lastCommentID,
+			LastCommentAt:        lastCommentAt,
 		}
 		rf.Reviews[key] = entry
 		rf.BlackoutDeferCount = 0
@@ -377,6 +399,56 @@ func RegisterReviewWithProgress(reviewsPath string, pr int, headSHA string, roun
 		return nil, err
 	}
 	return entry, nil
+}
+
+// RecordCommentReplyWake atomically records the latest handled trusted reply comment ID
+// and timestamp on a completed review entry for headSHA without modifying Status or Round.
+// It returns alreadyHandled=true when the entry was concurrently updated or already
+// recorded a comment ID >= commentID.
+func RecordCommentReplyWake(reviewsPath string, pr int, headSHA string, commentID int64, commentAt string) (*ReviewEntry, bool, error) {
+	if pr <= 0 {
+		return nil, false, fmt.Errorf("invalid pr number: %d", pr)
+	}
+	headSHA = strings.TrimSpace(headSHA)
+	if headSHA == "" {
+		return nil, false, errors.New("head-sha is required")
+	}
+	if commentID <= 0 {
+		return nil, false, fmt.Errorf("invalid comment id: %d", commentID)
+	}
+	commentAt = strings.TrimSpace(commentAt)
+
+	var entry *ReviewEntry
+	var alreadyHandled bool
+	err := WithReviewsLock(reviewsPath, func() error {
+		rf, _, err := LoadReviews(reviewsPath)
+		if err != nil {
+			return err
+		}
+		key := strconv.Itoa(pr)
+		existing := rf.Reviews[key]
+		if existing == nil || !existing.IsCompleted() || !strings.EqualFold(strings.TrimSpace(existing.HeadSHA), headSHA) {
+			alreadyHandled = true
+			return nil
+		}
+		if existing.LastCommentID >= commentID {
+			cp := *existing
+			entry = &cp
+			alreadyHandled = true
+			return nil
+		}
+		existing.LastCommentID = commentID
+		if commentAt != "" {
+			existing.LastCommentAt = commentAt
+		}
+		cp := *existing
+		entry = &cp
+		return SaveReviewsAtomic(reviewsPath, rf)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return entry, alreadyHandled, nil
 }
 
 // AttachReviewConversation records convID on an in-flight launched review entry

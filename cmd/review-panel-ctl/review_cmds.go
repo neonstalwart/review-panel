@@ -163,6 +163,12 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		return err
 	}
 
+	gh, actorLogin, err := newGitHubClientWithActor(gateCtx, owner, repo, ghBin)
+	if err != nil {
+		return err
+	}
+	allowed := mergeAllowedAuthors(ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
 	inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
 
@@ -171,17 +177,18 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		RepoDir:              repoDir,
 		StateDir:             stateDir,
 		RepoOwner:            owner,
-		AllowedAuthors:       ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")),
+		AllowedAuthors:       allowed,
 		Labels:               configuredLabels(),
+		AgentMarker:          configuredAgentMarker(),
 		ReviewerMarkerPrefix: configuredReviewerMarkerPrefix(),
+		ReviewerLogin:        actorLogin,
 		MaxRounds:            maxRounds,
 		MaxPendingReviews:    maxPending,
 		MaxLaunchAttempts:    maxAttempts,
 		Mode:                 reviewMode,
 		DryRun:               dryRun,
-		GitHubFactory: func(ctx context.Context) (ctl.PRReviewGitHubClient, error) {
-			gh, _, err := newGitHubClientWithActor(ctx, owner, repo, ghBin)
-			return gh, err
+		GitHubFactory: func(context.Context) (ctl.PRReviewGitHubClient, error) {
+			return gh, nil
 		},
 		CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
 			return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
