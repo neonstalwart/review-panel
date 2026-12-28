@@ -196,6 +196,27 @@ func callConversationServiceWithLimit(ctx context.Context, httpClient *http.Clie
 	return respBody, nil
 }
 
+func decodeConversationEnvelope(method string, respBody []byte) (*ConversationInfo, error) {
+	var envelope struct {
+		Conversation json.RawMessage `json:"conversation"`
+	}
+	if err := json.Unmarshal(respBody, &envelope); err == nil {
+		rawConv := bytes.TrimSpace(envelope.Conversation)
+		if len(rawConv) > 0 && !bytes.Equal(rawConv, []byte("null")) {
+			var info ConversationInfo
+			if err := json.Unmarshal(rawConv, &info); err != nil {
+				return nil, fmt.Errorf("decode %s wrapper: %w", method, err)
+			}
+			return &info, nil
+		}
+	}
+	var direct ConversationInfo
+	if err := json.Unmarshal(respBody, &direct); err != nil {
+		return nil, fmt.Errorf("decode %s response: %w", method, err)
+	}
+	return &direct, nil
+}
+
 func getConversationRaw(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string) (*ConversationInfo, error) {
 	convID = strings.TrimSpace(convID)
 	if err := validateConversationID(convID); err != nil {
@@ -207,25 +228,7 @@ func getConversationRaw(ctx context.Context, httpClient *http.Client, lsAddr, cs
 	if err != nil {
 		return nil, err
 	}
-
-	var envelope struct {
-		Conversation json.RawMessage `json:"conversation"`
-	}
-	if err := json.Unmarshal(respBody, &envelope); err == nil {
-		rawConv := bytes.TrimSpace(envelope.Conversation)
-		if len(rawConv) > 0 && !bytes.Equal(rawConv, []byte("null")) {
-			var info ConversationInfo
-			if err := json.Unmarshal(rawConv, &info); err != nil {
-				return nil, fmt.Errorf("decode GetConversation wrapper: %w", err)
-			}
-			return &info, nil
-		}
-	}
-	var direct ConversationInfo
-	if err := json.Unmarshal(respBody, &direct); err != nil {
-		return nil, fmt.Errorf("decode GetConversation response: %w", err)
-	}
-	return &direct, nil
+	return decodeConversationEnvelope("GetConversation", respBody)
 }
 
 // GetConversation queries ConversationService/GetConversation on the local Antigravity LS.
@@ -313,26 +316,9 @@ func CreateConversation(ctx context.Context, httpClient *http.Client, lsAddr, cs
 		return nil, wrapLSUnavailable("LS unavailable", err)
 	}
 
-	var info *ConversationInfo
-	var envelope struct {
-		Conversation json.RawMessage `json:"conversation"`
-	}
-	if err := json.Unmarshal(respBody, &envelope); err == nil {
-		rawConv := bytes.TrimSpace(envelope.Conversation)
-		if len(rawConv) > 0 && !bytes.Equal(rawConv, []byte("null")) {
-			var wrapped ConversationInfo
-			if err := json.Unmarshal(rawConv, &wrapped); err != nil {
-				return nil, fmt.Errorf("decode CreateConversation wrapper: %w", err)
-			}
-			info = &wrapped
-		}
-	}
-	if info == nil {
-		var direct ConversationInfo
-		if err := json.Unmarshal(respBody, &direct); err != nil {
-			return nil, fmt.Errorf("decode CreateConversation response: %w", err)
-		}
-		info = &direct
+	info, err := decodeConversationEnvelope("CreateConversation", respBody)
+	if err != nil {
+		return nil, err
 	}
 	if err := validateConversationID(info.ID); err != nil {
 		return nil, fmt.Errorf("CreateConversation returned invalid conversation ID: %w", err)

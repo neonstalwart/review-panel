@@ -105,6 +105,11 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
     "shows": {
       "repo_dir": "` + repo2Dir + `",
       "github_repo": "owner/shows",
+      "roles": {
+        "needs_human": {
+          "enabled": true
+        }
+      },
       "blackout": {
         "enabled": true,
         "calendar_id": "shows@example.com"
@@ -142,10 +147,10 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 		t.Fatal("install --dry-run must not write sidecarsDir")
 	}
 
-	// install-all installs both projects including needs-human sidecars.
+	// install-all installs both projects; needs-human is opt-in (enabled only for shows).
 	if out, err := run("install-all", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--skip-label-check"); err != nil ||
 		!strings.Contains(out, "Installed demo-pr-reviewer") || !strings.Contains(out, "Installed shows-pr-reviewer") ||
-		!strings.Contains(out, "Installed demo-needs-human") || !strings.Contains(out, "Installed shows-needs-human") {
+		strings.Contains(out, "Installed demo-needs-human") || !strings.Contains(out, "Installed shows-needs-human") {
 		t.Fatalf("install-all = (%q, %v)", out, err)
 	}
 
@@ -401,6 +406,9 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 		"VERIFY_CMD=make test",
 		"WORKER_SKILL=custom-worker",
 		"REVIEWS_FILE=/custom/pr-reviews.json",
+		"ALLOWED_AUTHORS=alice",
+		"NEEDS_HUMAN_FILE=/custom/needs-human.json",
+		"NEEDS_HUMAN_COOLDOWN=30m",
 	}, "\n") + "\n"
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -442,6 +450,17 @@ func TestPinnedConfigEnforcesPrivilegedEnvForAllRoles(t *testing.T) {
 				"MAX_PENDING_REVIEWS":        "2",
 				"PR_REVIEW_MODE":             "draft",
 				"BLACKOUT_ENABLED":           "0",
+			},
+		},
+		{
+			role: ctl.RoleNeedsHuman,
+			checks: map[string]string{
+				"REVIEW_PANEL_CTL_STATE_DIR": ".custom",
+				"MIN_QUOTA_5H":               "0.80",
+				"ALLOWED_AUTHORS":            "alice",
+				"LABEL_NEEDS_HUMAN":          "custom:needs-human",
+				"NEEDS_HUMAN_FILE":           "/custom/needs-human.json",
+				"NEEDS_HUMAN_COOLDOWN":       "30m",
 			},
 		},
 	} {

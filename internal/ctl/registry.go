@@ -599,7 +599,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	if err != nil {
 		return nil, fmt.Errorf("project %q: roles.pr_reviewer: %w", projectName, err)
 	}
-	needsHuman, err := resolveRole(pc.Roles.NeedsHuman, true, defSched, defModel)
+	needsHuman, err := resolveRole(pc.Roles.NeedsHuman, false, defSched, defModel)
 	if err != nil {
 		return nil, fmt.Errorf("project %q: roles.needs_human: %w", projectName, err)
 	}

@@ -33,16 +33,15 @@ type Issue struct {
 	State       string           `json:"state"`
 	Body        string           `json:"body,omitempty"`
 	HTMLURL     string           `json:"html_url,omitempty"`
-	User        GitHubUser       `json:"user,omitempty"`
-	UpdatedAt   string           `json:"updated_at,omitempty"`
 	Labels      []Label          `json:"labels"`
 	PullRequest *json.RawMessage `json:"pull_request,omitempty"`
 }
 
-// HasLabel reports whether the issue has the given label name.
+// HasLabel reports whether the issue has the given label name (case-insensitive, matching GitHub semantics).
 func (i Issue) HasLabel(name string) bool {
+	target := strings.TrimSpace(name)
 	for _, lbl := range i.Labels {
-		if lbl.Name == name {
+		if strings.EqualFold(strings.TrimSpace(lbl.Name), target) {
 			return true
 		}
 	}
@@ -126,7 +125,6 @@ type GitHubUser struct {
 type Comment struct {
 	ID                int64      `json:"id"`
 	Body              string     `json:"body"`
-	HTMLURL           string     `json:"html_url,omitempty"`
 	CreatedAt         string     `json:"created_at,omitempty"`
 	User              GitHubUser `json:"user"`
 	AuthorAssociation string     `json:"author_association"`

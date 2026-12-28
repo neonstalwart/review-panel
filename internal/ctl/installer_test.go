@@ -258,10 +258,10 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if len(nhCfg.Args) != 6 || nhCfg.Args[2] != "needs-human" || nhCfg.Args[3] != "poll" {
 		t.Fatalf("unexpected needs-human args: %#v", nhCfg.Args)
 	}
-	if nhCfg.AgentPermissions == nil || !strings.Contains(nhStr, "command(/sidecars/demo-needs-human/review-panel-ctl lifecycle)") || !strings.Contains(nhStr, "command(/opt/homebrew/bin/gh issue comment)") {
+	if nhCfg.AgentPermissions == nil || !strings.Contains(nhStr, "command(/sidecars/demo-needs-human/review-panel-ctl lifecycle)") || !strings.Contains(nhStr, "command(/opt/homebrew/bin/gh issue view)") {
 		t.Fatalf("missing expected needs-human grants:\n%s", nhStr)
 	}
-	for _, forbidden := range []string{"git add", "git commit", "git push", "pr create", "deploy-main"} {
+	for _, forbidden := range []string{"gh issue edit", "gh issue comment", "gh issue close", "git add", "git commit", "git push", "pr create", "deploy-main"} {
 		if strings.Contains(nhStr, forbidden) {
 			t.Errorf("needs-human sidecar unexpectedly contains %q", forbidden)
 		}
@@ -271,10 +271,13 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatal(err)
 	}
 	nhEnvStr := string(nhEnv)
-	for _, want := range []string{`MIN_QUOTA_5H="0.1"`, `MIN_QUOTA_WEEKLY="0.12"`, `NEEDS_HUMAN_COOLDOWN="45m"`, `NEEDS_HUMAN_FILE="/tmp/demo/.demo/needs-human.json"`, `GITHUB_TOKEN_ENV="BUILDER_TOKEN"`, `LABEL_NEEDS_HUMAN="agent:needs-human"`} {
+	for _, want := range []string{`MIN_QUOTA_5H="0.1"`, `MIN_QUOTA_WEEKLY="0.12"`, `ALLOWED_AUTHORS="owner"`, `NEEDS_HUMAN_COOLDOWN="45m"`, `NEEDS_HUMAN_FILE="/tmp/demo/.demo/needs-human.json"`, `GITHUB_TOKEN_ENV="BUILDER_TOKEN"`, `LABEL_NEEDS_HUMAN="agent:needs-human"`} {
 		if !strings.Contains(nhEnvStr, want) {
 			t.Errorf("needs-human config.env missing %q:\n%s", want, nhEnvStr)
 		}
+	}
+	if strings.Contains(nhEnvStr, "LABEL_IN_PROGRESS=") {
+		t.Errorf("needs-human config.env unexpectedly contains unused LABEL_IN_PROGRESS:\n%s", nhEnvStr)
 	}
 
 	// RenderPinnedConfigEnv writes GITHUB_APP_CLIENT_ID and omits deprecated GITHUB_APP_ID.
