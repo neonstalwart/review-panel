@@ -84,6 +84,8 @@ Re-run `./install.sh` after pulling updates to refresh the installed copy. To un
 
 ### Example Prompts
 
+Invoke these in Antigravity IDE chat or via the `agy` CLI/TUI after installing:
+
 - `"Review my current uncommitted changes for issues"`
 - `"Review PR #42 and produce a review artifact"`
 - `"Run a full codebase retrospective review of this repository"`
@@ -106,7 +108,7 @@ review-panel/
 ├── docs/
 │   └── review-panel-ctl.md            # Optional multi-project automation docs
 ├── shared/
-│   ├── orchestrator.md                # End-to-end 6-step review protocol
+│   ├── orchestrator.md                # End-to-end review protocol
 │   ├── finding-schema.md              # Finding format, severities, anti-noise rules
 │   ├── conversation-lifecycle.md      # Antigravity conversation state prefixes
 │   ├── issue-worker.md                # Optional autonomous issue worker protocol
