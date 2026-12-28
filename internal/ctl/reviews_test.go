@@ -546,3 +546,59 @@ func TestLatestConversationIDAndLaunchWithConversation(t *testing.T) {
 		t.Fatalf("expected completed conv-cur untouched, got %q", rf.Reviews["77"].ConversationID)
 	}
 }
+
+func TestRecordCommentReplyWake(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, ".review-panel", "pr-reviews.json")
+	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	if _, err := RegisterReview(reviewsPath, 68, "2b3b88a", 3, "conv-68"); err != nil {
+		t.Fatalf("RegisterReview: %v", err)
+	}
+
+	// First comment reply updates LastCommentID/LastCommentAt without altering Round/Status.
+	entry, alreadyHandled, err := RecordCommentReplyWake(reviewsPath, 68, "2b3b88a", 8163992334, "2026-12-28T10:05:00Z")
+	if err != nil || alreadyHandled {
+		t.Fatalf("RecordCommentReplyWake 1 = (%+v, %v, %v)", entry, alreadyHandled, err)
+	}
+	if entry.Status != ReviewStatusCompleted || entry.Round != 3 || entry.LastCommentID != 8163992334 || entry.LastCommentAt != "2026-12-28T10:05:00Z" {
+		t.Fatalf("unexpected entry after comment-reply wake: %+v", entry)
+	}
+
+	// Duplicate or lower comment ID is skipped.
+	_, alreadyHandled, err = RecordCommentReplyWake(reviewsPath, 68, "2b3b88a", 8163992334, "2026-12-28T10:05:00Z")
+	if err != nil || !alreadyHandled {
+		t.Fatalf("expected duplicate comment ID handled, got alreadyHandled=%v err=%v", alreadyHandled, err)
+	}
+	_, alreadyHandled, err = RecordCommentReplyWake(reviewsPath, 68, "2b3b88a", 100, "2026-12-28T10:01:00Z")
+	if err != nil || !alreadyHandled {
+		t.Fatalf("expected older comment ID handled, got alreadyHandled=%v err=%v", alreadyHandled, err)
+	}
+
+	// Mismatched head SHA is treated as alreadyHandled (concurrent state change).
+	_, alreadyHandled, err = RecordCommentReplyWake(reviewsPath, 68, "deadbeef", 9999999999, "2026-12-28T10:06:00Z")
+	if err != nil || !alreadyHandled {
+		t.Fatalf("expected mismatched headSHA skipped, got alreadyHandled=%v err=%v", alreadyHandled, err)
+	}
+
+	// Launching and registering a new round preserves LastCommentID/LastCommentAt.
+	launched, completed, err := RecordReviewLaunchWithConversation(reviewsPath, 68, "newsha4", 4, "conv-68", t0.Add(time.Hour))
+	if err != nil || completed {
+		t.Fatalf("RecordReviewLaunchWithConversation: %v (completed=%v)", err, completed)
+	}
+	if launched.LastCommentID != 8163992334 || launched.LastCommentAt != "2026-12-28T10:05:00Z" {
+		t.Fatalf("expected LastComment preserved on launch, got %+v", launched)
+	}
+	// Launched (non-completed) entry rejects comment-reply wake.
+	_, alreadyHandled, err = RecordCommentReplyWake(reviewsPath, 68, "newsha4", 9999999999, "2026-12-28T11:05:00Z")
+	if err != nil || !alreadyHandled {
+		t.Fatalf("expected launched entry skipped, got alreadyHandled=%v err=%v", alreadyHandled, err)
+	}
+	reg, err := RegisterReview(reviewsPath, 68, "newsha4", 4, "conv-68")
+	if err != nil {
+		t.Fatalf("RegisterReview round 4: %v", err)
+	}
+	if reg.LastCommentID != 8163992334 || reg.LastCommentAt != "2026-12-28T10:05:00Z" || reg.CompletedAt == "" {
+		t.Fatalf("expected LastComment preserved and CompletedAt set, got %+v", reg)
+	}
+}

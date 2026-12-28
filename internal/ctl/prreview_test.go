@@ -1801,3 +1801,279 @@ func TestRunPRReviewGateSkipsPinnedOrStarredArchiveWithoutRetrying(t *testing.T)
 	}
 }
 
+func TestRunPRReviewGateCommentReplyWakeAndDedup(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, "pr-reviews.json")
+	if _, err := RegisterReview(reviewsPath, 68, "2b3b88a", 3, "conv-68"); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{
+				Number:    68,
+				State:     "open",
+				CreatedAt: "2026-12-28T08:00:00Z",
+				Title:     "Fix reviewer handoff",
+				HTMLURL:   "https://github.com/owner/repo/pull/68",
+				User:      GitHubUser{Login: "owner"},
+				Head:      PullRequestHead{SHA: "2b3b88a"},
+			},
+		},
+		reviews: map[int][]Review{
+			68: {
+				{
+					ID:                6536353800,
+					State:             "COMMENTED",
+					SubmittedAt:       "2026-12-28T10:00:00Z",
+					User:              GitHubUser{Login: "review-panel-reviewer[bot]"},
+					AuthorAssociation: "NONE",
+					Body:              "Non-blocking suggestion.\n\n" + FormatReviewerMarker("", "2b3b88a", 3),
+				},
+			},
+		},
+		comments: map[int][]Comment{
+			68: {
+				{
+					ID:                8163992334,
+					CreatedAt:         "2026-12-28T10:05:00Z",
+					User:              GitHubUser{Login: "owner"},
+					AuthorAssociation: "OWNER",
+					Body:              "Deferring non-blocking refactors to a follow-up PR; no further commits planned.\n\n" + DefaultAgentMarker,
+				},
+			},
+		},
+	}
+
+	inspectWaiting := func(_ context.Context, _ string) (*ConversationInfo, error) {
+		return &ConversationInfo{
+			State:       ConversationState{RunState: "RUN_STATE_IDLE"},
+			Annotations: ConversationAnnotations{Title: "💤 Review PR #68: Fix reviewer handoff"},
+		}, nil
+	}
+
+	// Dry-run reports wakeup without mutating LastCommentID.
+	var dryOut bytes.Buffer
+	dryLaunches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		RepoOwner:           "owner",
+		AllowedAuthors:      []string{"review-panel-reviewer[bot]"},
+		ReviewerLogin:       "review-panel-reviewer[bot]",
+		MaxRounds:           10,
+		Mode:                "auto",
+		DryRun:              true,
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:          func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		InspectConversation: inspectWaiting,
+		CmdArgs:             []string{"agentapi", "new-conversation", "--model=m", "--", "Base prompt"},
+		Stdout:              &dryOut,
+	})
+	if err != nil {
+		t.Fatalf("dry-run RunPRReviewGateBatch: %v", err)
+	}
+	if len(dryLaunches) != 0 {
+		t.Fatalf("expected 0 launches on dry-run, got %d", len(dryLaunches))
+	}
+	if !strings.Contains(dryOut.String(), "would wake existing reviewer conversation conv-68 for PR #68 (comment-reply #8163992334)") {
+		t.Fatalf("unexpected dry-run stdout:\n%s", dryOut.String())
+	}
+	rfDry, _, _ := LoadReviews(reviewsPath)
+	if rfDry.Reviews["68"].LastCommentID != 0 {
+		t.Fatalf("expected dry-run not to persist LastCommentID, got %d", rfDry.Reviews["68"].LastCommentID)
+	}
+
+	// Live tick wakes existing conversation without incrementing round and persists LastCommentID/LastCommentAt.
+	var stdout bytes.Buffer
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		RepoOwner:           "owner",
+		AllowedAuthors:      []string{"review-panel-reviewer[bot]"},
+		ReviewerLogin:       "review-panel-reviewer[bot]",
+		MaxRounds:           10,
+		Mode:                "auto",
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:          func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		InspectConversation: inspectWaiting,
+		CmdArgs:             []string{"agentapi", "new-conversation", "--model=m", "--", "Base prompt"},
+		Stdout:              &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches) != 1 {
+		t.Fatalf("expected 1 comment-reply launch, got %d (stdout=%s)", len(launches), stdout.String())
+	}
+	wantPrefix := []string{"agentapi", "send-message", "--as-user", "--model=m", "--", "conv-68"}
+	if len(launches[0]) != 7 || !reflect.DeepEqual(launches[0][:6], wantPrefix) {
+		t.Fatalf("unexpected send-message args: %#v", launches[0])
+	}
+	prompt := launches[0][6]
+	for _, want := range []string{
+		"PR #68 (head=2b3b88a, author=owner, round=3/10, mode=auto, wake=comment-reply, comment_id=8163992334",
+		"Comment-reply wakeup in the existing PR conversation",
+		"do NOT increment the review round",
+		"latest #8163992334 by @owner",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("comment-reply prompt missing %q:\n%s", want, prompt)
+		}
+	}
+
+	rf, _, err := LoadReviews(reviewsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotEntry := rf.Reviews["68"]
+	if gotEntry == nil || gotEntry.Status != ReviewStatusCompleted || gotEntry.Round != 3 ||
+		gotEntry.LastCommentID != 8163992334 || gotEntry.LastCommentAt != "2026-12-28T10:05:00Z" {
+		t.Fatalf("unexpected persisted review entry: %+v", gotEntry)
+	}
+
+	// Second tick with the same comment must NOT re-trigger.
+	launches2, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		RepoOwner:           "owner",
+		AllowedAuthors:      []string{"review-panel-reviewer[bot]"},
+		ReviewerLogin:       "review-panel-reviewer[bot]",
+		MaxRounds:           10,
+		Mode:                "auto",
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:          func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		InspectConversation: inspectWaiting,
+		CmdArgs:             []string{"agentapi", "new-conversation", "--model=m", "--", "Base prompt"},
+	})
+	if err != nil {
+		t.Fatalf("second RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches2) != 0 {
+		t.Fatalf("expected 0 launches for already-handled comment, got %#v", launches2)
+	}
+
+	// A newer trusted reply triggers once more and advances LastCommentID.
+	gh.comments[68] = append(gh.comments[68], Comment{
+		ID:                8163999999,
+		CreatedAt:         "2026-12-28T10:15:00Z",
+		User:              GitHubUser{Login: "owner"},
+		AuthorAssociation: "OWNER",
+		Body:              "Updated follow-up issue #71.",
+	})
+	launches3, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		RepoOwner:           "owner",
+		AllowedAuthors:      []string{"review-panel-reviewer[bot]"},
+		ReviewerLogin:       "review-panel-reviewer[bot]",
+		MaxRounds:           10,
+		Mode:                "auto",
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:          func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		InspectConversation: inspectWaiting,
+		CmdArgs:             []string{"agentapi", "new-conversation", "--model=m", "--", "Base prompt"},
+	})
+	if err != nil {
+		t.Fatalf("third RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches3) != 1 || !strings.Contains(launches3[0][6], "comment_id=8163999999") {
+		t.Fatalf("expected wake for newer comment #8163999999, got %#v", launches3)
+	}
+	rf3, _, _ := LoadReviews(reviewsPath)
+	if rf3.Reviews["68"].LastCommentID != 8163999999 {
+		t.Fatalf("LastCommentID = %d, want 8163999999", rf3.Reviews["68"].LastCommentID)
+	}
+}
+
+func TestRunPRReviewGateCommentReplyGuards(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, "pr-reviews.json")
+	for _, pr := range []struct {
+		num int
+		sha string
+		cid string
+	}{
+		{71, "sha71", "conv-71"}, // bot self-authored comment + stall marker + untrusted + pre-review comment
+		{72, "sha72", "conv-72"}, // APPROVED review
+		{73, "sha73", "conv-73"}, // self-authored APPROVE downgraded to COMMENTED + agentMarker
+		{74, "sha74", "conv-74"}, // artifact mode (no published GitHub review)
+		{75, "sha75", "conv-75"}, // conversation in clarify (❓) state
+		{76, "sha76", "conv-76"}, // conversation in clean (🟢) state
+		{77, "sha77", "conv-77"}, // conversation archived
+	} {
+		if _, err := RegisterReview(reviewsPath, pr.num, pr.sha, 1, pr.cid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gh := &fakePRReviewGH{
+		openPRs: []PullRequestInfo{
+			{Number: 71, State: "open", CreatedAt: "2026-12-28T08:00:00Z", Title: "PR 71", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha71"}},
+			{Number: 72, State: "open", CreatedAt: "2026-12-28T08:01:00Z", Title: "PR 72", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha72"}},
+			{Number: 73, State: "open", CreatedAt: "2026-12-28T08:02:00Z", Title: "PR 73", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha73"}},
+			{Number: 74, State: "open", CreatedAt: "2026-12-28T08:03:00Z", Title: "PR 74", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha74"}},
+			{Number: 75, State: "open", CreatedAt: "2026-12-28T08:04:00Z", Title: "PR 75", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha75"}},
+			{Number: 76, State: "open", CreatedAt: "2026-12-28T08:05:00Z", Title: "PR 76", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha76"}},
+			{Number: 77, State: "open", CreatedAt: "2026-12-28T08:06:00Z", Title: "PR 77", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha77"}},
+		},
+		reviews: map[int][]Review{
+			71: {{ID: 1, State: "COMMENTED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "reviewer-bot"}, Body: "nit\n" + FormatReviewerMarker("", "sha71", 1)}},
+			72: {{ID: 2, State: "APPROVED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "reviewer-bot"}, Body: "LGTM\n" + FormatReviewerMarker("", "sha72", 1)}},
+			73: {{ID: 3, State: "COMMENTED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "LGTM\n" + FormatReviewerMarker("", "sha73", 1) + "\n" + DefaultAgentMarker}},
+			75: {{ID: 5, State: "CHANGES_REQUESTED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "reviewer-bot"}, Body: "fix\n" + FormatReviewerMarker("", "sha75", 1)}},
+			76: {{ID: 6, State: "COMMENTED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "reviewer-bot"}, Body: "nit\n" + FormatReviewerMarker("", "sha76", 1)}},
+			77: {{ID: 7, State: "COMMENTED", SubmittedAt: "2026-12-28T10:00:00Z", User: GitHubUser{Login: "reviewer-bot"}, Body: "nit\n" + FormatReviewerMarker("", "sha77", 1)}},
+		},
+		comments: map[int][]Comment{
+			71: {
+				// Pre-review comment (before 10:00:00Z)
+				{ID: 10, CreatedAt: "2026-12-28T09:59:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Earlier reply"},
+				// Reviewer bot self-authored comment
+				{ID: 11, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "reviewer-bot"}, AuthorAssociation: "NONE", Body: "Bot follow-up"},
+				// Reviewer stall marker comment
+				{ID: 12, CreatedAt: "2026-12-28T10:06:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Paused\n" + FormatReviewerStallMarker("", "sha71")},
+				// Untrusted stranger comment
+				{ID: 13, CreatedAt: "2026-12-28T10:07:00Z", User: GitHubUser{Login: "stranger"}, AuthorAssociation: "NONE", Body: "Drive-by"},
+			},
+			72: {{ID: 20, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Thanks!"}},
+			73: {{ID: 30, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Thanks!"}},
+			74: {{ID: 40, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Any updates?"}},
+			75: {{ID: 50, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Reply while clarify"}},
+			76: {{ID: 60, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Reply while clean"}},
+			77: {{ID: 70, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Reply while archived"}},
+		},
+	}
+
+	inspect := func(_ context.Context, convID string) (*ConversationInfo, error) {
+		switch convID {
+		case "conv-75":
+			return &ConversationInfo{Annotations: ConversationAnnotations{Title: "❓ Review PR #75"}}, nil
+		case "conv-76":
+			return &ConversationInfo{Annotations: ConversationAnnotations{Title: "🟢 Review PR #76"}}, nil
+		case "conv-77":
+			return &ConversationInfo{Annotations: ConversationAnnotations{Title: "💤 Review PR #77", Archived: true}}, nil
+		default:
+			return &ConversationInfo{Annotations: ConversationAnnotations{Title: "💤 Review"}}, nil
+		}
+	}
+
+	launches, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+		ReviewsPath:         reviewsPath,
+		RepoDir:             dir,
+		RepoOwner:           "owner",
+		AllowedAuthors:      []string{"reviewer-bot"},
+		ReviewerLogin:       "reviewer-bot",
+		Mode:                "auto",
+		GitHubFactory:       func(context.Context) (PRReviewGitHubClient, error) { return gh, nil },
+		CheckQuota:          func(context.Context) (*QuotaResult, error) { return &QuotaResult{OK: true, Summary: "ok"}, nil },
+		InspectConversation: inspect,
+		CmdArgs:             []string{"agentapi", "new-conversation", "--", "Prompt"},
+	})
+	if err != nil {
+		t.Fatalf("RunPRReviewGateBatch: %v", err)
+	}
+	if len(launches) != 0 {
+		t.Fatalf("expected 0 launches when all comment-reply guards filter candidates, got %#v", launches)
+	}
+}
+

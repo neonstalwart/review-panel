@@ -135,6 +135,7 @@ type Review struct {
 	ID                int64      `json:"id"`
 	State             string     `json:"state"`
 	Body              string     `json:"body"`
+	SubmittedAt       string     `json:"submitted_at,omitempty"`
 	HTMLURL           string     `json:"html_url,omitempty"`
 	User              GitHubUser `json:"user"`
 	AuthorAssociation string     `json:"author_association"`
