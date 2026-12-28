@@ -51,11 +51,12 @@ Use readable, compact lines inside the banner:
 - **Clickable line links everywhere:** Emit clickable line links **everywhere a file/line is cited**—in finding headers, `Evidence`, `Impact`, `What's Working Well`, and `Audit Trail`—never bare `file.go:51` text when a link is possible. Priority order: (1) for GitHub PR reviews (`scope: pr` / `review-pr-<N>.md`), always emit GitHub commit blob links (`[file.go#L12-L24](https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>)`, or `#L<line>` for a single line); (2) for local `diff`/`range`/`files`/`sweep` reviews matching the workspace ref, emit `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`); (3) otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
 - **Decision-first cards (bulleted Problem + Fix visible, proof/comment/metadata collapsed):**
   - Start every finding title and visible summary with the **concrete symptom or outcome** in plain English (keep regexes, function signatures, and long line proofs inside `<details>`).
-  - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep the left edge scannable with a tight bulleted layout: heading, minimal metadata line (**severity + clickable location**, append `· Approved to publish` only if not `Open`), then two bullets:
+  - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep the left edge scannable with a tight bulleted layout: heading, minimal metadata line (**severity + clickable location**, append `· Approved to publish` only if not `Open`), then an optional question bullet followed by problem and fix:
+    - **❓ Question:** *(optional; only when an unresolved question blocks or shapes this finding)* 1-line question or assumption to confirm (also surfaced via `ask_question` before ending the turn).
     - **Problem:** 1–2 plain-English sentences stating the concrete defect or risk.
     - **Fix:** 1-line specific remediation.
   - Collapse **Evidence** (with clickable line links), **Impact**, **Proposed comment** (for PR reviews: the exact natural GitHub review prose formatted as a Markdown blockquote with no `F#`, severity tags, or schema jargon), and optional **Trade-off / Counter-argument** inside a **single** `<details><summary>Details — Evidence, Impact & Comment</summary>` block (avoid nested `<details>`). Omit internal metadata rows (`conf`, `diff_scope`, persona tags, `Open` status) from these cards. Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
-  - Surface unresolved `❓ Question` findings that need user input directly in `### ❓ Open Questions` (do not bury them inside collapsed polish) **and** present them via `ask_question` before ending the turn (setting conversation state to `clarify` / `❓`). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
+  - Only emit a standalone `### ❓ Open Questions` section for unresolved questions not tied to an existing finding (do not bury them inside collapsed polish), **and** present all unresolved questions (attached or standalone) via `ask_question` before ending the turn (setting conversation state to `clarify` / `❓`). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
 - **GFM `<details>` spacing:** Always leave a blank line after `</summary>` and before `</details>` so Markdown renders cleanly inside collapsible blocks.
 - **Secret redaction:** Per [finding-schema.md](../finding-schema.md), never emit unredacted API keys, tokens, private keys, or real secret/calendar IDs in **Evidence** or anywhere in the artifact; cite only `file:line`, symbol/key name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
 
@@ -90,6 +91,7 @@ Use readable, compact lines inside the banner:
 
 #### `F1` — <Concise imperative title>
 `🔴 Blocker` · [file.go#L12-L24](file:///abs/path/file.go#L12-L24) *(append `· Approved to publish` only if not `Open`)*
+- **❓ Question:** *(omit if none; also present via `ask_question` before ending the turn)* <1-line question tied to this finding.>
 - **Problem:** <1–2 sentences stating the concrete defect or risk.>
 - **Fix:** <1-line specific, actionable remediation.>
 
@@ -105,9 +107,9 @@ Use readable, compact lines inside the banner:
 </details>
 
 ### ❓ Open Questions
-<!-- Include unresolved Question findings directly (uncollapsed) AND present them via ask_question before ending the turn; omit if 0. -->
+<!-- Omit unless unresolved questions are standalone (not tied to an existing finding above). Present all unresolved questions (attached or standalone) via ask_question before ending the turn. -->
 
-- **`F5`** `❓ Question` · [config.yaml#L14](file:///abs/path/config.yaml#L14) — <1–2 line question or assumption to confirm.> *(Med conf · `adjacent` · `Correctness`)*
+- **`F5`** `❓ Question` · [config.yaml#L14](file:///abs/path/config.yaml#L14) — <1–2 line standalone question or assumption to confirm.> *(Med conf · `adjacent` · `Correctness`)*
 
 <!-- Group active Low polish nits (and non-blocking/already-asked questions) here; omit if 0. -->
 <details>
@@ -212,7 +214,7 @@ flowchart LR
 ```
 
 ## Active Findings
-<!-- Omit section when empty. Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with bulleted Problem + Fix visible and collapsible Evidence/Impact/Comment/Metadata blocks), uncollapsed ### ❓ Open Questions (also surfaced via ask_question), and collapsed 🔵 Low-Priority Polish (<N>). -->
+<!-- Omit section when empty. Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with optional **❓ Question:** + **Problem:** + **Fix:** bullets visible and collapsible Evidence/Impact/Comment blocks), standalone-only ### ❓ Open Questions (all unresolved questions also surfaced via ask_question), and collapsed 🔵 Low-Priority Polish (<N>). -->
 
 ## What's Working Well
 - <Verified strength with clickable [file.go#L10](file:///abs/path/file.go#L10) link if applicable>
