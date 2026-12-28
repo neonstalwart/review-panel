@@ -26,9 +26,9 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 
 ## Step 1: Resolve Parameters & Preflight PR State
 
-1. Preflight `command -v gh` and `gh auth status`.
+1. In standalone ad-hoc `gh` reviews, preflight `command -v gh` and `gh auth status`. *(Skip `gh auth status` and `gh api user` in managed reviewer sidecars, which use `REVIEW_PANEL_CTL_BIN` and may act as a GitHub App bot.)*
 2. Determine target PR (`{owner}/{repo}` matching `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and numeric `<N>` matching `^[0-9]+$`) and desired action:
-   - `REQUEST_CHANGES`, `COMMENT`, or `APPROVE`. Do not create `PENDING` draft reviews on GitHub for iteration—refine finding wording in the local review artifact (with clickable commit blob line links) before publishing directly. Note: GitHub rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422; when `author.login` matches the authenticated `gh` user, default to `COMMENT` and note it in the dry-run preview.
+   - `REQUEST_CHANGES`, `COMMENT`, or `APPROVE`. Do not create `PENDING` draft reviews on GitHub for iteration—refine finding wording in the local review artifact (with clickable commit blob line links) before publishing directly. Note: GitHub rejects `REQUEST_CHANGES`/`APPROVE` on **self-authored PRs** with HTTP 422. In standalone `gh` reviews, when `author.login` matches the authenticated `gh` user, default to `COMMENT` and note it in the dry-run preview. In managed reviewer sidecars, always pass the true semantic verdict (`approve` / `comment` / `request-changes`) to `pr-review-submit --verdict` so Go performs the wire-level `COMMENT` downgrade automatically while preserving agent-marker semantics on clean self-authored PRs.
    - **Verdict selection** (aligned with [orchestrator.md](../orchestrator.md)):
      - `REQUEST_CHANGES`: strictly for merge-blocking `Critical` / `High` defects — any approved `blocker` finding, or `2+` high-confidence `in-diff` `high` findings (security, correctness, data-loss, or broken-contract bugs) when the PR is not self-authored. Do not use `REQUEST_CHANGES` for nits, polish, hardening suggestions, or non-blocking test-coverage gaps.
      - `COMMENT` (default): for any other approved findings (`1` `high`, `high` only in `adjacent`/`pre-existing` scope, `medium`, `low`, or `question` — including nits, polish, hardening suggestions, and non-blocking suggestions), degraded panels, or self-authored PRs.
@@ -36,7 +36,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
      Use this event directly for explicit scope-only requests that skip the preview (unless a self-authored PR forces downgrading `APPROVE`/`REQUEST_CHANGES` to `COMMENT`, in which case fall back to Step 3); when proposing a Step 3 preview, let the user override before confirmation.
 3. Run read-only preflight with explicit `-R "{owner}/{repo}"` scoping:
    - `gh pr view -R "{owner}/{repo}" <N> --json number,url,state,headRefOid,baseRefName,headRefName,author`
-   - `gh api user --jq .login` *(to detect self-authored PRs before selecting `event`)*
+   - `gh api user --jq .login` *(standalone `gh` reviews only, to detect self-authored PRs before selecting `event`)*
    - `gh pr diff -R "{owner}/{repo}" <N>`
 4. **Staleness check:** Compare live `headRefOid` with the `headRefOid` recorded when the review ran. If they differ (or the PR is closed/merged), **stop and warn the user** before mapping comments; offer to re-verify affected findings on the new head commit.
 
@@ -45,7 +45,7 @@ Publishes confirmed findings from an existing review to a GitHub pull request us
 Parse `gh pr diff -R "{owner}/{repo}" <N>` to collect valid **right-side (`+` / context) line numbers** inside each file's `@@ ... +start(,count)? @@` hunks (when `,count` is omitted, `count = 1`; `+0,0` deleted-file hunks have zero `RIGHT` lines):
 - **Inline comment eligible:** Finding cites a file present in the diff AND its target `line` (and optional `start_line`) falls strictly within a single `+` / context hunk on the `RIGHT` side:
   - Single line: `{"path": "<path>", "line": <end>, "side": "RIGHT", "body": "<direct, natural review comment stating the issue, why it matters, and suggested fix — no finding IDs, severity tags, review rounds, or process metadata>"}`
-  - Multi-line (only if both `start_line` and `line` are in the same hunk and `start_line < line`): add `"start_line": <start>, "start_side": "RIGHT"`.
+  - Multi-line (standalone `gh api` reviews only, and only if both `start_line` and `line` are in the same hunk and `start_line < line`): add `"start_line": <start>, "start_side": "RIGHT"`. *(In managed sidecars, `pr-review-submit --comments-file` decodes into `PullReviewCommentInput`, which currently supports single-line comments only — `path`, `line`, `side`, `body`. Place multi-line feedback or multi-line suggestion blocks in `body` instead.)*
 - **Body-only findings:** Any approved finding on deleted (`LEFT`-only) lines, outside diff hunks, `pre-existing` outside changed files, or `repo-wide` MUST go into the top-level `body` as natural prose or bullets citing the relevant file/line—without `F#` IDs, severity tags, or process headings (never send out-of-hunk lines in `comments[]`, which causes GitHub HTTP 422).
 
 ## Step 3: Present Dry-Run Preview (When Required)
@@ -63,14 +63,15 @@ Ask for explicit confirmation (e.g., `"Confirm posting this review to PR #<N>?"`
 ## Step 4: Execute Only After Explicit Request or Confirmation
 
 1. On Antigravity, flip the conversation lifecycle prefix to `⏳` (`--state running`) via [conversation-lifecycle.md](../conversation-lifecycle.md) before posting (non-fatal; no-op on `agy` TUI/CLI).
-   - **Managed reviewer sidecars (when `REVIEW_PANEL_CTL_BIN` or a `*-pr-reviewer/review-panel-ctl` binary is present):** **Never** fall back to `python3 -c` or raw `gh api --method POST repos/{owner}/{repo}/pulls/<N>/reviews` — managed sidecar permissions deny raw review API writes so auth, `commit_id` anchoring, self-authored `COMMENT` downgrades, and reviewer/agent markers are enforced in Go. Write the review `body` (and optional inline `comments` JSON array matching `[{"path": "...", "line": 42, "side": "RIGHT", "body": "..."}]`) to regular files in `<REPO_DIR>/.review-panel/review-scratch/` (or the conversation `scratch/` directory) and submit via:
+   - **Managed reviewer sidecars (active managed reviewer run where `REVIEW_PANEL_CTL_BIN` is provided for this project — typically `~/.gemini/config/sidecars/<project>-pr-reviewer/review-panel-ctl`):** **Never** fall back to `python3 -c` or raw `gh api --method POST repos/{owner}/{repo}/pulls/<N>/reviews` — managed sidecar permissions deny raw review API writes so auth, `commit_id` anchoring, self-authored `COMMENT` downgrades, and reviewer/agent markers are enforced in Go. Write the review `body` (and optional single-line inline `comments` JSON array matching `[{"path": "...", "line": 42, "side": "RIGHT", "body": "..."}]`) as regular non-symlink files (`<= 256 KiB` each) in `<REPO_DIR>/<STATE_DIR>/review-scratch/` (default `.review-panel-ctl`, or `.review-panel` for `review-panel`; `PR_REVIEW_SCRATCH_DIR` and the conversation `scratch/` directory are also accepted when `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONVERSATION_ID` are set) and submit via:
      ```bash
      <REVIEW_PANEL_CTL_BIN> pr-review-submit --repo <REPO_DIR> --pr <N> --head-sha <headRefOid> --round <k> --verdict <approve|comment|request-changes> --body-file <path> [--comments-file <path>] [--confirm-interactive] --json
      ```
-     - Pass `--confirm-interactive` whenever `PR_REVIEW_MODE=artifact` and the user explicitly requested/confirmed publishing in chat (omitting it fails with `PR_REVIEW_MODE=artifact prohibits posting GitHub reviews`).
+     - `<REPO_DIR>` is the project repository root; `--round` defaults to `1`.
+     - Pass `--confirm-interactive` for interactive publishing whenever `PR_REVIEW_MODE=artifact` or legacy `PR_REVIEW_MODE=draft` and the user explicitly requested/confirmed publishing in chat (omitting it fails in `artifact` mode with `PR_REVIEW_MODE=artifact prohibits posting GitHub reviews`, and in legacy `draft` mode creates or defers to a `PENDING` draft review instead of publishing directly).
      - Pass the true semantic verdict (`approve` / `comment` / `request-changes`) to `--verdict`; `pr-review-submit` handles the wire-level `COMMENT` downgrade on self-authored PRs automatically while preserving agent-marker semantics, and rejects `--verdict approve` when `--comments-file` has inline comments.
      - `--body` and `--body-file` are mutually exclusive; prefer `--body-file` for multi-line markdown.
-   - **Standalone ad-hoc reviews (no managed `review-panel-ctl` sidecar):** Build the payload JSON (`commit_id`, `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
+   - **Standalone ad-hoc reviews (not a managed reviewer sidecar run):** Build the payload JSON (`commit_id`, `event`, `body`, `comments`) using structured serialization (`jq -n` or `python3` `json.dumps` — never hand-escaped shell strings) and pipe directly via stdin (no predictable `/tmp` file):
      ```bash
      gh api --method POST "repos/{owner}/{repo}/pulls/<N>/reviews" --input -
      ```
