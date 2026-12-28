@@ -26,11 +26,11 @@ Place **one** GFM alert immediately below the compact metadata strip (and mirror
 4. `> [!TIP]` (title prefix `🟢`) — `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (only when the panel is complete and no unresolved finding blocks approval).
 
 Use readable, compact lines inside the banner:
-- Put **Verdict**, **Risk**, and **Action** on separate lines using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines:
+- For **Template A** (change reviews), put **Verdict**, **Risk**, and **Action** on separate lines using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines (Template B keeps `**Overall Health:**` alone):
   - `**Verdict:** <Verdict>`
   - `**Risk:** <Risk>`
-  - `**Action:** <Needs fixes | Publish & wait | Answer questions | Merge as-is>`
-- Put a blank `>` line between the verdict/risk/action lines and the severity count chips.
+  - `**Action:** <Needs fixes | Publish & wait | Answer questions | Waiting on author/CI | Merge as-is>` — pick `Answer questions` when unresolved `❓` items await user input, `Needs fixes` for local/unpublished `Request changes` or degraded panels requiring re-run, `Publish & wait` for unpublished `Comment` findings ready to post on a PR, `Waiting on author/CI` after publishing `Comment`/`Request changes`, and `Merge as-is` only for a complete, zero-finding `Approve`.
+- Put a blank `>` line between the verdict/risk/action (or health) lines and the severity count chips.
 - Render non-zero active counts as backticked icon chips (`` `1 🔴 Blocker` · `2 🟠 High` ``); omit zero counts or write `No active findings`.
 
 ### Icons, Persona Tags & Status Sets
@@ -263,8 +263,8 @@ All `ConversationService` operations (title prefix format & precedence, origin t
 ## Chat Reply Rule
 After creating or updating the artifact, **do not re-summarize its full contents in chat**. Reply concisely, decision-first, and self-sufficiently enough that the user can act without opening the artifact just to decode `F#` IDs:
 - **Line 1 (Outcome):** Verdict (or Overall Health) + linked PR/short 7-char SHA where available + 1 short plain-English sentence on what matters most (never 40-char SHAs).
-- **Line 2 (Link & delta):** Clickable link to `review-<slug>.md` (plus short delta on `iterate`/`publish`, e.g., `Rev 2: F1 resolved`). Omit severity count chips whenever the finding bullets below already show them (include chips only when all findings are omitted/collapsed or on `0` findings).
-- **Top finding gists (when active findings exist, up to 3 bullets):** One tight bullet per top finding with `F#` and a 1-phrase gist (e.g., `- 🔴 F1: guard nil map write in handler`). Omit for 0-finding clean reviews; note `(+N more in artifact)` if more than 3 exist.
+- **Line 2 (Link & delta):** Clickable link to `review-<slug>.md` (plus short delta on `iterate`/`publish`, e.g., `Rev 2: F1 resolved`, or `N published` when active count is `0` after publishing). Omit severity count chips whenever the finding bullets below already show them (include chips only when all findings are omitted/collapsed or on `0` unresolved findings).
+- **Top finding gists (when active or just-published findings exist, up to 3 bullets):** One tight bullet per top finding with `F#` and a 1-phrase gist (e.g., `- 🔴 F1: guard nil map write in handler`). Omit only for 0-finding clean reviews (no active and no unresolved `Published` findings); note `(+N more in artifact)` if more than 3 exist.
 - **Next step:**
   - If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended).
   - Otherwise, a 1-line next-step prompt (e.g., `Reply "publish" to post F1–F2, or "approve and merge" if clean`).
