@@ -26,10 +26,10 @@ Place **one** GFM alert immediately below the compact metadata strip (and mirror
 4. `> [!TIP]` (title prefix `🟢`) — `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (only when the panel is complete and no unresolved finding blocks approval).
 
 Use readable, compact lines inside the banner:
-- Lead with **Action** (or pair **Verdict** and **Risk** on one compact line) using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines so the banner stays ~3–4 lines tall:
-  - `**Action:** <Merge as-is | Publish & wait | Needs fixes | Answer questions>`
+- Lead with **Verdict** (paired with **Risk** on one compact line), followed by **Action** using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines so the banner stays ~3–4 lines tall:
   - `**Verdict:** <Verdict> · **Risk:** <Risk>`
-- Put a blank `>` line between the action/verdict lines and the severity count chips.
+  - `**Action:** <Needs fixes | Publish & wait | Answer questions | Merge as-is>`
+- Put a blank `>` line between the verdict/action lines and the severity count chips.
 - Render non-zero active counts as backticked icon chips (`` `1 🔴 Blocker` · `2 🟠 High` ``); omit zero counts or write `No active findings`.
 
 ### Icons, Persona Tags & Status Sets
@@ -38,20 +38,23 @@ Use readable, compact lines inside the banner:
 - **Personas (short tags):** `Arch/Sec` · `Correctness` · `Readability/Maint` *(matching [tui-cli.md](./tui-cli.md))*
 - **Icon consistency & prose rule:** Use severity and health icons consistently wherever severities or ratings appear (headings, tables, checklists, and prose). Never drop raw GFM alert tokens (`[!CAUTION]`, `[!WARNING]`, `[!TIP]`, `[!IMPORTANT]`) into body prose — they only render at the start of a blockquote; refer to them with readable labels/icons instead (e.g., `🔴 Caution banner`, `🟡 Warning banner`, `🟢 Tip banner`, `🟣 Important banner`).
 - **Status sets:**
-  - **Action queue** (`Open`, `Approved to publish`): drives `Action Checklist` / `Prioritized Roadmap`, `Jump List`, `Active Findings`, and active count chips.
+  - **Action queue** (`Open`, `Approved to publish`): drives `Action Checklist` / `Prioritized Roadmap`, `Active Findings`, and active count chips.
   - **Unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`): drives Verdict, Risk, banner tier, and `Health Scorecard`.
   - **Closed** (`Resolved`, `Dismissed`): clears risk.
   - On update, `Resolved`, `Published`, `Deferred`, and `Dismissed` move out of `Active Findings` into `Audit Trail → Closed & Deferred Findings`.
 
 ### Side-Pane & Decision-Inbox Density Rules
-- **No heavy header table or metadata dump:** Use one compact metadata line under H1 (short 7-char SHA, not 40-char; omit static 3-persona names and extra `**Review Metadata:**` lines). Put full SHAs and prior review URL lists inside `Audit Trail → Coverage & Scope Notes`.
-- **Zero-noise counts & empty sections:** Omit zero-count severities from the active count strip, or write `No active findings`. On any review, sweep, or revision with `0` active findings, omit `Action Checklist`, `Jump List`, and `Active Findings` rather than emitting three empty `"No active ..."` blocks.
-- **Avoid duplicate triage lists:** When there are `≤ 5` active findings and no cross-cutting multi-finding action groups, `Jump List` alone is enough—omit `Action Checklist`.
-- **1-line bulleted Jump List & clickable line links (no narrow table):** Replace multi-column overview tables with a compact 1-line bulleted `Jump List` (`- 🔴 **F1** — [file.go#L12-L24](file:///abs/path/file.go#L12-L24) — <Concise title>`, adding `· Approved to publish` only when status is not `Open`). Emit clickable line links in priority order: (1) for GitHub PR reviews (`scope: pr` / `review-pr-<N>.md`), always emit GitHub commit blob links (`[file.go#L12-L24](https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>)`, or `#L<line>` for a single line); (2) for local `diff`/`range`/`files`/`sweep` reviews matching the workspace ref, emit `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`); (3) otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
-- **Decision-first cards (Problem + Fix visible, proof & metadata collapsed):**
+- **Compact, linked header line:** Use one compact metadata line under H1 (short 7-char SHA, not 40-char; omit static 3-persona names and extra `**Review Metadata:**` lines). **Link every identifier where a URL exists** (e.g., `[owner/repo#84](https://github.com/owner/repo/pull/84)` and `[a1b2c3d](https://github.com/owner/repo/commit/<fullSHA>)` for PRs/commits). Put full SHAs and prior review URL lists inside `Audit Trail → Coverage & Scope Notes`.
+- **Zero-noise counts & empty sections:** Omit zero-count severities from the active count strip, or write `No active findings`. On any review, sweep, or revision with `0` active findings, omit `Action Checklist` and `Active Findings` rather than emitting empty `"No active ..."` blocks.
+- **No duplicate triage lists:** Go straight from the summary to `Active Findings` (no separate `Triage Overview` table or `Jump List`). Omit `Action Checklist` when there are `≤ 5` active findings and no cross-cutting multi-finding action groups.
+- **Clickable line links everywhere:** Emit clickable line links **everywhere a file/line is cited**—in finding headers, `Evidence`, `Impact`, `What's Working Well`, and `Audit Trail`—never bare `file.go:51` text when a link is possible. Priority order: (1) for GitHub PR reviews (`scope: pr` / `review-pr-<N>.md`), always emit GitHub commit blob links (`[file.go#L12-L24](https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>)`, or `#L<line>` for a single line); (2) for local `diff`/`range`/`files`/`sweep` reviews matching the workspace ref, emit `file://` basename links (`[file.go#L12-L24](file:///abs/path/file.go#L12-L24)`); (3) otherwise emit plain repo-relative `path/to/file:line-range` per [finding-schema.md](../finding-schema.md). Disambiguate colliding basenames with `parent/basename` (e.g., `code-review/SKILL.md#L12`).
+- **Decision-first cards (bulleted Problem + Fix visible, proof/comment/metadata collapsed):**
   - Start every finding title and visible summary with the **concrete symptom or outcome** in plain English (keep regexes, function signatures, and long line proofs inside `<details>`).
-  - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep visible content tight and decision-ready: heading, **severity + clickable location** (append `· Approved to publish` only if not `Open`), 1–2 sentence **problem** summary, and a **1-line `Fix:`** stating what to change or ask. Collapse **Evidence**, **Impact**, optional **Trade-off / Counter-argument**, and secondary metadata (`Confidence`, `Scope`, `Personas`, `Status`) inside a **single** `<details><summary>Details — Evidence, Impact & Metadata</summary>` block (avoid nested `<details>`). Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
-  - Surface unresolved `❓ Question` findings that need user input directly (do not bury them inside collapsed polish). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
+  - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep the left edge scannable with a tight bulleted layout: heading, minimal metadata line (**severity + clickable location**, append `· Approved to publish` only if not `Open`), then two bullets:
+    - **Problem:** 1–2 plain-English sentences stating the concrete defect or risk.
+    - **Fix:** 1-line specific remediation.
+  - Collapse **Evidence** (with clickable line links), **Impact**, **Proposed comment** (for PR reviews: the exact natural GitHub review prose with no `F#`, severity tags, or schema jargon), optional **Trade-off / Counter-argument**, and secondary **Metadata** (`Confidence`, `Scope`, `Personas`, `Status`) inside a **single** `<details><summary>Details — Evidence, Impact & Comment</summary>` block (avoid nested `<details>`). Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
+  - Surface unresolved `❓ Question` findings that need user input directly in `### ❓ Open Questions` (do not bury them inside collapsed polish) **and** present them via `ask_question` before ending the turn (setting conversation state to `clarify` / `❓`). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
 - **GFM `<details>` spacing:** Always leave a blank line after `</summary>` and before `</details>` so Markdown renders cleanly inside collapsible blocks.
 - **Secret redaction:** Per [finding-schema.md](../finding-schema.md), never emit unredacted API keys, tokens, private keys, or real secret/calendar IDs in **Evidence** or anywhere in the artifact; cite only `file:line`, symbol/key name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
 
@@ -60,11 +63,11 @@ Use readable, compact lines inside the banner:
 ````markdown
 # Review: <Target Title>
 
-`<code | doc>` · `<diff | range | pr | files>` · `<branch/range or owner/repo#N @ shortSHA>` · Updated `<YYYY-MM-DD HH:MM TZ>` · `Rev <N>`
+`<code | doc>` · `<diff | range | pr | files>` · [`owner/repo#N`](https://github.com/owner/repo/pull/N) @ [`shortSHA`](https://github.com/owner/repo/commit/<fullSHA>) · Updated `<YYYY-MM-DD HH:MM TZ>` · `Rev <N>`
 
 > [!CAUTION]
-> **Action:** `<Needs fixes | Publish & wait | Answer questions | Merge as-is>`  
-> **Verdict:** `<Verdict>` · **Risk:** `<Risk>`
+> **Verdict:** `<Verdict>` · **Risk:** `<Risk>`  
+> **Action:** `<Needs fixes | Publish & wait | Answer questions | Merge as-is>`
 >
 > `1 🔴 Blocker` · `2 🟠 High` · `1 🟡 Medium` *(omit zero counts; write `No active findings` if 0)*
 >
@@ -73,13 +76,9 @@ Use readable, compact lines inside the banner:
 <1–2 sentences: what changed, what matters most for the decision, and any degraded-panel warning.>
 
 ## Action Checklist
-<!-- Omit section when the action queue is empty, or when ≤ 5 ungrouped active findings are already listed in Jump List. -->
+<!-- Omit section when the action queue is empty, or when ≤ 5 ungrouped active findings are already listed in Active Findings. -->
 - [ ] **<Concrete action>** (`F1`, `F2`) — <expected outcome>
 - [ ] ...
-
-## Jump List
-<!-- Omit section when empty. Append `· Approved to publish` only when status is not `Open`. -->
-- 🔴 **`F1`** — [file.go#L12-L24](file:///abs/path/file.go#L12-L24) — <Concise title>
 
 ## Active Findings
 <!-- Omit section when empty; omit empty severity sub-groups. -->
@@ -88,22 +87,23 @@ Use readable, compact lines inside the banner:
 <!-- Also use ### 🟠 High and ### 🟡 Medium; omit empty groups. -->
 
 #### `F1` — <Concise imperative title>
-`🔴 Blocker` · [file.go#L12-L24](file:///abs/path/file.go#L12-L24) *(append `· Approved to publish` only if not `Open`)*  
-<1–2 sentences stating the concrete defect or risk.>  
-**Fix:** <1-line specific, actionable remediation.>
+`🔴 Blocker` · [file.go#L12-L24](file:///abs/path/file.go#L12-L24) *(append `· Approved to publish` only if not `Open`)*
+- **Problem:** <1–2 sentences stating the concrete defect or risk.>
+- **Fix:** <1-line specific, actionable remediation.>
 
 <details>
-<summary>Details — Evidence, Impact & Metadata</summary>
+<summary>Details — Evidence, Impact & Comment</summary>
 
-- **Evidence:** <verified snippet, symbol, or reference — redact live secrets>
+- **Evidence:** <verified snippet or reference with clickable [file.go#L14](file:///abs/path/file.go#L14) links — redact live secrets>
 - **Impact:** <what breaks, degrades, or misleads in practice — quantify when observable>
+- **Proposed comment:** *(for PR reviews)* <exact natural GitHub review prose with no `F#`, severity tags, or schema jargon>
 - **Trade-off / Counter-argument:** *(include only when meaningful)* <strongest argument for why the current design might be intentional or acceptable>
 - **Metadata:** `High conf` · `in-diff` · `Arch/Sec, Correctness` · **Status:** `Open`
 
 </details>
 
 ### ❓ Open Questions
-<!-- Include unresolved Question findings that need user input directly (uncollapsed); omit if 0. -->
+<!-- Include unresolved Question findings directly (uncollapsed) AND present them via ask_question before ending the turn; omit if 0. -->
 
 - **`F5`** `❓ Question` · [config.yaml#L14](file:///abs/path/config.yaml#L14) — <1–2 line question or assumption to confirm.> *(Med conf · `adjacent` · `Correctness`)*
 
@@ -209,12 +209,8 @@ flowchart LR
   A["Subsystem (Role)"] --> B["Subsystem"]
 ```
 
-## Jump List
-<!-- Omit section when empty. Append `· Approved to publish` only when status is not `Open`. -->
-- 🔴 **`F1`** — [file.go#L12-L24](file:///abs/path/file.go#L12-L24) — <Concise title>
-
 ## Active Findings
-<!-- Omit section when empty. Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with Problem + 1-line Fix visible and collapsible Evidence/Impact/Metadata blocks), uncollapsed ### ❓ Open Questions for items needing user input, and collapsed 🔵 Low-Priority Polish (<N>). -->
+<!-- Omit section when empty. Use the same tiered structure as Template A: ### 🔴 Blockers, ### 🟠 High, ### 🟡 Medium (with bulleted Problem + Fix visible and collapsible Evidence/Impact/Comment/Metadata blocks), uncollapsed ### ❓ Open Questions (also surfaced via ask_question), and collapsed 🔵 Low-Priority Polish (<N>). -->
 
 ## What's Working Well
 - <Verified strength with clickable [file.go#L10](file:///abs/path/file.go#L10) link if applicable>
@@ -226,9 +222,9 @@ flowchart LR
 ## Living Artifact Update Rules (`iterate` & `publish`)
 1. **Stable IDs:** Never renumber existing `F#` IDs. Append genuinely new findings with the next sequential ID.
 2. **Recompute action queue vs. unresolved risk:**
-   - Refresh summary prose, `Action Checklist` (or `Prioritized Roadmap`), `Jump List`, `Active Findings`, active count chips, and (for sweeps) `Drift & Cohesion` from the **action queue** (`Open`, `Approved to publish`).
+   - Refresh summary prose, `Action Checklist` (or `Prioritized Roadmap`), `Active Findings`, active count chips, and (for sweeps) `Drift & Cohesion` from the **action queue** (`Open`, `Approved to publish`).
    - Compute the Verdict/Risk banner (or `Overall Health` banner + **Health Scorecard**) from the **unresolved risk set** (`Open`, `Approved to publish`, `Published`, `Deferred`). Only `Resolved` and `Dismissed` clear risk. Never emit `Approve` or a `🟢 Tip` banner while any unresolved finding remains; while any `blocker` or `high` finding is `Published` (awaiting fix) or `Deferred`, never emit `Low` risk or `🟢 Healthy` — cap at `Comment` / `🟡 Needs attention` (`🟡 Warning` banner) and cite the `F#` IDs inside the banner.
-3. **Move non-active items to the ledger:** Remove `Resolved`, `Published`, `Deferred`, and user-`Dismissed` findings from `Active Findings` and `Jump List` and record them under `Audit Trail → Closed & Deferred Findings (<N>)` (assigned `F#` items only; pre-synthesis dropped claims and conflicts stay in `Disagreements & Dismissed`).
+3. **Move non-active items to the ledger:** Remove `Resolved`, `Published`, `Deferred`, and user-`Dismissed` findings from `Active Findings` and record them under `Audit Trail → Closed & Deferred Findings (<N>)` (assigned `F#` items only; pre-synthesis dropped claims and conflicts stay in `Disagreements & Dismissed`).
    - For `Published` items, include the GitHub PR review/comment URL as the durable record.
    - Per [orchestrator.md](../orchestrator.md), when marking a `blocker` or `high` finding `Deferred`, always record a brief rationale or tracking reference.
    - Before publishing a compact `🔵 Low`/`❓ Question` item or reopening a ledgered finding, re-read and re-verify the cited source/diff rather than relying solely on the summary row.
@@ -262,9 +258,9 @@ All `ConversationService` operations (title prefix format & precedence, origin t
 
 ## Chat Reply Rule
 After creating or updating the artifact, **do not re-summarize its full contents in chat**. Reply concisely, decision-first, and self-sufficiently enough that the user can act without opening the artifact just to decode `F#` IDs:
-- **Line 1 (Outcome):** Action/Verdict (or Overall Health) + 1 short plain-English sentence on what matters most (use short 7-char SHAs, never 40-char SHAs).
-- **Line 2 (Link & counts):** Clickable link to `review-<slug>.md` + non-zero active severity counts (on `iterate` or `publish`, include a short delta, e.g., `Rev 2: F1 resolved`).
-- **Top finding gists (when active findings exist, up to 3 lines):** One tight bullet per top finding with `F#` and a 1-phrase gist (e.g., `- 🔴 F1: guard nil map write in handler`). Omit for 0-finding clean reviews; note `(+N more in artifact)` if more than 3 exist.
+- **Line 1 (Outcome):** Verdict (or Overall Health) + linked PR/short 7-char SHA where available + 1 short plain-English sentence on what matters most (never 40-char SHAs).
+- **Line 2 (Link & delta):** Clickable link to `review-<slug>.md` (plus short delta on `iterate`/`publish`, e.g., `Rev 2: F1 resolved`). Omit severity count chips whenever the finding bullets below already show them (include chips only when all findings are omitted/collapsed or on `0` findings).
+- **Top finding gists (when active findings exist, up to 3 bullets):** One tight bullet per top finding with `F#` and a 1-phrase gist (e.g., `- 🔴 F1: guard nil map write in handler`). Omit for 0-finding clean reviews; note `(+N more in artifact)` if more than 3 exist.
 - **Next step:**
   - If any unresolved `❓ Question` finding or blocking/clarifying question requires user input, set the conversation title prefix to `❓` (`--state clarify`) before ending the turn and present the question(s) via `ask_question` (2–4 concise options with a `(Recommended)` default, or plain text when open-ended).
   - Otherwise, a 1-line next-step prompt (e.g., `Reply "publish" to post F1–F2, or "approve and merge" if clean`).
