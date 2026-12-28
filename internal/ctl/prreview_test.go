@@ -22,6 +22,7 @@ type fakePRReviewGH struct {
 	comments    map[int][]Comment
 	addedLabels map[int][]string
 	onListRev   func(prNum int)
+	onListIC    func(prNum int)
 	onGetPR     func(prNum int)
 }
 
@@ -57,6 +58,9 @@ func (f *fakePRReviewGH) ListPullReviews(_ context.Context, prNum int) ([]Review
 }
 
 func (f *fakePRReviewGH) ListIssueComments(_ context.Context, prNum int) ([]Comment, error) {
+	if f.onListIC != nil {
+		f.onListIC(prNum)
+	}
 	return f.comments[prNum], nil
 }
 
@@ -1914,6 +1918,8 @@ func TestRunPRReviewGateCommentReplyWakeAndDedup(t *testing.T) {
 		"PR #68 (head=2b3b88a, author=owner, round=3/10, mode=auto, wake=comment-reply, comment_id=8163992334",
 		"Comment-reply wakeup in the existing PR conversation",
 		"do NOT increment the review round",
+		"approval ✋ if a reply appears to resolve a prior REQUEST_CHANGES review without a new commit",
+		"clean 🟢 only after an APPROVE is actually submitted",
 		"latest #8163992334 by @owner",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -1952,7 +1958,8 @@ func TestRunPRReviewGateCommentReplyWakeAndDedup(t *testing.T) {
 		t.Fatalf("expected 0 launches for already-handled comment, got %#v", launches2)
 	}
 
-	// A newer trusted reply triggers once more and advances LastCommentID.
+	// A newer trusted reply triggers via RunPRReviewGateBatchPlan; invoking Rollback
+	// restores LastCommentID/LastCommentAt so a transient send-message failure retries cleanly.
 	gh.comments[68] = append(gh.comments[68], Comment{
 		ID:                8163999999,
 		CreatedAt:         "2026-12-28T10:15:00Z",
@@ -1960,7 +1967,7 @@ func TestRunPRReviewGateCommentReplyWakeAndDedup(t *testing.T) {
 		AuthorAssociation: "OWNER",
 		Body:              "Updated follow-up issue #71.",
 	})
-	launches3, err := RunPRReviewGateBatch(context.Background(), PRReviewGateOptions{
+	plans3, err := RunPRReviewGateBatchPlan(context.Background(), PRReviewGateOptions{
 		ReviewsPath:         reviewsPath,
 		RepoDir:             dir,
 		RepoOwner:           "owner",
@@ -1974,14 +1981,21 @@ func TestRunPRReviewGateCommentReplyWakeAndDedup(t *testing.T) {
 		CmdArgs:             []string{"agentapi", "new-conversation", "--model=m", "--", "Base prompt"},
 	})
 	if err != nil {
-		t.Fatalf("third RunPRReviewGateBatch: %v", err)
+		t.Fatalf("third RunPRReviewGateBatchPlan: %v", err)
 	}
-	if len(launches3) != 1 || !strings.Contains(launches3[0][6], "comment_id=8163999999") {
-		t.Fatalf("expected wake for newer comment #8163999999, got %#v", launches3)
+	if len(plans3) != 1 || !strings.Contains(plans3[0].Args[6], "comment_id=8163999999") || plans3[0].Rollback == nil {
+		t.Fatalf("expected 1 plan with Rollback for comment #8163999999, got %#v", plans3)
 	}
 	rf3, _, _ := LoadReviews(reviewsPath)
 	if rf3.Reviews["68"].LastCommentID != 8163999999 {
 		t.Fatalf("LastCommentID = %d, want 8163999999", rf3.Reviews["68"].LastCommentID)
+	}
+	if err := plans3[0].Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	rfRolledBack, _, _ := LoadReviews(reviewsPath)
+	if rfRolledBack.Reviews["68"].LastCommentID != 8163992334 || rfRolledBack.Reviews["68"].LastCommentAt != "2026-12-28T10:05:00Z" {
+		t.Fatalf("expected Rollback to restore 8163992334, got %+v", rfRolledBack.Reviews["68"])
 	}
 }
 
@@ -2044,6 +2058,32 @@ func TestRunPRReviewGateCommentReplyGuards(t *testing.T) {
 		},
 	}
 
+	// Clear CompletedAt on PR #78 to verify fail-closed behavior when neither
+	// review.SubmittedAt nor entry.CompletedAt parses as RFC3339.
+	if _, err := RegisterReview(reviewsPath, 78, "sha78", 1, "conv-78"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WithReviewsLock(reviewsPath, func() error {
+		rf, _, err := LoadReviews(reviewsPath)
+		if err != nil {
+			return err
+		}
+		rf.Reviews["78"].CompletedAt = ""
+		return SaveReviewsAtomic(reviewsPath, rf)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var fetchedIC []int
+	var fetchedRev []int
+	gh.openPRs = append(gh.openPRs, PullRequestInfo{
+		Number: 78, State: "open", CreatedAt: "2026-12-28T08:07:00Z", Title: "PR 78", User: GitHubUser{Login: "owner"}, Head: PullRequestHead{SHA: "sha78"},
+	})
+	gh.reviews[78] = []Review{{ID: 8, State: "COMMENTED", SubmittedAt: "", User: GitHubUser{Login: "reviewer-bot"}, Body: "nit\n" + FormatReviewerMarker("", "sha78", 1)}}
+	gh.comments[78] = []Comment{{ID: 80, CreatedAt: "2026-12-28T10:05:00Z", User: GitHubUser{Login: "owner"}, AuthorAssociation: "OWNER", Body: "Reply with no cutoff"}}
+	gh.onListIC = func(prNum int) { fetchedIC = append(fetchedIC, prNum) }
+	gh.onListRev = func(prNum int) { fetchedRev = append(fetchedRev, prNum) }
+
 	inspect := func(_ context.Context, convID string) (*ConversationInfo, error) {
 		switch convID {
 		case "conv-75":
@@ -2074,6 +2114,18 @@ func TestRunPRReviewGateCommentReplyGuards(t *testing.T) {
 	}
 	if len(launches) != 0 {
 		t.Fatalf("expected 0 launches when all comment-reply guards filter candidates, got %#v", launches)
+	}
+	for _, skippedPR := range []int{75, 76, 77} {
+		for _, got := range fetchedIC {
+			if got == skippedPR {
+				t.Errorf("expected PR #%d to short-circuit before ListIssueComments, got calls=%v", skippedPR, fetchedIC)
+			}
+		}
+		for _, got := range fetchedRev {
+			if got == skippedPR {
+				t.Errorf("expected PR #%d to short-circuit before ListPullReviews, got calls=%v", skippedPR, fetchedRev)
+			}
+		}
 	}
 }
 

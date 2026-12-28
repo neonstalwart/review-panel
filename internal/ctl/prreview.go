@@ -146,7 +146,7 @@ func InjectReviewLaunchArgs(args []string, sel *SelectedPR) []string {
 				count = 1
 			}
 			reuseNote = fmt.Sprintf(
-				"\nComment-reply wakeup in the existing PR conversation (no new commits pushed; do NOT increment the review round or re-run a full code review): %d new trusted PR comment(s) posted (latest #%d by @%s) after your published review on %s. Inspect the new PR comments, update review-pr-%d.md in place if needed to reflect the reply, and transition the conversation lifecycle state out of waiting (💤) to the appropriate state (approval ✋, clarify ❓, clean 🟢, or waiting 💤 only if still awaiting further author action) via lifecycle --state <state> --origin auto --archive-sweep as a standalone final tool call.",
+				"\nComment-reply wakeup in the existing PR conversation (no new commits pushed; do NOT increment the review round or re-run a full code review): %d new trusted top-level PR comment(s) posted (latest #%d by @%s) after your published review on %s. Inspect the new PR comments, update review-pr-%d.md in place if needed to reflect the reply, and transition the conversation lifecycle state out of waiting (💤) to the appropriate state (approval ✋ if a reply appears to resolve a prior REQUEST_CHANGES review without a new commit or if awaiting confirmation to publish/approve, clarify ❓ for open questions, clean 🟢 only after an APPROVE is actually submitted, or waiting 💤 only if still awaiting further author action) via lifecycle --state <state> --origin auto --archive-sweep as a standalone final tool call.",
 				count, sel.ReplyCommentID, authorLabel, sel.HeadSHA, sel.Number,
 			)
 		} else {
@@ -507,203 +507,49 @@ func (s *prReviewGateState) inspectPRReviewMarkers(ctx context.Context, pr PullR
 	return st
 }
 
-func (s *prReviewGateState) isReviewerBotComment(prAuthor string, c Comment) bool {
-	if len(ParseReviewerMarkers(s.reviewerMarkerPrefix, c.Body)) > 0 {
-		return true
+func (s *prReviewGateState) inspectReviewerConversation(ctx context.Context, prNum int, convID string, allowFreshFallback, skipCleanDone bool, reasonSuffix string) (string, bool) {
+	if convID == "" || s.opts.InspectConversation == nil {
+		return convID, true
 	}
-	if reviewerStallMarkerRegexForPrefix(s.reviewerMarkerPrefix).MatchString(c.Body) {
-		return true
-	}
-	if s.reviewerLogin != "" &&
-		strings.EqualFold(strings.TrimSpace(c.User.Login), s.reviewerLogin) &&
-		!strings.EqualFold(s.reviewerLogin, strings.TrimSpace(prAuthor)) {
-		return true
-	}
-	return false
-}
-
-func (s *prReviewGateState) findLatestWaitingReview(reviews []Review, headSHA string) *Review {
-	var latest *Review
-	var latestTime time.Time
-	hasLatestTime := false
-	for i := range reviews {
-		r := &reviews[i]
-		if !isTrustedRepoActor(r.User.Login, r.AuthorAssociation, s.opts.RepoOwner, s.allowedAuthors) {
-			continue
+	info, err := s.opts.InspectConversation(ctx, convID)
+	if err == nil && info != nil {
+		runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
+		if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping%s.\n", prNum, convID, runState, reasonSuffix)
+			return "", false
 		}
-		matchedHead := false
-		for _, m := range ParseReviewerMarkers(s.reviewerMarkerPrefix, r.Body) {
-			if strings.EqualFold(m.HeadSHA, headSHA) {
-				matchedHead = true
-				break
+		if info.Annotations.Archived {
+			if allowFreshFallback {
+				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; starting a fresh conversation.\n", prNum, convID)
+				return "", true
+			}
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; skipping%s.\n", prNum, convID, reasonSuffix)
+			return "", false
+		}
+		switch ExtractLeadingLifecycleState(info.Annotations.Title) {
+		case "clarify":
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping%s.\n", prNum, convID, reasonSuffix)
+			return "", false
+		case "clean", "done":
+			if skipCleanDone {
+				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is already clean/done; skipping%s.\n", prNum, convID, reasonSuffix)
+				return "", false
 			}
 		}
-		if !matchedHead {
-			continue
-		}
-		rt, hasRT := parseRFC3339Optional(r.SubmittedAt)
-		if latest == nil {
-			latest = r
-			latestTime = rt
-			hasLatestTime = hasRT
-			continue
-		}
-		if hasRT && hasLatestTime {
-			if rt.After(latestTime) || (rt.Equal(latestTime) && r.ID > latest.ID) {
-				latest = r
-				latestTime = rt
-			}
-		} else if r.ID > latest.ID {
-			latest = r
-			latestTime = rt
-			hasLatestTime = hasRT
-		}
+		return convID, true
 	}
-	if latest == nil {
-		return nil
-	}
-	state := strings.ToUpper(strings.TrimSpace(latest.State))
-	if state != "COMMENTED" && state != "CHANGES_REQUESTED" {
-		return nil
-	}
-	// Self-authored APPROVE reviews downgrade to COMMENTED on the wire while
-	// preserving agentMarker in the body; do not treat them as waiting reviews.
-	if state == "COMMENTED" && strings.Contains(latest.Body, s.agentMarker) {
-		return nil
-	}
-	return latest
-}
-
-func parseRFC3339Optional(raw string) (time.Time, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339, trimmed)
 	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
-}
-
-func (s *prReviewGateState) findCommentReplyWake(ctx context.Context, pr PullRequestInfo, headSHA string, entry *ReviewEntry) (*SelectedPR, error) {
-	if entry == nil || !entry.IsCompleted() || !strings.EqualFold(strings.TrimSpace(entry.HeadSHA), headSHA) {
-		return nil, nil
-	}
-	existingConvID := entry.LatestConversationID()
-	if existingConvID == "" || validateConversationID(existingConvID) != nil {
-		return nil, nil
-	}
-
-	comments, err := s.gh.ListIssueComments(ctx, pr.Number)
-	if err != nil {
-		if s.handleError(pr.Number, "list issue comments", err) {
-			return nil, fmt.Errorf("list issue comments for PR #%d: %w", pr.Number, err)
-		}
-		return nil, nil
-	}
-	var candidates []Comment
-	for _, c := range comments {
-		if c.ID <= entry.LastCommentID {
-			continue
-		}
-		if !isTrustedRepoActor(c.User.Login, c.AuthorAssociation, s.opts.RepoOwner, s.allowedAuthors) {
-			continue
-		}
-		if s.isReviewerBotComment(pr.User.Login, c) {
-			continue
-		}
-		candidates = append(candidates, c)
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	reviews, err := s.gh.ListPullReviews(ctx, pr.Number)
-	if err != nil {
-		if s.handleError(pr.Number, "list reviews", err) {
-			return nil, fmt.Errorf("list reviews for PR #%d: %w", pr.Number, err)
-		}
-		return nil, nil
-	}
-	latestReview := s.findLatestWaitingReview(reviews, headSHA)
-	if latestReview == nil {
-		return nil, nil
-	}
-
-	cutoffTime, hasCutoff := parseRFC3339Optional(latestReview.SubmittedAt)
-	if !hasCutoff {
-		cutoffTime, hasCutoff = parseRFC3339Optional(entry.CompletedAt)
-	}
-
-	var latestReply *Comment
-	replyCount := 0
-	for i := range candidates {
-		c := &candidates[i]
-		if hasCutoff {
-			ct, hasCT := parseRFC3339Optional(c.CreatedAt)
-			if !hasCT || !ct.After(cutoffTime) {
-				continue
+		if IsConversationNotFoundError(err) {
+			if allowFreshFallback {
+				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s not found; starting a fresh conversation.\n", prNum, convID)
+				return "", true
 			}
+			fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s not found; skipping%s.\n", prNum, convID, reasonSuffix)
+			return "", false
 		}
-		replyCount++
-		if latestReply == nil || c.ID > latestReply.ID {
-			latestReply = c
-		}
+		fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d%s: %v (reusing via send-message)\n", convID, prNum, reasonSuffix, err)
 	}
-	if latestReply == nil {
-		return nil, nil
-	}
-
-	if s.opts.InspectConversation != nil {
-		info, err := s.opts.InspectConversation(ctx, existingConvID)
-		if err == nil && info != nil {
-			runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
-			if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
-				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping comment-reply wake.\n", pr.Number, existingConvID, runState)
-				return nil, nil
-			}
-			if info.Annotations.Archived {
-				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; skipping comment-reply wake.\n", pr.Number, existingConvID)
-				return nil, nil
-			}
-			switch ExtractLeadingLifecycleState(info.Annotations.Title) {
-			case "clarify":
-				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping comment-reply wake.\n", pr.Number, existingConvID)
-				return nil, nil
-			case "clean", "done":
-				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is already clean/done; skipping comment-reply wake.\n", pr.Number, existingConvID)
-				return nil, nil
-			}
-		} else if err != nil {
-			if IsConversationNotFoundError(err) {
-				fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s not found; skipping comment-reply wake.\n", pr.Number, existingConvID)
-				return nil, nil
-			}
-			fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d comment-reply wake: %v (reusing via send-message)\n", existingConvID, pr.Number, err)
-		}
-	}
-
-	round := entry.Round
-	if round < 1 {
-		round = 1
-	}
-	return &SelectedPR{
-		Number:                 pr.Number,
-		FormattedTitle:         FormatIssueTitle(pr.Title),
-		HTMLURL:                pr.HTMLURL,
-		HeadSHA:                headSHA,
-		Author:                 pr.User.Login,
-		Round:                  round,
-		MaxRounds:              s.maxRounds,
-		Mode:                   s.mode,
-		ExistingConversationID: existingConvID,
-		WakeReason:             ReviewWakeCommentReply,
-		ReplyCommentID:         latestReply.ID,
-		ReplyCommentAt:         latestReply.CreatedAt,
-		ReplyCommentAuthor:     latestReply.User.Login,
-		ReplyCommentCount:      replyCount,
-	}, nil
+	return convID, true
 }
 
 func (s *prReviewGateState) labelNeedsHuman(ctx context.Context, prNum int, reason string) error {
@@ -814,29 +660,10 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 		if cand := entry.LatestConversationID(); cand != "" && validateConversationID(cand) == nil {
 			existingConvID = cand
 		}
-		if existingConvID != "" && s.opts.InspectConversation != nil {
-			info, err := s.opts.InspectConversation(ctx, existingConvID)
-			if err == nil && info != nil {
-				runState := strings.ToUpper(strings.TrimSpace(info.State.RunState))
-				if runState == "RUN_STATE_RUNNING" || runState == "RUN_STATE_CANCELLING" {
-					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is %s; skipping.\n", pr.Number, existingConvID, runState)
-					continue
-				}
-				if info.Annotations.Archived {
-					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s is archived; starting a fresh conversation.\n", pr.Number, existingConvID)
-					existingConvID = ""
-				} else if ExtractLeadingLifecycleState(info.Annotations.Title) == "clarify" {
-					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d reviewer conversation %s is awaiting clarification (❓); skipping.\n", pr.Number, existingConvID)
-					continue
-				}
-			} else if err != nil {
-				if IsConversationNotFoundError(err) {
-					fmt.Fprintf(s.stdout, "pr-review-gate: PR #%d tracked reviewer conversation %s not found; starting a fresh conversation.\n", pr.Number, existingConvID)
-					existingConvID = ""
-				} else {
-					fmt.Fprintf(s.stderr, "warn: inspect reviewer conversation %s for PR #%d: %v (reusing via send-message)\n", existingConvID, pr.Number, err)
-				}
-			}
+		var convOK bool
+		existingConvID, convOK = s.inspectReviewerConversation(ctx, pr.Number, existingConvID, true, false, "")
+		if !convOK {
+			continue
 		}
 
 		// ListOpenPullRequests omits mergeable/mergeable_state, so check the
@@ -888,16 +715,34 @@ func (s *prReviewGateState) selectEligiblePRs(ctx context.Context, rf *ReviewsFi
 	return reReviews, deferredRound1, nil
 }
 
+// ReviewLaunchPlan represents a prepared reviewer launch command paired with
+// an optional rollback callback invoked if command delivery fails transiently.
+type ReviewLaunchPlan struct {
+	Args     []string
+	Rollback func() error
+}
+
+func extractLaunchArgs(plans []ReviewLaunchPlan) [][]string {
+	if len(plans) == 0 {
+		return nil
+	}
+	launches := make([][]string, len(plans))
+	for i, p := range plans {
+		launches[i] = p.Args
+	}
+	return launches
+}
+
 // RunPRReviewGate archives conversations and cleans up worktrees for closed/merged
 // tracked PRs, selects at most one eligible open PR, enforces launch cooldowns,
 // attempt/round caps, and live Gemini quota, records the launch attempt before
 // spawning, and returns launch args if a reviewer conversation should start.
 //
-// Retained for single-launch compatibility; production callers use RunPRReviewGateBatch.
+// Retained for single-launch compatibility; production callers use RunPRReviewGateBatchPlan.
 func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs []string, shouldLaunch bool, retErr error) {
-	launches, err := runPRReviewGate(ctx, opts, false)
-	if len(launches) > 0 {
-		return launches[0], true, err
+	plans, err := runPRReviewGate(ctx, opts, false)
+	if len(plans) > 0 {
+		return plans[0].Args, true, err
 	}
 	return nil, false, err
 }
@@ -907,10 +752,18 @@ func RunPRReviewGate(ctx context.Context, opts PRReviewGateOptions) (launchArgs 
 // (default DefaultMaxReReviewsPerTick) eligible round > 1 re-reviews (oldest first)
 // plus at most one eligible round 1 review (appended last).
 func RunPRReviewGateBatch(ctx context.Context, opts PRReviewGateOptions) ([][]string, error) {
+	plans, err := runPRReviewGate(ctx, opts, true)
+	return extractLaunchArgs(plans), err
+}
+
+// RunPRReviewGateBatchPlan behaves like RunPRReviewGateBatch and also returns
+// rollback hooks for launches (such as comment-reply wakeups) so callers can
+// restore state when delivery fails transiently.
+func RunPRReviewGateBatchPlan(ctx context.Context, opts PRReviewGateOptions) ([]ReviewLaunchPlan, error) {
 	return runPRReviewGate(ctx, opts, true)
 }
 
-func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) (launches [][]string, retErr error) {
+func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) (launches []ReviewLaunchPlan, retErr error) {
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = io.Discard
@@ -1099,7 +952,7 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 
 	for _, selected := range selectedPRs {
 		if selected.WakeReason == ReviewWakeCommentReply {
-			_, alreadyHandled, err := RecordCommentReplyWake(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.ReplyCommentID, selected.ReplyCommentAt)
+			_, prevID, prevAt, alreadyHandled, err := recordCommentReplyWakeWithPrev(opts.ReviewsPath, selected.Number, selected.HeadSHA, selected.ReplyCommentID, selected.ReplyCommentAt)
 			if err != nil {
 				return launches, fmt.Errorf("record comment-reply wake for PR #%d: %w", selected.Number, err)
 			}
@@ -1108,7 +961,16 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 				continue
 			}
 			fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); waking existing reviewer conversation %s for PR #%d (comment-reply #%d).\n", quota.Summary, selected.ExistingConversationID, selected.Number, selected.ReplyCommentID)
-			launches = append(launches, InjectReviewLaunchArgs(opts.CmdArgs, selected))
+			reviewsPath := opts.ReviewsPath
+			prNum := selected.Number
+			headSHA := selected.HeadSHA
+			recordedID := selected.ReplyCommentID
+			launches = append(launches, ReviewLaunchPlan{
+				Args: InjectReviewLaunchArgs(opts.CmdArgs, selected),
+				Rollback: func() error {
+					return RollbackCommentReplyWake(reviewsPath, prNum, headSHA, recordedID, prevID, prevAt)
+				},
+			})
 			continue
 		}
 
@@ -1126,7 +988,7 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 		} else {
 			fmt.Fprintf(stdout, "pr-review-gate: quota ok (%s); launching reviewer for PR #%d.\n", quota.Summary, selected.Number)
 		}
-		launches = append(launches, InjectReviewLaunchArgs(opts.CmdArgs, selected))
+		launches = append(launches, ReviewLaunchPlan{Args: InjectReviewLaunchArgs(opts.CmdArgs, selected)})
 	}
 	return launches, nil
 }

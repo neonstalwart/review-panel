@@ -23,7 +23,7 @@ const (
 	prReviewBatchTimeout        = (ctl.DefaultMaxReReviewsPerTick + 1) * prReviewLaunchTimeout
 )
 
-func runPRReviewLaunches(ctx context.Context, repoDir string, launches [][]string, gateErr error, stdout, stderr io.Writer) error {
+func runPRReviewLaunches(ctx context.Context, repoDir string, launches []ctl.ReviewLaunchPlan, gateErr error, stdout, stderr io.Writer) error {
 	var launchErrs []error
 	if gateErr != nil {
 		launchErrs = append(launchErrs, gateErr)
@@ -31,24 +31,37 @@ func runPRReviewLaunches(ctx context.Context, repoDir string, launches [][]strin
 	if len(launches) == 0 {
 		return errors.Join(launchErrs...)
 	}
+	rollbackLaunch := func(i int, plan ctl.ReviewLaunchPlan) {
+		if plan.Rollback == nil {
+			return
+		}
+		if rbErr := plan.Rollback(); rbErr != nil {
+			fmt.Fprintf(stderr, "warn: pr-review-gate: rollback failed for launch %d/%d: %v\n", i+1, len(launches), rbErr)
+		}
+	}
 	batchCtx, batchCancel := context.WithTimeout(ctx, prReviewBatchTimeout)
 	defer batchCancel()
-	for i, launchArgs := range launches {
-		if len(launchArgs) == 0 {
+	for i, plan := range launches {
+		if len(plan.Args) == 0 {
 			continue
 		}
 		if err := batchCtx.Err(); err != nil {
+			rollbackLaunch(i, plan)
 			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d skipped: %w", i+1, len(launches), err))
+			for j := i + 1; j < len(launches); j++ {
+				rollbackLaunch(j, launches[j])
+			}
 			break
 		}
 		runCtx, runCancel := context.WithTimeout(batchCtx, prReviewLaunchTimeout)
-		cmd := exec.CommandContext(runCtx, launchArgs[0], launchArgs[1:]...)
+		cmd := exec.CommandContext(runCtx, plan.Args[0], plan.Args[1:]...)
 		cmd.Dir = repoDir
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 		runErr := cmd.Run()
 		runCancel()
 		if runErr != nil {
+			rollbackLaunch(i, plan)
 			launchErrs = append(launchErrs, fmt.Errorf("launch %d/%d: %w", i+1, len(launches), runErr))
 		}
 	}
@@ -172,7 +185,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
 	inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
 
-	launches, err := ctl.RunPRReviewGateBatch(gateCtx, ctl.PRReviewGateOptions{
+	launches, err := ctl.RunPRReviewGateBatchPlan(gateCtx, ctl.PRReviewGateOptions{
 		ReviewsPath:          reviewsPath,
 		RepoDir:              repoDir,
 		StateDir:             stateDir,

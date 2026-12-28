@@ -6,14 +6,23 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"review-panel/internal/ctl"
 )
 
 func TestRunPRReviewLaunchesJoinsErrorsAndPreservesGateErr(t *testing.T) {
 	dir := t.TempDir()
 	gateErr := errors.New("record failed mid-batch")
-	launches := [][]string{
-		{"/bin/sh", "-c", "echo first; exit 1"},
-		{"/bin/sh", "-c", "echo second"},
+	var rolledBack []int
+	launches := []ctl.ReviewLaunchPlan{
+		{
+			Args:     []string{"/bin/sh", "-c", "echo first; exit 1"},
+			Rollback: func() error { rolledBack = append(rolledBack, 1); return nil },
+		},
+		{
+			Args:     []string{"/bin/sh", "-c", "echo second"},
+			Rollback: func() error { rolledBack = append(rolledBack, 2); return nil },
+		},
 	}
 	var stdout, stderr bytes.Buffer
 	err := runPRReviewLaunches(context.Background(), dir, launches, gateErr, &stdout, &stderr)
@@ -29,6 +38,9 @@ func TestRunPRReviewLaunchesJoinsErrorsAndPreservesGateErr(t *testing.T) {
 	if !strings.Contains(stdout.String(), "first") || !strings.Contains(stdout.String(), "second") {
 		t.Fatalf("expected both launches executed despite first failure, got stdout=%q", stdout.String())
 	}
+	if len(rolledBack) != 1 || rolledBack[0] != 1 {
+		t.Fatalf("expected rollback only for failed launch 1, got %v", rolledBack)
+	}
 }
 
 func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
@@ -36,9 +48,16 @@ func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	launches := [][]string{
-		{"/bin/sh", "-c", "echo should-not-run"},
-		{"/bin/sh", "-c", "echo should-not-run-2"},
+	var rolledBack []int
+	launches := []ctl.ReviewLaunchPlan{
+		{
+			Args:     []string{"/bin/sh", "-c", "echo should-not-run"},
+			Rollback: func() error { rolledBack = append(rolledBack, 1); return nil },
+		},
+		{
+			Args:     []string{"/bin/sh", "-c", "echo should-not-run-2"},
+			Rollback: func() error { rolledBack = append(rolledBack, 2); return nil },
+		},
 	}
 	var stdout, stderr bytes.Buffer
 	err := runPRReviewLaunches(ctx, dir, launches, nil, &stdout, &stderr)
@@ -47,5 +66,8 @@ func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("expected no launches executed, got stdout=%q", stdout.String())
+	}
+	if len(rolledBack) != 2 || rolledBack[0] != 1 || rolledBack[1] != 2 {
+		t.Fatalf("expected rollback for both skipped launches, got %v", rolledBack)
 	}
 }
