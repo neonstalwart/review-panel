@@ -18,6 +18,7 @@ jobs:
   triage:
     if: >-
       github.event_name == 'workflow_dispatch' || (
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
         !contains(github.event.issue.labels.*.name, 'agent:spec-ready') &&
         !contains(github.event.issue.labels.*.name, 'agent:approved') &&
         !contains(github.event.issue.labels.*.name, 'agent:in-progress') &&
@@ -28,6 +29,6 @@ jobs:
       issue_number: ${{ github.event_name == 'workflow_dispatch' && inputs.issue_number || '' }}
       model: ${{ vars.TRIAGE_MODEL }}
       repo_context: "the `review-panel` Antigravity plugin and multi-project autoworker repository"
-      context_files: "AGENTS.md,README.md,docs/autoworker.md"
+      context_files: "AGENTS.md,README.md,docs/review-panel-ctl.md"
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
