@@ -26,10 +26,11 @@ Place **one** GFM alert immediately below the compact metadata strip (and mirror
 4. `> [!TIP]` (title prefix `🟢`) — `Approve` (0 unresolved findings) or `🟢 Healthy` sweep (only when the panel is complete and no unresolved finding blocks approval).
 
 Use readable, compact lines inside the banner:
-- Lead with **Verdict** (paired with **Risk** on one compact line), followed by **Action** using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines so the banner stays ~3–4 lines tall:
-  - `**Verdict:** <Verdict> · **Risk:** <Risk>`
+- Put **Verdict**, **Risk**, and **Action** on separate lines using Markdown hard breaks (`  ` two trailing spaces) or separate `>` lines:
+  - `**Verdict:** <Verdict>`
+  - `**Risk:** <Risk>`
   - `**Action:** <Needs fixes | Publish & wait | Answer questions | Merge as-is>`
-- Put a blank `>` line between the verdict/action lines and the severity count chips.
+- Put a blank `>` line between the verdict/risk/action lines and the severity count chips.
 - Render non-zero active counts as backticked icon chips (`` `1 🔴 Blocker` · `2 🟠 High` ``); omit zero counts or write `No active findings`.
 
 ### Icons, Persona Tags & Status Sets
@@ -53,7 +54,7 @@ Use readable, compact lines inside the banner:
   - For `🔴 Blocker`, `🟠 High`, and `🟡 Medium` active findings, keep the left edge scannable with a tight bulleted layout: heading, minimal metadata line (**severity + clickable location**, append `· Approved to publish` only if not `Open`), then two bullets:
     - **Problem:** 1–2 plain-English sentences stating the concrete defect or risk.
     - **Fix:** 1-line specific remediation.
-  - Collapse **Evidence** (with clickable line links), **Impact**, **Proposed comment** (for PR reviews: the exact natural GitHub review prose with no `F#`, severity tags, or schema jargon), optional **Trade-off / Counter-argument**, and secondary **Metadata** (`Confidence`, `Scope`, `Personas`, `Status`) inside a **single** `<details><summary>Details — Evidence, Impact & Comment</summary>` block (avoid nested `<details>`). Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
+  - Collapse **Evidence** (with clickable line links), **Impact**, **Proposed comment** (for PR reviews: the exact natural GitHub review prose formatted as a Markdown blockquote with no `F#`, severity tags, or schema jargon), and optional **Trade-off / Counter-argument** inside a **single** `<details><summary>Details — Evidence, Impact & Comment</summary>` block (avoid nested `<details>`). Omit internal metadata rows (`conf`, `diff_scope`, persona tags, `Open` status) from these cards. Use natural review labels rather than raw schema jargon (`Claim`, `Counter-Argument`, `diff_scope`).
   - Surface unresolved `❓ Question` findings that need user input directly in `### ❓ Open Questions` (do not bury them inside collapsed polish) **and** present them via `ask_question` before ending the turn (setting conversation state to `clarify` / `❓`). Group only active `🔵 Low` polish nits (and non-blocking/already-asked questions) inside one collapsed `<details>` block as compact 1–2 line entries retaining `conf` and persona short tag.
 - **GFM `<details>` spacing:** Always leave a blank line after `</summary>` and before `</details>` so Markdown renders cleanly inside collapsible blocks.
 - **Secret redaction:** Per [finding-schema.md](../finding-schema.md), never emit unredacted API keys, tokens, private keys, or real secret/calendar IDs in **Evidence** or anywhere in the artifact; cite only `file:line`, symbol/key name, and a redacted placeholder (e.g., `AKIA...[REDACTED]`).
@@ -66,7 +67,8 @@ Use readable, compact lines inside the banner:
 `<code | doc>` · `<diff | range | pr | files>` · [`owner/repo#N`](https://github.com/owner/repo/pull/N) @ [`shortSHA`](https://github.com/owner/repo/commit/<fullSHA>) · Updated `<YYYY-MM-DD HH:MM TZ>` · `Rev <N>`
 
 > [!CAUTION]
-> **Verdict:** `<Verdict>` · **Risk:** `<Risk>`  
+> **Verdict:** `<Verdict>`  
+> **Risk:** `<Risk>`  
 > **Action:** `<Needs fixes | Publish & wait | Answer questions | Merge as-is>`
 >
 > `1 🔴 Blocker` · `2 🟠 High` · `1 🟡 Medium` *(omit zero counts; write `No active findings` if 0)*
@@ -96,9 +98,9 @@ Use readable, compact lines inside the banner:
 
 - **Evidence:** <verified snippet or reference with clickable [file.go#L14](file:///abs/path/file.go#L14) links — redact live secrets>
 - **Impact:** <what breaks, degrades, or misleads in practice — quantify when observable>
-- **Proposed comment:** *(for PR reviews)* <exact natural GitHub review prose with no `F#`, severity tags, or schema jargon>
+- **Proposed comment:** *(for PR reviews)*
+  > <exact natural GitHub review prose with no `F#`, severity tags, or schema jargon>
 - **Trade-off / Counter-argument:** *(include only when meaningful)* <strongest argument for why the current design might be intentional or acceptable>
-- **Metadata:** `High conf` · `in-diff` · `Arch/Sec, Correctness` · **Status:** `Open`
 
 </details>
 
