@@ -238,6 +238,9 @@ func runProjectListCmd(args []string) error {
 		if p.PRReviewer.Enabled {
 			roles = append(roles, ctl.RolePRReviewer)
 		}
+		if p.NeedsHuman.Enabled {
+			roles = append(roles, ctl.RoleNeedsHuman)
+		}
 		items = append(items, item{
 			Name:       p.Name,
 			RepoDir:    p.RepoDir,

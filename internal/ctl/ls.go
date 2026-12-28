@@ -292,6 +292,54 @@ func updateConversationAnnotationsRaw(ctx context.Context, httpClient *http.Clie
 	return err
 }
 
+// CreateConversationPromptItem represents one prompt entry in CreateConversation.
+type CreateConversationPromptItem struct {
+	Text string `json:"text"`
+}
+
+// CreateConversationRequest represents ConversationService/CreateConversation request fields.
+type CreateConversationRequest struct {
+	ProjectID string                         `json:"projectId,omitempty"`
+	Title     string                         `json:"title,omitempty"`
+	Tags      []string                       `json:"tags,omitempty"`
+	Model     string                         `json:"model,omitempty"`
+	Prompt    []CreateConversationPromptItem `json:"prompt,omitempty"`
+}
+
+// CreateConversation creates a new local Antigravity conversation via ConversationService/CreateConversation.
+func CreateConversation(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken string, req CreateConversationRequest) (*ConversationInfo, error) {
+	respBody, err := callConversationServiceWithLimit(ctx, httpClient, lsAddr, csrfToken, "CreateConversation", req, defaultLSResponseLimitBytes)
+	if err != nil {
+		return nil, wrapLSUnavailable("LS unavailable", err)
+	}
+
+	var info *ConversationInfo
+	var envelope struct {
+		Conversation json.RawMessage `json:"conversation"`
+	}
+	if err := json.Unmarshal(respBody, &envelope); err == nil {
+		rawConv := bytes.TrimSpace(envelope.Conversation)
+		if len(rawConv) > 0 && !bytes.Equal(rawConv, []byte("null")) {
+			var wrapped ConversationInfo
+			if err := json.Unmarshal(rawConv, &wrapped); err != nil {
+				return nil, fmt.Errorf("decode CreateConversation wrapper: %w", err)
+			}
+			info = &wrapped
+		}
+	}
+	if info == nil {
+		var direct ConversationInfo
+		if err := json.Unmarshal(respBody, &direct); err != nil {
+			return nil, fmt.Errorf("decode CreateConversation response: %w", err)
+		}
+		info = &direct
+	}
+	if err := validateConversationID(info.ID); err != nil {
+		return nil, fmt.Errorf("CreateConversation returned invalid conversation ID: %w", err)
+	}
+	return info, nil
+}
+
 // UpdateConversationAnnotations partially updates annotations on convID via ConversationService/UpdateConversation.
 func UpdateConversationAnnotations(ctx context.Context, httpClient *http.Client, lsAddr, csrfToken, convID string, annotations ConversationAnnotationsUpdate) error {
 	if err := updateConversationAnnotationsRaw(ctx, httpClient, lsAddr, csrfToken, convID, annotations); err != nil {

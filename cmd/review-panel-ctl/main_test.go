@@ -142,9 +142,10 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 		t.Fatal("install --dry-run must not write sidecarsDir")
 	}
 
-	// install-all installs both projects.
+	// install-all installs both projects including needs-human sidecars.
 	if out, err := run("install-all", "--registry", regPath, "--sidecars-dir", sidecarsDir, "--skip-label-check"); err != nil ||
-		!strings.Contains(out, "Installed demo-pr-reviewer") || !strings.Contains(out, "Installed shows-pr-reviewer") {
+		!strings.Contains(out, "Installed demo-pr-reviewer") || !strings.Contains(out, "Installed shows-pr-reviewer") ||
+		!strings.Contains(out, "Installed demo-needs-human") || !strings.Contains(out, "Installed shows-needs-human") {
 		t.Fatalf("install-all = (%q, %v)", out, err)
 	}
 
@@ -193,6 +194,9 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	}
 	if unpinOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED=", "CONVERSATION_ID=c1"}, bin, "pr-watch", "register", "--repo", repoDir, "--pr", "1", "--issue", "1", "--worktree", ".demo/worktrees/issue-1"); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
 		t.Fatalf("expected unpinned pr-watch register to fail closed, got (%q, %v)", unpinOut, err)
+	}
+	if unpinOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED="}, bin, "needs-human", "poll", "--repo", repoDir); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
+		t.Fatalf("expected unpinned needs-human poll to fail closed, got (%q, %v)", unpinOut, err)
 	}
 
 	// Unpinned gate with AUTOWORKER_ALLOW_UNPINNED=1 loads MIN_QUOTA_5H from local/automation.env

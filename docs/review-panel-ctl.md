@@ -5,6 +5,7 @@
 - **`lifecycle`** (`review-panel-ctl lifecycle`): manages Antigravity `ConversationService` title prefixes (`👤 <state-icon>` for `review-panel:manual`, single-slot `<state-icon>` for `review-panel:auto`, with states `⏳`/`❓`/`✋`/`🔴`/`⚠️`/`🟡`/`💤`/`🟢`/`✅`), origin tagging (`review-panel:manual` / `review-panel:auto`), and safe auto-archiving (`--archive-sweep`; only `done` / `✅` auto-archives, `clean` / `🟢` stays open until merge). Installed into `~/.gemini/config/plugins/review-panel/bin/review-panel-ctl` by `./install.sh`.
 - **`issue-worker`** (`review-panel-ctl gate`): polls open unblocked approved issues oldest-first, enforces upstream WIP throttling caps and live `agy usage --json` quota floors, and launches an isolated worktree conversation.
 - **`pr-watcher`** (`review-panel-ctl pr-watch`): watches registered PRs for trusted review/comment feedback or failing CI checks, wakes the originating worker conversation, and archives conversations + removes worktrees on `MERGED`/`CLOSED`.
+- **`needs-human`** (`review-panel-ctl needs-human poll`): polls open GitHub issues carrying the configured `labels.needs_human` label (default `agent:needs-human`), starts a dedicated Antigravity conversation per issue seeded with the issue description and latest blocker comments (with `❓` lifecycle prefix and `review-panel:auto` + `needs-human` tags), enforces dedicated lower quota floors (`needs_human_min_quota_5h` / `needs_human_min_quota_weekly`, default `0.10`) and a per-issue re-label cooldown (`needs_human_cooldown`, default `1h`), wakes still-open conversations on re-label after cooldown (or starts a new conversation if archived), and archives conversations when the label is removed or the issue is closed (skipping pinned or starred conversations).
 - **`pr-reviewer`** (`review-panel-ctl pr-review-gate` + `pr-review-{claim,release,checkout,cleanup,submit,publish,merge,register,defer-blackout}`): runs `review-panel` strictly read-only in a `0700` detached worktree with Go-enforced `artifact` (default) / `auto` modes (`draft` is deprecated—emits a warning and steers toward `artifact` or `auto` because GitHub App `PENDING` drafts cannot be viewed by humans in the GitHub UI; iterate in the local `review-pr-<N>.md` artifact with clickable commit blob line links before publishing directly), round/attempt caps, optional round-1 pending-review cap (disabled by default), and close/merge conversation archiving.
 
 ## Central Project Registry
@@ -20,7 +21,7 @@ Precedence (highest to lowest):
 3. Optional repo-local `<repoDir>/.review-panel-ctl.json` (with read-through fallback to legacy `<repoDir>/.autoworker.json`; strictly non-privileged keys only)
 4. Built-in safe defaults (`pr_review_mode: "artifact"`, `blackout.enabled: false`, `max_pending_reviews: 0`, `max_open_agent_prs: 8`, `max_review_rounds: 10`, `max_review_attempts: 2`, `state_dir: ".review-panel-ctl"`)
 
-`<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
+`<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `needs_human_min_quota_5h`, `needs_human_min_quota_weekly`, `needs_human_cooldown`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
 
 Configurable `labels` fields default to: `approved` (`agent:approved`), `in_progress` (`agent:in-progress`), `pr_ready` (`agent:pr-ready`), `needs_human` (`agent:needs-human` — issue-worker no-op/blocked handoff, distinct from PR reviews), `review_in_progress` (`agent:review-in-progress`), and `needs_human_review` (`needs-human-review` — PR review round cap or stall escalation).
 
@@ -109,7 +110,7 @@ When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compa
      }
    }
    ```
-   `review-panel-ctl install` pins `identities.builder` into `<project>-issue-worker/config.env` and `<project>-pr-watcher/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
+   `review-panel-ctl install` pins `identities.builder` into `<project>-issue-worker/config.env`, `<project>-pr-watcher/config.env`, and `<project>-needs-human/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
 
 ### Endpoint-Verified Permissions Matrix
 
@@ -120,7 +121,7 @@ Every permission below corresponds to the exact REST endpoints called in `intern
 | Repository Permission | Builder (`identities.builder`) | Reviewer (`identities.reviewer`) | Verified Endpoints & `review-panel-ctl` Commands |
 | :--- | :--- | :--- | :--- |
 | **Metadata** | Read-only *(automatic)* | Read-only *(automatic)* | Required automatically by GitHub Apps when any repo permission is enabled. |
-| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`); `GET /issues/{n}/comments` (`pr-watch poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`, `pr-review-register`); `POST /issues/{n}/comments` (`pr-review-register` when `stalled`/`oscillating`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`, `pr-review-register`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
+| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`); `GET /issues/{n}/comments` (`pr-watch poll`); `GET /issues`, `GET /issues/{n}`, `GET /issues/{n}/comments` (`needs-human poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`, `pr-review-register`); `POST /issues/{n}/comments` (`pr-review-register` when `stalled`/`oscillating`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`, `pr-review-register`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
 | **Pull requests** | **Read-only** | **Read and write** | Builder: `GET /pulls` (`gate`); `GET /pulls/{n}`, `GET /pulls/{n}/reviews`, `GET /pulls/{n}/comments` (`pr-watch poll`). Reviewer: `GET /pulls`, `GET /pulls/{n}`, `GET /pulls/{n}/reviews` (`pr-review-gate`, `pr-review-*`); `GET /pulls/{n}/reviews/{id}/comments`, `POST /pulls/{n}/reviews`, `DELETE /pulls/{n}/reviews/{id}`, `POST /pulls/{n}/reviews/{id}/events` (`pr-review-submit`, `pr-review-publish`); `GET /pulls/{n}/files`, `PUT /pulls/{n}/merge` (`pr-review-merge`). |
 | **Checks** | **Read-only** | **Read-only** | `GET /commits/{sha}/check-runs` — Builder (`pr-watch poll` failed CI detection) and Reviewer (`pr-review-merge` check gate). |
 | **Commit statuses** | **Read-only** | **Read-only** | `GET /commits/{sha}/status` — Builder (`pr-watch poll` legacy status checks) and Reviewer (`pr-review-merge` status gate). |
@@ -153,7 +154,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    ./bin/review-panel-ctl install-all --dry-run
    ./bin/review-panel-ctl install-all
    ```
-   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
+   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer,needs-human}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
 
 3. **Verify live token minting (zero-mutation dry runs):**
    Exercise each installed sidecar against GitHub to confirm `O_NOFOLLOW`/`0600` key loading, RS256 JWT signing, installation token exchange (`POST /app/installations/{id}/access_tokens`), and repository API permissions without mutating GitHub state or launching an LLM conversation:
@@ -175,6 +176,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
 go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 
 ./bin/review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]
+./bin/review-panel-ctl needs-human poll [--repo <dir>]
 
 ./bin/review-panel-ctl project list [--registry <path>] [--json]
 ./bin/review-panel-ctl project validate [--project <name>] [--registry <path>]

@@ -233,3 +233,111 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		Stderr: os.Stderr,
 	})
 }
+
+func runNeedsHumanCmd(ctx context.Context, args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: review-panel-ctl needs-human <poll> [options]")
+	}
+	switch args[0] {
+	case "poll":
+		return runNeedsHumanPoll(ctx, args[1:])
+	default:
+		return fmt.Errorf("unknown needs-human subcommand %q (expected poll)", args[0])
+	}
+}
+
+func runNeedsHumanPoll(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("needs-human poll", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+
+	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleNeedsHuman, roleConfigOptions{nonPrivKeys: nonPrivilegedNeedsHumanEnvKeys, loadUnpinnedQuota: true, chdir: true})
+	if err != nil {
+		return err
+	}
+	stateDir, err := configuredStateDir()
+	if err != nil {
+		return err
+	}
+	pausePath, err := ctl.PausePath(repoDir, stateDir)
+	if err != nil {
+		return err
+	}
+	if paused, err := ctl.CheckPauseNotice(pausePath, "needs-human", time.Now(), os.Stdout); err != nil {
+		return err
+	} else if paused {
+		return nil
+	}
+	min5h, minWeekly, err := loadNeedsHumanQuotaThresholds()
+	if err != nil {
+		return err
+	}
+	cooldown, err := ctl.ParseNonNegativeDurationEnv("NEEDS_HUMAN_COOLDOWN", time.Hour)
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+	agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+	agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(homeDir))
+	model := envOrDefault("MODEL", ctl.DefaultModel)
+	ctlBin := ctl.SidecarBinaryName
+	if exePath, exeErr := os.Executable(); exeErr == nil && strings.TrimSpace(exePath) != "" {
+		ctlBin = exePath
+	}
+	statePath := envOrDefault("NEEDS_HUMAN_FILE", filepath.Join(repoDir, stateDir, "needs-human.json"))
+	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	projectID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
+	warnMissingLSEnv("needs-human", lsAddr, csrfToken, "conversation creation and archiving")
+
+	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	repoSlug := ""
+	if owner, repo, slugErr := ctl.ResolveRepoSlug(pollCtx, repoDir); slugErr == nil {
+		repoSlug = owner + "/" + repo
+	}
+
+	return ctl.PollNeedsHuman(pollCtx, ctl.NeedsHumanPollOptions{
+		StatePath: statePath,
+		RepoDir:   repoDir,
+		StateDir:  stateDir,
+		RepoSlug:  repoSlug,
+		Labels:    configuredLabels(),
+		GHBin:     ghBin,
+		CTLBin:    ctlBin,
+		Model:     model,
+		ProjectID: projectID,
+		Cooldown:  cooldown,
+		DryRun:    os.Getenv("NEEDS_HUMAN_DRY_RUN") == "1",
+		GitHubFactory: func(ctx context.Context) (ctl.NeedsHumanGitHubClient, error) {
+			gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
+			return gh, err
+		},
+		CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
+			return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+		},
+		GetConversation: func(ctx context.Context, convID string) (*ctl.ConversationInfo, error) {
+			return ctl.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
+		},
+		CreateConversation: func(ctx context.Context, req ctl.CreateConversationRequest) (*ctl.ConversationInfo, error) {
+			return ctl.CreateConversation(ctx, nil, lsAddr, csrfToken, req)
+		},
+		SendMessage: func(ctx context.Context, convID, prompt string) error {
+			return ctl.SendAgentMessage(ctx, repoDir, agentAPIBin, model, convID, prompt)
+		},
+		Archive: func(ctx context.Context, convID string) error {
+			return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
+		},
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+	})
+}

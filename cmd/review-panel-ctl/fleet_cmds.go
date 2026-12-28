@@ -16,32 +16,36 @@ import (
 )
 
 type fleetTarget struct {
-	HomeDir     string
-	RepoDir     string
-	StateDir    string
-	ReviewsPath string
-	WatchesPath string
-	PausePath   string
+	HomeDir        string
+	RepoDir        string
+	StateDir       string
+	ReviewsPath    string
+	WatchesPath    string
+	NeedsHumanPath string
+	PausePath      string
 }
 
 func buildFleetTarget(homeDir, repoDir, stateDir string, ignoreAmbient bool) (*fleetTarget, error) {
 	reviewsPath := filepath.Join(repoDir, stateDir, "pr-reviews.json")
 	watchesPath := filepath.Join(repoDir, stateDir, "pr-watches.json")
+	needsHumanPath := filepath.Join(repoDir, stateDir, "needs-human.json")
 	if !ignoreAmbient {
 		reviewsPath = envOrDefault("REVIEWS_FILE", reviewsPath)
 		watchesPath = envOrDefault("WATCHES_FILE", watchesPath)
+		needsHumanPath = envOrDefault("NEEDS_HUMAN_FILE", needsHumanPath)
 	}
 	pausePath, err := ctl.PausePath(repoDir, stateDir)
 	if err != nil {
 		return nil, err
 	}
 	return &fleetTarget{
-		HomeDir:     homeDir,
-		RepoDir:     repoDir,
-		StateDir:    stateDir,
-		ReviewsPath: reviewsPath,
-		WatchesPath: watchesPath,
-		PausePath:   pausePath,
+		HomeDir:        homeDir,
+		RepoDir:        repoDir,
+		StateDir:       stateDir,
+		ReviewsPath:    reviewsPath,
+		WatchesPath:    watchesPath,
+		NeedsHumanPath: needsHumanPath,
+		PausePath:      pausePath,
 	}, nil
 }
 
@@ -180,7 +184,7 @@ func runFleetStatusCmd(ctx context.Context, args []string) error {
 	repoFlag := fs.String("repo", "", "Repository root directory (auto-inferred when omitted)")
 	projectFlag := fs.String("project", "", "Project name from central registry")
 	registryFlag := fs.String("registry", "", "Optional path to projects.json registry")
-	group := fs.String("group", "all", "Target group: all, reviewers, or workers")
+	group := fs.String("group", "all", "Target group: all, reviewers, workers, or needs-human")
 	noLS := fs.Bool("no-ls", false, "Skip live Language Server GetConversation lookups")
 	jsonOut := fs.Bool("json", false, "Emit JSON status report")
 	if err := fs.Parse(args); err != nil {
@@ -205,6 +209,7 @@ func runFleetStatusCmd(ctx context.Context, args []string) error {
 		StateDir:        target.StateDir,
 		ReviewsPath:     target.ReviewsPath,
 		WatchesPath:     target.WatchesPath,
+		NeedsHumanPath:  target.NeedsHumanPath,
 		PausePath:       target.PausePath,
 		CallerProjectID: os.Getenv("ANTIGRAVITY_PROJECT_ID"),
 		Group:           *group,
@@ -261,10 +266,14 @@ func runFleetStatusCmd(ctx context.Context, args []string) error {
 		extra := ""
 		if m.Group == "reviewer" {
 			extra = fmt.Sprintf(" round=%d", m.Round)
-		} else if m.Issue > 0 {
+		} else if m.Group == "worker" && m.Issue > 0 {
 			extra = fmt.Sprintf(" issue=#%d", m.Issue)
 		}
-		fmt.Printf("  %-8s PR #%-4d %s  state=%s%s%s\n", m.Group, m.PR, m.ConversationID, state, extra, archived)
+		if m.PR > 0 {
+			fmt.Printf("  %-11s PR #%-4d %s  state=%s%s%s\n", m.Group, m.PR, m.ConversationID, state, extra, archived)
+		} else {
+			fmt.Printf("  %-11s Issue #%-4d %s  state=%s%s%s\n", m.Group, m.Issue, m.ConversationID, state, extra, archived)
+		}
 	}
 	return nil
 }
@@ -274,7 +283,7 @@ func runFleetBroadcastCmd(ctx context.Context, args []string) error {
 	repoFlag := fs.String("repo", "", "Repository root directory (auto-inferred when omitted)")
 	projectFlag := fs.String("project", "", "Project name from central registry")
 	registryFlag := fs.String("registry", "", "Optional path to projects.json registry")
-	group := fs.String("group", "all", "Target group: all, reviewers, or workers")
+	group := fs.String("group", "all", "Target group: all, reviewers, workers, or needs-human")
 	prCSV := fs.String("pr", "", "Optional comma-separated PR numbers to target")
 	statusFilter := fs.String("status", "", "Optional status filter (e.g. running, idle, completed, launched)")
 	excludeCSV := fs.String("exclude", "", "Optional comma-separated conversation IDs to exclude")
@@ -323,6 +332,7 @@ func runFleetBroadcastCmd(ctx context.Context, args []string) error {
 		StateDir:        target.StateDir,
 		ReviewsPath:     target.ReviewsPath,
 		WatchesPath:     target.WatchesPath,
+		NeedsHumanPath:  target.NeedsHumanPath,
 		PausePath:       target.PausePath,
 		CallerProjectID: os.Getenv("ANTIGRAVITY_PROJECT_ID"),
 		Group:           *group,

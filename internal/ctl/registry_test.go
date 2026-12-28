@@ -347,7 +347,34 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveProject safe: %v", err)
 	}
-	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || DefaultMaxPendingReviews != 0 || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 10 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir {
+	if proj.PRReviewMode != "artifact" || proj.Blackout.Enabled || proj.MaxPendingReviews != DefaultMaxPendingReviews || DefaultMaxPendingReviews != 0 || proj.MaxOpenAgentPRs != DefaultMaxOpenAgentPRs || proj.MaxReviewRounds != DefaultMaxReviewRounds || DefaultMaxReviewRounds != 10 || proj.MaxReviewAttempts != DefaultMaxReviewAttempts || proj.StateDir != DefaultStateDir || proj.NeedsHumanMinQuota5H != DefaultNeedsHumanMinQuota5H || proj.NeedsHumanMinQuotaWeekly != DefaultNeedsHumanMinQuotaWeekly || proj.NeedsHumanCooldown != DefaultNeedsHumanCooldown || !proj.NeedsHuman.Enabled {
 		t.Fatalf("unexpected safe defaults: %+v", proj)
+	}
+
+	// Invalid needs_human_min_quota_5h and needs_human_cooldown are rejected.
+	badQuota := 1.5
+	badNHQuota := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"bad": {
+				RepoDir:              t.TempDir(),
+				NeedsHumanMinQuota5H: &badQuota,
+			},
+		},
+	}
+	if _, err := ResolveProject(&badNHQuota, "bad", t.TempDir()); err == nil || !strings.Contains(err.Error(), "needs_human_min_quota_5h") {
+		t.Fatalf("expected needs_human_min_quota_5h error, got %v", err)
+	}
+	badNHCooldown := ProjectRegistry{
+		Version: 1,
+		Projects: map[string]ProjectConfig{
+			"bad": {
+				RepoDir:            t.TempDir(),
+				NeedsHumanCooldown: "-5m",
+			},
+		},
+	}
+	if _, err := ResolveProject(&badNHCooldown, "bad", t.TempDir()); err == nil || !strings.Contains(err.Error(), "needs_human_cooldown") {
+		t.Fatalf("expected negative needs_human_cooldown error, got %v", err)
 	}
 }

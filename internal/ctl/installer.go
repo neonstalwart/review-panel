@@ -20,6 +20,7 @@ const (
 	RoleIssueWorker = "issue-worker"
 	RolePRWatcher   = "pr-watcher"
 	RolePRReviewer  = "pr-reviewer"
+	RoleNeedsHuman  = "needs-human"
 
 	SidecarBinaryName           = "review-panel-ctl"
 	LegacySidecarBinaryName     = "autoworker"
@@ -29,7 +30,7 @@ const (
 )
 
 // AllRoles lists all supported sidecar roles in installation order.
-var AllRoles = []string{RoleIssueWorker, RolePRWatcher, RolePRReviewer}
+var AllRoles = []string{RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman}
 
 // SidecarID returns <project>-<role>.
 func SidecarID(projectName, role string) string {
@@ -44,6 +45,8 @@ func (p *ResolvedProject) roleConfig(role string) (ResolvedRole, error) {
 		return p.PRWatcher, nil
 	case RolePRReviewer:
 		return p.PRReviewer, nil
+	case RoleNeedsHuman:
+		return p.NeedsHuman, nil
 	default:
 		return ResolvedRole{}, fmt.Errorf("unknown role %q", role)
 	}
@@ -358,6 +361,41 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 				AccessGrants:  dedupeStrings(grants),
 			},
 		}
+
+	case RoleNeedsHuman:
+		grants := []string{
+			fmt.Sprintf("command(%s lifecycle)", binDest),
+			fmt.Sprintf("command(%s issue list)", p.GHBin),
+			fmt.Sprintf("command(%s issue view)", p.GHBin),
+			fmt.Sprintf("command(%s issue edit)", p.GHBin),
+			fmt.Sprintf("command(%s issue comment)", p.GHBin),
+			fmt.Sprintf("command(%s issue close)", p.GHBin),
+			fmt.Sprintf("command(%s pr list)", p.GHBin),
+			fmt.Sprintf("command(%s pr view)", p.GHBin),
+			"command(git status)",
+			"command(git diff)",
+			"command(git log)",
+			"command(git show)",
+		}
+		grants = append(grants, rc.ExtraAccessGrants...)
+		cfg = sidecarConfig{
+			Builtin: "schedule",
+			Args: []string{
+				cronExpr,
+				binDest,
+				"needs-human",
+				"poll",
+				"--repo",
+				p.RepoDir,
+			},
+			RestartPolicy: "always",
+			DisplayName:   fmt.Sprintf("%s Needs Human", p.Name),
+			Description:   fmt.Sprintf("Scheduled (%s), monitors open issues labeled %s, launches or wakes a dedicated Antigravity conversation per issue (with cooldown and quota gating), and archives conversations when resolved.", p.CronTZ, p.Labels.NeedsHuman),
+			AgentPermissions: &sidecarPermissions{
+				WorkspaceURIs: []string{"file://" + p.RepoDir},
+				AccessGrants:  dedupeStrings(grants),
+			},
+		}
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -436,6 +474,15 @@ func PrivilegedEnvKeys(role string) []string {
 			"PR_REVIEW_SCRATCH_DIR",
 			"BLACKOUT_ENABLED",
 		)
+	case RoleNeedsHuman:
+		keys = append(keys,
+			"MODEL",
+			"LABEL_APPROVED",
+			"LABEL_IN_PROGRESS",
+			"LABEL_NEEDS_HUMAN",
+			"NEEDS_HUMAN_FILE",
+			"NEEDS_HUMAN_COOLDOWN",
+		)
 	}
 	return keys
 }
@@ -453,13 +500,23 @@ func RenderPinnedConfigEnv(p *ResolvedProject, role string) ([]byte, error) {
 	} else {
 		id = p.Identities.Builder
 	}
+	minQuota5H := p.MinQuota5H
+	minQuotaWeekly := p.MinQuotaWeekly
+	if role == RoleNeedsHuman {
+		minQuota5H = p.NeedsHumanMinQuota5H
+		minQuotaWeekly = p.NeedsHumanMinQuotaWeekly
+	}
+	needsHumanCooldown := strings.TrimSpace(p.NeedsHumanCooldown)
+	if needsHumanCooldown == "" {
+		needsHumanCooldown = DefaultNeedsHumanCooldown
+	}
 	values := map[string]string{
 		"PINNED_REPO_DIR":             p.RepoDir,
 		"REVIEW_PANEL_CTL_STATE_DIR":  p.StateDir,
 		"GITHUB_REPOSITORY":           p.GitHubRepo,
 		"GH_BIN":                      p.GHBin,
-		"MIN_QUOTA_5H":                strconv.FormatFloat(p.MinQuota5H, 'f', -1, 64),
-		"MIN_QUOTA_WEEKLY":            strconv.FormatFloat(p.MinQuotaWeekly, 'f', -1, 64),
+		"MIN_QUOTA_5H":                strconv.FormatFloat(minQuota5H, 'f', -1, 64),
+		"MIN_QUOTA_WEEKLY":            strconv.FormatFloat(minQuotaWeekly, 'f', -1, 64),
 		"GITHUB_APP_CLIENT_ID":        strings.TrimSpace(id.ClientID),
 		"GITHUB_APP_INSTALLATION_ID":  strings.TrimSpace(id.InstallationID),
 		"GITHUB_APP_PRIVATE_KEY_PATH": strings.TrimSpace(id.PrivateKeyPath),
@@ -485,6 +542,8 @@ func RenderPinnedConfigEnv(p *ResolvedProject, role string) ([]byte, error) {
 		"MAX_REVIEW_ATTEMPTS":         strconv.Itoa(p.MaxReviewAttempts),
 		"REVIEWS_FILE":                filepath.Join(p.RepoDir, p.StateDir, "pr-reviews.json"),
 		"WATCHES_FILE":                filepath.Join(p.RepoDir, p.StateDir, "pr-watches.json"),
+		"NEEDS_HUMAN_FILE":            filepath.Join(p.RepoDir, p.StateDir, "needs-human.json"),
+		"NEEDS_HUMAN_COOLDOWN":        needsHumanCooldown,
 		"PR_REVIEW_SCRATCH_DIR":       filepath.Join(p.RepoDir, p.StateDir, "review-scratch"),
 		"WORKER_SKILL":                p.WorkerSkill,
 		"VERIFY_CMD":                  p.VerifyCmd,
@@ -591,6 +650,9 @@ func RequiredLabels(p *ResolvedProject) []string {
 			p.Labels.ReviewInProgress,
 			p.Labels.NeedsHumanReview,
 		)
+	}
+	if p.NeedsHuman.Enabled {
+		required = append(required, p.Labels.NeedsHuman)
 	}
 	return dedupeStrings(required)
 }

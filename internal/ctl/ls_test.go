@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -176,5 +178,43 @@ func TestIsConversationNotFoundError(t *testing.T) {
 		if got := IsConversationNotFoundError(tc.err); got != tc.want {
 			t.Errorf("%s: IsConversationNotFoundError(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
 		}
+	}
+}
+
+func TestCreateConversation(t *testing.T) {
+	ctx := context.Background()
+	var gotBody string
+	var gotPath string
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotPath = req.URL.Path
+			raw, _ := io.ReadAll(req.Body)
+			gotBody = string(raw)
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.WriteString(`{"conversation":{"id":"conv-new-1","annotations":{"title":"❓ Issue #67"}}}`)
+			return rec.Result(), nil
+		}),
+	}
+	info, err := CreateConversation(ctx, client, "127.0.0.1:4242", "csrf-tok", CreateConversationRequest{
+		ProjectID: "proj-1",
+		Title:     "❓ Issue #67",
+		Tags:      []string{TagReviewPanel, TagReviewPanelAuto, TagNeedsHuman},
+		Model:     "flash",
+		Prompt:    []CreateConversationPromptItem{{Text: "hello"}},
+	})
+	if err != nil || info == nil || info.ID != "conv-new-1" {
+		t.Fatalf("CreateConversation = (%+v, %v)", info, err)
+	}
+	if gotPath != "/product.v1.ConversationService/CreateConversation" {
+		t.Errorf("path = %q", gotPath)
+	}
+	if !strings.Contains(gotBody, `"projectId":"proj-1"`) || !strings.Contains(gotBody, `"needs-human"`) {
+		t.Errorf("unexpected request body: %s", gotBody)
+	}
+
+	// Missing LS env fails cleanly.
+	if _, err := CreateConversation(ctx, client, "", "tok", CreateConversationRequest{}); err == nil || !strings.Contains(err.Error(), "LS unavailable") {
+		t.Fatalf("expected LS unavailable error, got %v", err)
 	}
 }

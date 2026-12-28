@@ -238,9 +238,10 @@ type FleetStatusOptions struct {
 	StateDir            string
 	ReviewsPath         string
 	WatchesPath         string
+	NeedsHumanPath      string
 	PausePath           string
 	CallerProjectID     string
-	Group               string // "all" | "reviewers" | "workers"
+	Group               string // "all" | "reviewers" | "workers" | "needs-human"
 	SkipLS              bool
 	LSAddr              string
 	CSRFToken           string
@@ -256,8 +257,10 @@ func normalizeFleetGroup(raw string) (string, error) {
 		return "reviewers", nil
 	case "worker", "workers":
 		return "workers", nil
+	case "needs-human", "needs_human":
+		return "needs-human", nil
 	default:
-		return "", fmt.Errorf("invalid group %q (expected all, reviewers, or workers)", raw)
+		return "", fmt.Errorf("invalid group %q (expected all, reviewers, workers, or needs-human)", raw)
 	}
 }
 
@@ -284,6 +287,10 @@ func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetSta
 	if watchesPath == "" {
 		watchesPath = filepath.Join(repoDir, stateDir, "pr-watches.json")
 	}
+	needsHumanPath := opts.NeedsHumanPath
+	if needsHumanPath == "" {
+		needsHumanPath = filepath.Join(repoDir, stateDir, "needs-human.json")
+	}
 	pausePath := opts.PausePath
 	if pausePath == "" {
 		pausePath, err = PausePath(repoDir, stateDir)
@@ -301,6 +308,10 @@ func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetSta
 		return nil, err
 	}
 	wf, _, err := LoadWatches(watchesPath)
+	if err != nil {
+		return nil, err
+	}
+	nf, _, err := LoadNeedsHuman(needsHumanPath)
 	if err != nil {
 		return nil, err
 	}
@@ -356,12 +367,28 @@ func CollectFleetStatus(ctx context.Context, opts FleetStatusOptions) (*FleetSta
 			})
 		}
 	}
+	if group == "all" || group == "needs-human" {
+		for _, key := range sortedNumericKeys(nf.Issues) {
+			e := nf.Issues[key]
+			if e == nil || !e.Active || strings.TrimSpace(e.ConversationID) == "" {
+				continue
+			}
+			status.Members = append(status.Members, FleetMember{
+				Group:          "needs-human",
+				Issue:          e.Issue,
+				ConversationID: strings.TrimSpace(e.ConversationID),
+			})
+		}
+	}
 
 	sort.SliceStable(status.Members, func(i, j int) bool {
 		if status.Members[i].Group != status.Members[j].Group {
 			return status.Members[i].Group < status.Members[j].Group
 		}
-		return status.Members[i].PR < status.Members[j].PR
+		if status.Members[i].PR != status.Members[j].PR {
+			return status.Members[i].PR < status.Members[j].PR
+		}
+		return status.Members[i].Issue < status.Members[j].Issue
 	})
 
 	inspect := opts.InspectConversation
@@ -521,6 +548,9 @@ func BroadcastFleet(ctx context.Context, opts FleetBroadcastOptions) (*FleetBroa
 			continue
 		}
 		if group == "workers" && m.Group != "worker" {
+			continue
+		}
+		if group == "needs-human" && m.Group != "needs-human" {
 			continue
 		}
 		if len(prSet) > 0 {
