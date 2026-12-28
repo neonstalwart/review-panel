@@ -23,9 +23,12 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		AllowedAuthors:       []string{"owner"},
 		CronTZ:               "America/Denver",
 		GHBin:                "/opt/homebrew/bin/gh",
-		MinQuota5H:           0.25,
-		MinQuotaWeekly:       0.20,
-		MaxPendingReviews:    DefaultMaxPendingReviews,
+		MinQuota5H:               0.25,
+		MinQuotaWeekly:           0.20,
+		NeedsHumanMinQuota5H:     0.10,
+		NeedsHumanMinQuotaWeekly: 0.12,
+		NeedsHumanCooldown:       "45m",
+		MaxPendingReviews:        DefaultMaxPendingReviews,
 		MaxOpenAgentPRs:      8,
 		MaxReviewRounds:      2,
 		MaxReviewAttempts:    2,
@@ -42,9 +45,10 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		WorkerSkillPath:      ".agents/skills/demo-worker/SKILL.md",
 		ReviewerSkill:        "demo-reviewer",
 		ReviewerSkillPath:    ".agents/skills/demo-reviewer/SKILL.md",
-		IssueWorker:          ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
-		PRWatcher:            ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
-		PRReviewer:           ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
+		IssueWorker:              ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
+		PRWatcher:                ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
+		PRReviewer:               ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: DefaultModel},
+		NeedsHuman:               ResolvedRole{Enabled: false, Schedule: "*/15 * * * *", Model: DefaultModel},
 		Identities: IdentitiesConfig{
 			Builder:  GitHubIdentityConfig{TokenEnv: "BUILDER_TOKEN", BotLogin: "demo-builder[bot]"},
 			Reviewer: GitHubIdentityConfig{TokenEnv: "REVIEWER_TOKEN", BotLogin: "demo-reviewer[bot]"},
@@ -239,6 +243,38 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	}
 	if !strings.Contains(string(watchEnv), `VERIFY_CMD="go test ./..."`) || !strings.Contains(string(watchEnv), `REVIEWS_FILE=`) || strings.Contains(string(watchEnv), "PR_REVIEW_MODE=") || strings.Contains(string(watchEnv), "MAX_OPEN_AGENT_PRS=") {
 		t.Fatalf("unexpected watcher config.env:\n%s", watchEnv)
+	}
+
+	// Needs-human sidecar renders least-privilege grants, poll args, dedicated lower quota floors, and cooldown.
+	nhBytes, err := RenderSidecarJSON(proj, RoleNeedsHuman, "/sidecars/demo-needs-human/review-panel-ctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nhStr := string(nhBytes)
+	var nhCfg sidecarConfig
+	if err := json.Unmarshal(nhBytes, &nhCfg); err != nil {
+		t.Fatalf("invalid needs-human JSON: %v", err)
+	}
+	if len(nhCfg.Args) != 6 || nhCfg.Args[2] != "needs-human" || nhCfg.Args[3] != "poll" {
+		t.Fatalf("unexpected needs-human args: %#v", nhCfg.Args)
+	}
+	if nhCfg.AgentPermissions == nil || !strings.Contains(nhStr, "command(/sidecars/demo-needs-human/review-panel-ctl lifecycle)") || !strings.Contains(nhStr, "command(/opt/homebrew/bin/gh issue comment)") {
+		t.Fatalf("missing expected needs-human grants:\n%s", nhStr)
+	}
+	for _, forbidden := range []string{"git add", "git commit", "git push", "pr create", "deploy-main"} {
+		if strings.Contains(nhStr, forbidden) {
+			t.Errorf("needs-human sidecar unexpectedly contains %q", forbidden)
+		}
+	}
+	nhEnv, err := RenderPinnedConfigEnv(proj, RoleNeedsHuman)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nhEnvStr := string(nhEnv)
+	for _, want := range []string{`MIN_QUOTA_5H="0.1"`, `MIN_QUOTA_WEEKLY="0.12"`, `NEEDS_HUMAN_COOLDOWN="45m"`, `NEEDS_HUMAN_FILE="/tmp/demo/.demo/needs-human.json"`, `GITHUB_TOKEN_ENV="BUILDER_TOKEN"`, `LABEL_NEEDS_HUMAN="agent:needs-human"`} {
+		if !strings.Contains(nhEnvStr, want) {
+			t.Errorf("needs-human config.env missing %q:\n%s", want, nhEnvStr)
+		}
 	}
 
 	// RenderPinnedConfigEnv writes GITHUB_APP_CLIENT_ID and omits deprecated GITHUB_APP_ID.

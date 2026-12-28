@@ -31,6 +31,10 @@ type Issue struct {
 	Number      int              `json:"number"`
 	Title       string           `json:"title"`
 	State       string           `json:"state"`
+	Body        string           `json:"body,omitempty"`
+	HTMLURL     string           `json:"html_url,omitempty"`
+	User        GitHubUser       `json:"user,omitempty"`
+	UpdatedAt   string           `json:"updated_at,omitempty"`
 	Labels      []Label          `json:"labels"`
 	PullRequest *json.RawMessage `json:"pull_request,omitempty"`
 }
@@ -122,6 +126,8 @@ type GitHubUser struct {
 type Comment struct {
 	ID                int64      `json:"id"`
 	Body              string     `json:"body"`
+	HTMLURL           string     `json:"html_url,omitempty"`
+	CreatedAt         string     `json:"created_at,omitempty"`
 	User              GitHubUser `json:"user"`
 	AuthorAssociation string     `json:"author_association"`
 }
@@ -581,6 +587,20 @@ func (c *GitHubClient) SubmitPendingPullReview(ctx context.Context, prNum int, r
 		return nil, fmt.Errorf("decode %s: %w", u, err)
 	}
 	return &rv, nil
+}
+
+// GetIssue fetches metadata for a GitHub issue.
+func (c *GitHubClient) GetIssue(ctx context.Context, issueNum int) (*Issue, error) {
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d", c.baseURL(), c.Owner, c.Repo, issueNum)
+	body, _, err := c.doGET(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	var issue Issue
+	if err := json.Unmarshal(body, &issue); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", u, err)
+	}
+	return &issue, nil
 }
 
 // GetPullRequest fetches metadata for a pull request.

@@ -24,6 +24,8 @@ func main() {
 		err = runGateCmd(ctx, os.Args[2:])
 	case "pr-watch":
 		err = runPRWatchCmd(ctx, os.Args[2:])
+	case "needs-human":
+		err = runNeedsHumanCmd(ctx, os.Args[2:])
 	case "pr-review-gate":
 		err = runPRReviewGateCmd(ctx, os.Args[2:])
 	case "pr-review-defer-blackout":
@@ -76,11 +78,12 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project> [options]")
+	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|needs-human|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project> [options]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title <label>] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch register --pr <N> [--issue <N>] --worktree <path> [--branch <name>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch poll [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl needs-human poll [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-defer-blackout [--pr <N>] [--head-sha <sha>] [--until <RFC3339>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-register --pr <N> --head-sha <sha> [--round <k>] [--progress <progressing|stalled|oscillating>] [--progress-reason <text>] [--repo <dir>]")
@@ -92,8 +95,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-publish --pr <N> --verdict <approve|comment|request-changes> [--review-id <id>] [--body-file <path> | --body <text>] [--head-sha <sha>] [--round <k>] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-merge --pr <N> --head-sha <sha> [--method <squash|merge|rebase>] [--commit-title <title>] [--commit-message <msg>] [--delete-branch=true] [--allow-pending] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl deploy-main [--repo <dir>] [--commands <csv>] [--all] [--skip-tests] [--dry-run] [--json]")
-	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet status [--project <name>] [--registry <path>] [--group all|reviewers|workers] [--no-ls] [--json] [--repo <dir>]")
-	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet broadcast [--project <name>] [--registry <path>] --message <text> [--title <title>] [--group all|reviewers|workers] [--pr <csv>] [--status <filter>] [--exclude <csv>] [--include-self] [--include-archived] [--as-user] [--model <m>] [--dry-run] [--json] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet status [--project <name>] [--registry <path>] [--group all|reviewers|workers|needs-human] [--no-ls] [--json] [--repo <dir>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet broadcast [--project <name>] [--registry <path>] --message <text> [--title <title>] [--group all|reviewers|workers|needs-human] [--pr <csv>] [--status <filter>] [--exclude <csv>] [--include-self] [--include-archived] [--as-user] [--model <m>] [--dry-run] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet pause [--project <name>] [--registry <path>] [--reason <text>] [--until <RFC3339>] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl fleet resume [--project <name>] [--registry <path>] [--json] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl install --project <name> [--registry <path>] [--sidecars-dir <dir>] [--bin <path>] [--dry-run] [--skip-label-check]")

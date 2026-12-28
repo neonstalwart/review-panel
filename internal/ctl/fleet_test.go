@@ -276,4 +276,27 @@ func TestCollectFleetStatusAndBroadcast(t *testing.T) {
 	if !reflect.DeepEqual(sentTo, []string{"rev-19:Heads up:Pause now"}) {
 		t.Fatalf("sentTo = %v", sentTo)
 	}
+
+	// Active needs-human conversations appear in CollectFleetStatus and --group needs-human.
+	nhPath := filepath.Join(dir, ".review-panel", "needs-human.json")
+	if err := SaveNeedsHumanAtomic(nhPath, &NeedsHumanFile{
+		Issues: map[string]*NeedsHumanEntry{
+			"67": {Issue: 67, ConversationID: "conv-nh-67", Active: true},
+			"68": {Issue: 68, ConversationID: "conv-nh-68", Active: false},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nhStatus, err := CollectFleetStatus(ctx, FleetStatusOptions{
+		RepoDir:  dir,
+		StateDir: ".review-panel",
+		Group:    "needs-human",
+		SkipLS:   true,
+	})
+	if err != nil {
+		t.Fatalf("CollectFleetStatus needs-human: %v", err)
+	}
+	if len(nhStatus.Members) != 1 || nhStatus.Members[0].Group != "needs-human" || nhStatus.Members[0].Issue != 67 || nhStatus.Members[0].ConversationID != "conv-nh-67" {
+		t.Fatalf("unexpected needs-human fleet members: %+v", nhStatus.Members)
+	}
 }

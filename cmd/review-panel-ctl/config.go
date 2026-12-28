@@ -20,6 +20,10 @@ var nonPrivilegedWatcherEnvKeys = []string{
 	"PR_WATCH_DRY_RUN",
 }
 
+var nonPrivilegedNeedsHumanEnvKeys = []string{
+	"NEEDS_HUMAN_DRY_RUN",
+}
+
 func envOrDefault(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -220,6 +224,18 @@ func loadQuotaThresholds() (float64, float64, error) {
 		return 0, 0, err
 	}
 	minWeekly, err := ctl.ParseFloatEnv("MIN_QUOTA_WEEKLY", ctl.DefaultMinQuotaWeekly)
+	if err != nil {
+		return 0, 0, err
+	}
+	return min5h, minWeekly, nil
+}
+
+func loadNeedsHumanQuotaThresholds() (float64, float64, error) {
+	min5h, err := ctl.ParseFloatEnv("MIN_QUOTA_5H", ctl.DefaultNeedsHumanMinQuota5H)
+	if err != nil {
+		return 0, 0, err
+	}
+	minWeekly, err := ctl.ParseFloatEnv("MIN_QUOTA_WEEKLY", ctl.DefaultNeedsHumanMinQuotaWeekly)
 	if err != nil {
 		return 0, 0, err
 	}

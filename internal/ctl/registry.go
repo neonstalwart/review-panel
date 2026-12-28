@@ -81,57 +81,64 @@ type RolesConfig struct {
 	IssueWorker RoleConfig `json:"issue_worker,omitempty"`
 	PRWatcher   RoleConfig `json:"pr_watcher,omitempty"`
 	PRReviewer  RoleConfig `json:"pr_reviewer,omitempty"`
+	NeedsHuman  RoleConfig `json:"needs_human,omitempty"`
 }
 
 // RegistryDefaults defines host-level defaults inherited by projects unless overridden.
 type RegistryDefaults struct {
-	CronTZ               string   `json:"cron_tz,omitempty"`
-	Schedule             string   `json:"schedule,omitempty"`
-	Model                string   `json:"model,omitempty"`
-	GHBin                string   `json:"gh_bin,omitempty"`
-	MinQuota5H           *float64 `json:"min_quota_5h,omitempty"`
-	MinQuotaWeekly       *float64 `json:"min_quota_weekly,omitempty"`
-	MaxPendingReviews    *int     `json:"max_pending_reviews,omitempty"`
-	MaxOpenAgentPRs      *int     `json:"max_open_agent_prs,omitempty"`
-	MaxReviewRounds      *int     `json:"max_review_rounds,omitempty"`
-	MaxReviewAttempts    *int     `json:"max_review_attempts,omitempty"`
-	PRReviewMode         string   `json:"pr_review_mode,omitempty"`
-	StateDir             string   `json:"state_dir,omitempty"`
-	BranchPrefix         string   `json:"branch_prefix,omitempty"`
-	AgentMarker          string   `json:"agent_marker,omitempty"`
-	ReviewerMarkerPrefix string   `json:"reviewer_marker_prefix,omitempty"`
+	CronTZ                   string   `json:"cron_tz,omitempty"`
+	Schedule                 string   `json:"schedule,omitempty"`
+	Model                    string   `json:"model,omitempty"`
+	GHBin                    string   `json:"gh_bin,omitempty"`
+	MinQuota5H               *float64 `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly           *float64 `json:"min_quota_weekly,omitempty"`
+	NeedsHumanMinQuota5H     *float64 `json:"needs_human_min_quota_5h,omitempty"`
+	NeedsHumanMinQuotaWeekly *float64 `json:"needs_human_min_quota_weekly,omitempty"`
+	NeedsHumanCooldown       string   `json:"needs_human_cooldown,omitempty"`
+	MaxPendingReviews        *int     `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs          *int     `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds          *int     `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts        *int     `json:"max_review_attempts,omitempty"`
+	PRReviewMode             string   `json:"pr_review_mode,omitempty"`
+	StateDir                 string   `json:"state_dir,omitempty"`
+	BranchPrefix             string   `json:"branch_prefix,omitempty"`
+	AgentMarker              string   `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix     string   `json:"reviewer_marker_prefix,omitempty"`
 }
 
 // ProjectConfig defines one opted-in local repository in the central host registry.
 type ProjectConfig struct {
-	RepoDir              string           `json:"repo_dir"`
-	GitHubRepo           string           `json:"github_repo,omitempty"`
-	AllowedAuthors       []string         `json:"allowed_authors,omitempty"`
-	Roles                RolesConfig      `json:"roles,omitempty"`
-	CronTZ               string           `json:"cron_tz,omitempty"`
-	Schedule             string           `json:"schedule,omitempty"`
-	Model                string           `json:"model,omitempty"`
-	GHBin                string           `json:"gh_bin,omitempty"`
-	MinQuota5H           *float64         `json:"min_quota_5h,omitempty"`
-	MinQuotaWeekly       *float64         `json:"min_quota_weekly,omitempty"`
-	MaxPendingReviews    *int             `json:"max_pending_reviews,omitempty"`
-	MaxOpenAgentPRs      *int             `json:"max_open_agent_prs,omitempty"`
-	MaxReviewRounds      *int             `json:"max_review_rounds,omitempty"`
-	MaxReviewAttempts    *int             `json:"max_review_attempts,omitempty"`
-	PRReviewMode         string           `json:"pr_review_mode,omitempty"`
-	StateDir             string           `json:"state_dir,omitempty"`
-	BranchPrefix         string           `json:"branch_prefix,omitempty"`
-	AgentMarker          string           `json:"agent_marker,omitempty"`
-	ReviewerMarkerPrefix string           `json:"reviewer_marker_prefix,omitempty"`
-	Labels               LabelsConfig     `json:"labels,omitempty"`
-	Blackout             BlackoutConfig   `json:"blackout,omitempty"`
-	Identities           IdentitiesConfig `json:"identities,omitempty"`
-	VerifyCmd            string           `json:"verify_cmd,omitempty"`
-	VerifyAccessGrants   []string         `json:"verify_access_grants,omitempty"`
-	WorkerSkill          string           `json:"worker_skill,omitempty"`
-	WorkerSkillPath      string           `json:"worker_skill_path,omitempty"`
-	ReviewerSkill        string           `json:"reviewer_skill,omitempty"`
-	ReviewerSkillPath    string           `json:"reviewer_skill_path,omitempty"`
+	RepoDir                  string           `json:"repo_dir"`
+	GitHubRepo               string           `json:"github_repo,omitempty"`
+	AllowedAuthors           []string         `json:"allowed_authors,omitempty"`
+	Roles                    RolesConfig      `json:"roles,omitempty"`
+	CronTZ                   string           `json:"cron_tz,omitempty"`
+	Schedule                 string           `json:"schedule,omitempty"`
+	Model                    string           `json:"model,omitempty"`
+	GHBin                    string           `json:"gh_bin,omitempty"`
+	MinQuota5H               *float64         `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly           *float64         `json:"min_quota_weekly,omitempty"`
+	NeedsHumanMinQuota5H     *float64         `json:"needs_human_min_quota_5h,omitempty"`
+	NeedsHumanMinQuotaWeekly *float64         `json:"needs_human_min_quota_weekly,omitempty"`
+	NeedsHumanCooldown       string           `json:"needs_human_cooldown,omitempty"`
+	MaxPendingReviews        *int             `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs          *int             `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds          *int             `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts        *int             `json:"max_review_attempts,omitempty"`
+	PRReviewMode             string           `json:"pr_review_mode,omitempty"`
+	StateDir                 string           `json:"state_dir,omitempty"`
+	BranchPrefix             string           `json:"branch_prefix,omitempty"`
+	AgentMarker              string           `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix     string           `json:"reviewer_marker_prefix,omitempty"`
+	Labels                   LabelsConfig     `json:"labels,omitempty"`
+	Blackout                 BlackoutConfig   `json:"blackout,omitempty"`
+	Identities               IdentitiesConfig `json:"identities,omitempty"`
+	VerifyCmd                string           `json:"verify_cmd,omitempty"`
+	VerifyAccessGrants       []string         `json:"verify_access_grants,omitempty"`
+	WorkerSkill              string           `json:"worker_skill,omitempty"`
+	WorkerSkillPath          string           `json:"worker_skill_path,omitempty"`
+	ReviewerSkill            string           `json:"reviewer_skill,omitempty"`
+	ReviewerSkillPath        string           `json:"reviewer_skill_path,omitempty"`
 }
 
 // ProjectRegistry is the host-level ~/.config/review-panel-ctl/projects.json schema.
@@ -146,21 +153,24 @@ type ProjectRegistry struct {
 // Privileged keys (allowed_authors, pr_review_mode, verify_cmd, verify_access_grants,
 // identities, blackout, repo_dir, github_repo, roles) are rejected via DisallowUnknownFields.
 type RepoDefaults struct {
-	StateDir             string       `json:"state_dir,omitempty"`
-	BranchPrefix         string       `json:"branch_prefix,omitempty"`
-	AgentMarker          string       `json:"agent_marker,omitempty"`
-	ReviewerMarkerPrefix string       `json:"reviewer_marker_prefix,omitempty"`
-	Labels               LabelsConfig `json:"labels,omitempty"`
-	MinQuota5H           *float64     `json:"min_quota_5h,omitempty"`
-	MinQuotaWeekly       *float64     `json:"min_quota_weekly,omitempty"`
-	MaxPendingReviews    *int         `json:"max_pending_reviews,omitempty"`
-	MaxOpenAgentPRs      *int         `json:"max_open_agent_prs,omitempty"`
-	MaxReviewRounds      *int         `json:"max_review_rounds,omitempty"`
-	MaxReviewAttempts    *int         `json:"max_review_attempts,omitempty"`
-	WorkerSkill          string       `json:"worker_skill,omitempty"`
-	WorkerSkillPath      string       `json:"worker_skill_path,omitempty"`
-	ReviewerSkill        string       `json:"reviewer_skill,omitempty"`
-	ReviewerSkillPath    string       `json:"reviewer_skill_path,omitempty"`
+	StateDir                 string       `json:"state_dir,omitempty"`
+	BranchPrefix             string       `json:"branch_prefix,omitempty"`
+	AgentMarker              string       `json:"agent_marker,omitempty"`
+	ReviewerMarkerPrefix     string       `json:"reviewer_marker_prefix,omitempty"`
+	Labels                   LabelsConfig `json:"labels,omitempty"`
+	MinQuota5H               *float64     `json:"min_quota_5h,omitempty"`
+	MinQuotaWeekly           *float64     `json:"min_quota_weekly,omitempty"`
+	NeedsHumanMinQuota5H     *float64     `json:"needs_human_min_quota_5h,omitempty"`
+	NeedsHumanMinQuotaWeekly *float64     `json:"needs_human_min_quota_weekly,omitempty"`
+	NeedsHumanCooldown       string       `json:"needs_human_cooldown,omitempty"`
+	MaxPendingReviews        *int         `json:"max_pending_reviews,omitempty"`
+	MaxOpenAgentPRs          *int         `json:"max_open_agent_prs,omitempty"`
+	MaxReviewRounds          *int         `json:"max_review_rounds,omitempty"`
+	MaxReviewAttempts        *int         `json:"max_review_attempts,omitempty"`
+	WorkerSkill              string       `json:"worker_skill,omitempty"`
+	WorkerSkillPath          string       `json:"worker_skill_path,omitempty"`
+	ReviewerSkill            string       `json:"reviewer_skill,omitempty"`
+	ReviewerSkillPath        string       `json:"reviewer_skill_path,omitempty"`
 }
 
 // ResolvedRole holds resolved scheduling and permission configuration for one sidecar role.
@@ -182,35 +192,39 @@ type ResolvedBlackout struct {
 
 // ResolvedProject is the merged, validated project definition ready for rendering/installation.
 type ResolvedProject struct {
-	Name                 string
-	RepoDir              string
-	GitHubRepo           string
-	AllowedAuthors       []string
-	CronTZ               string
-	GHBin                string
-	MinQuota5H           float64
-	MinQuotaWeekly       float64
-	MaxPendingReviews    int
-	MaxOpenAgentPRs      int
-	MaxReviewRounds      int
-	MaxReviewAttempts    int
-	PRReviewMode         string
-	StateDir             string
-	BranchPrefix         string
-	AgentMarker          string
-	ReviewerMarkerPrefix string
-	Labels               LabelsConfig
-	Blackout             ResolvedBlackout
-	Identities           IdentitiesConfig
-	VerifyCmd            string
-	VerifyAccessGrants   []string
-	WorkerSkill          string
-	WorkerSkillPath      string
-	ReviewerSkill        string
-	ReviewerSkillPath    string
-	IssueWorker          ResolvedRole
-	PRWatcher            ResolvedRole
-	PRReviewer           ResolvedRole
+	Name                     string
+	RepoDir                  string
+	GitHubRepo               string
+	AllowedAuthors           []string
+	CronTZ                   string
+	GHBin                    string
+	MinQuota5H               float64
+	MinQuotaWeekly           float64
+	NeedsHumanMinQuota5H     float64
+	NeedsHumanMinQuotaWeekly float64
+	NeedsHumanCooldown       string
+	MaxPendingReviews        int
+	MaxOpenAgentPRs          int
+	MaxReviewRounds          int
+	MaxReviewAttempts        int
+	PRReviewMode             string
+	StateDir                 string
+	BranchPrefix             string
+	AgentMarker              string
+	ReviewerMarkerPrefix     string
+	Labels                   LabelsConfig
+	Blackout                 ResolvedBlackout
+	Identities               IdentitiesConfig
+	VerifyCmd                string
+	VerifyAccessGrants       []string
+	WorkerSkill              string
+	WorkerSkillPath          string
+	ReviewerSkill            string
+	ReviewerSkillPath        string
+	IssueWorker              ResolvedRole
+	PRWatcher                ResolvedRole
+	PRReviewer               ResolvedRole
+	NeedsHuman               ResolvedRole
 }
 
 func decodeStrictJSON(path string, raw []byte, dst any) error {
@@ -435,6 +449,20 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	if minWeekly < 0 || minWeekly > 1 {
 		return nil, fmt.Errorf("project %q: min_quota_weekly=%v must be in [0, 1]", projectName, minWeekly)
 	}
+	nhMin5h := firstFloat(DefaultNeedsHumanMinQuota5H, pc.NeedsHumanMinQuota5H, reg.Defaults.NeedsHumanMinQuota5H, repoDefaults.NeedsHumanMinQuota5H)
+	if nhMin5h < 0 || nhMin5h > 1 {
+		return nil, fmt.Errorf("project %q: needs_human_min_quota_5h=%v must be in [0, 1]", projectName, nhMin5h)
+	}
+	nhMinWeekly := firstFloat(DefaultNeedsHumanMinQuotaWeekly, pc.NeedsHumanMinQuotaWeekly, reg.Defaults.NeedsHumanMinQuotaWeekly, repoDefaults.NeedsHumanMinQuotaWeekly)
+	if nhMinWeekly < 0 || nhMinWeekly > 1 {
+		return nil, fmt.Errorf("project %q: needs_human_min_quota_weekly=%v must be in [0, 1]", projectName, nhMinWeekly)
+	}
+	nhCooldown := firstNonEmpty(pc.NeedsHumanCooldown, reg.Defaults.NeedsHumanCooldown, repoDefaults.NeedsHumanCooldown, DefaultNeedsHumanCooldown)
+	if dur, err := time.ParseDuration(nhCooldown); err != nil {
+		return nil, fmt.Errorf("project %q: invalid needs_human_cooldown %q: %w", projectName, nhCooldown, err)
+	} else if dur < 0 {
+		return nil, fmt.Errorf("project %q: needs_human_cooldown=%q must be >= 0", projectName, nhCooldown)
+	}
 
 	maxPending := firstInt(DefaultMaxPendingReviews, pc.MaxPendingReviews, reg.Defaults.MaxPendingReviews, repoDefaults.MaxPendingReviews)
 	if maxPending < 0 {
@@ -571,6 +599,10 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	if err != nil {
 		return nil, fmt.Errorf("project %q: roles.pr_reviewer: %w", projectName, err)
 	}
+	needsHuman, err := resolveRole(pc.Roles.NeedsHuman, true, defSched, defModel)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: roles.needs_human: %w", projectName, err)
+	}
 
 	allowed := make([]string, 0, len(pc.AllowedAuthors)+2)
 	seenAllowed := make(map[string]struct{}, len(pc.AllowedAuthors)+2)
@@ -607,9 +639,12 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		AllowedAuthors:       allowed,
 		CronTZ:               cronTZ,
 		GHBin:                firstNonEmpty(pc.GHBin, reg.Defaults.GHBin, DefaultGHBin),
-		MinQuota5H:           min5h,
-		MinQuotaWeekly:       minWeekly,
-		MaxPendingReviews:    maxPending,
+		MinQuota5H:               min5h,
+		MinQuotaWeekly:           minWeekly,
+		NeedsHumanMinQuota5H:     nhMin5h,
+		NeedsHumanMinQuotaWeekly: nhMinWeekly,
+		NeedsHumanCooldown:       nhCooldown,
+		MaxPendingReviews:        maxPending,
 		MaxOpenAgentPRs:      maxOpen,
 		MaxReviewRounds:      maxRounds,
 		MaxReviewAttempts:    maxAttempts,
@@ -627,8 +662,9 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		WorkerSkillPath:      workerSkillPath,
 		ReviewerSkill:        firstNonEmpty(pc.ReviewerSkill, repoDefaults.ReviewerSkill),
 		ReviewerSkillPath:    reviewerSkillPath,
-		IssueWorker:          issueWorker,
-		PRWatcher:            prWatcher,
-		PRReviewer:           prReviewer,
+		IssueWorker:              issueWorker,
+		PRWatcher:                prWatcher,
+		PRReviewer:               prReviewer,
+		NeedsHuman:               needsHuman,
 	}, nil
 }

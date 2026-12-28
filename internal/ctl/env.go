@@ -27,9 +27,12 @@ var (
 )
 
 const (
-	DefaultMinQuota5H            = 0.25
-	DefaultMinQuotaWeekly        = 0.20
-	DefaultMaxReviewRounds       = 10
+	DefaultMinQuota5H               = 0.25
+	DefaultMinQuotaWeekly           = 0.20
+	DefaultNeedsHumanMinQuota5H     = 0.10
+	DefaultNeedsHumanMinQuotaWeekly = 0.10
+	DefaultNeedsHumanCooldown       = "1h"
+	DefaultMaxReviewRounds          = 10
 	DefaultMaxPendingReviews     = 0
 	DefaultMaxOpenAgentPRs       = 8
 	DefaultReviewMode            = "artifact"
@@ -412,6 +415,22 @@ func ParseNonNegativeIntEnv(key string, defaultVal int) (int, error) {
 		return defaultVal, nil
 	}
 	val, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s=%q: %w", key, raw, err)
+	}
+	if val < 0 {
+		return 0, fmt.Errorf("invalid %s=%q: must be >= 0", key, raw)
+	}
+	return val, nil
+}
+
+// ParseNonNegativeDurationEnv parses a non-negative Go duration env var (0 disables) or returns defaultVal if empty.
+func ParseNonNegativeDurationEnv(key string, defaultVal time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	val, err := time.ParseDuration(raw)
 	if err != nil {
 		return 0, fmt.Errorf("invalid %s=%q: %w", key, raw, err)
 	}
