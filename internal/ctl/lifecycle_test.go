@@ -225,6 +225,7 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 		{
 			Conversations: []ConversationInfo{
 				{ID: "auto-ok-1", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #1"}},
+				{ID: "auto-skipped", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "✅ PR #skipped"}},
 				{ID: "auto-waiting", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "💤 PR #waiting"}},
 				{ID: "auto-clean", Metadata: ConversationMetadata{Tags: []string{TagReviewPanelAuto}}, Annotations: ConversationAnnotations{Title: "🟢 PR #clean"}},
 				{ID: "auto-fail", Annotations: ConversationAnnotations{Title: "✅ PR #2", Tags: []string{TagReviewPanelAuto}}},
@@ -257,6 +258,9 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 			if convID == "auto-fail" {
 				return errors.New("boom")
 			}
+			if convID == "auto-skipped" {
+				return &ArchiveSkippedError{Reason: "pinned"}
+			}
 			archived = append(archived, convID)
 			return nil
 		},
@@ -285,7 +289,7 @@ func TestSweepAutoArchiveConversationsPaginationAndTolerance(t *testing.T) {
 			return nil
 		},
 	})
-	if err != nil || !reflect.DeepEqual(dryRes.Swept, []string{"auto-ok-1", "auto-fail"}) {
+	if err != nil || !reflect.DeepEqual(dryRes.Swept, []string{"auto-ok-1", "auto-skipped", "auto-fail"}) {
 		t.Fatalf("dryRun = (%+v, %v)", dryRes, err)
 	}
 
