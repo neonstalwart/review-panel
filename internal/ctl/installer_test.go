@@ -148,6 +148,10 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if !strings.Contains(revStr, "command(/opt/homebrew/bin/gh issue view)") {
 		t.Fatalf("expected read-only gh issue view grant in reviewer sidecar:\n%s", revStr)
 	}
+	revPrompt := revCfg.Args[len(revCfg.Args)-1]
+	if !strings.Contains(revPrompt, "agent:needs-human") || !strings.Contains(revPrompt, "gh issue view <new>") {
+		t.Fatalf("expected deferred-work verification rule in reviewer prompt:\n%s", revPrompt)
+	}
 	if !strings.Contains(revStr, "command("+revBin+" lifecycle)") || !strings.Contains(revStr, "REVIEW_PANEL_CTL_BIN="+revBin) {
 		t.Fatalf("expected narrow lifecycle subcommand grant and REVIEW_PANEL_CTL_BIN prompt var in reviewer sidecar:\n%s", revStr)
 	}

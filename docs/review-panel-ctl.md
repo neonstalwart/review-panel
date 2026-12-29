@@ -134,7 +134,7 @@ By default, `identities.builder` authenticates `review-panel-ctl gate`, `pr-watc
 
 | Repository Permission | Level | Purpose in Worker Conversations |
 | :--- | :--- | :--- |
-| **Issues** | **Read and write** | `gh issue create` (opening `needs-human` follow-up issues for deferred out-of-scope work), `gh issue edit` (adding/removing `agent:in-progress`, `agent:approved`, `agent:pr-ready`, and `agent:needs-human`), and `gh issue comment` (blocker/no-op comments). |
+| **Issues** | **Read and write** | `gh issue create` (opening `agent:needs-human` follow-up issues — configurable via `labels.needs_human` — for deferred out-of-scope work), `gh issue edit` (adding/removing `agent:in-progress`, `agent:approved`, `agent:pr-ready`, and `agent:needs-human`), and `gh issue comment` (blocker/no-op comments). |
 | **Pull requests** | **Read and write** | `gh pr create` and `gh pr comment`. |
 | **Contents** | **Read and write** | Only if pushing `auto/issue-*` branches over HTTPS with the builder token (not needed when pushing via local SSH keys). |
 
