@@ -222,6 +222,7 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "   %s   If active, call `%s pr-review-defer-blackout --repo %s --pr <N> --head-sha <sha>` and exit.\n", clause, binDest, p.RepoDir)
 	}
 	fmt.Fprintf(&b, "2. Run `review-panel` (`doc-review` for docs-only PRs, otherwise `code-review`, fast mode per `shared/orchestrator.md`) strictly read-only in `%s/%s/review-worktrees/pr-<N>` and write `review-pr-<N>.md` (mode=%s, max_rounds=%d).\n", p.RepoDir, p.StateDir, p.PRReviewMode, p.MaxReviewRounds)
+	fmt.Fprintf(&b, "   For deferred-work requests, verify an open `%s` tracking issue read-only via `%s issue view <new> --json number,state,labels,url`: non-blocking items may be marked `Dismissed` (\"Deferred to #<new>\") once tracked, while blocking (`REQUEST_CHANGES`) items stay `Deferred` and pause in `approval` (`✋`).\n", p.Labels.NeedsHuman, p.GHBin)
 	fmt.Fprintf(&b, "3. Always run `%s pr-review-cleanup` and `%s pr-review-release` as separate unconditional steps before exiting (never chained with `&&`).\n\n", binDest, binDest)
 	b.WriteString("Note: This is an unattended scheduled run—do not wait for interactive approval. End with a concise status summary.")
 	return b.String()
