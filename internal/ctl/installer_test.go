@@ -84,8 +84,8 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		}
 	}
 	joinedGrants := strings.Join(workerCfg.AgentPermissions.AccessGrants, "\n")
-	if !strings.Contains(joinedGrants, "command(go test)") || !strings.Contains(joinedGrants, "command(make lint)") || !strings.Contains(joinedGrants, "command(/sidecars/demo-issue-worker/autoworker lifecycle)") {
-		t.Fatalf("missing verify/extra/lifecycle grants in worker sidecar: %q", joinedGrants)
+	if !strings.Contains(joinedGrants, "command(go test)") || !strings.Contains(joinedGrants, "command(make lint)") || !strings.Contains(joinedGrants, "command(/sidecars/demo-issue-worker/autoworker lifecycle)") || !strings.Contains(joinedGrants, "command(/opt/homebrew/bin/gh issue create)") {
+		t.Fatalf("missing verify/extra/lifecycle/issue-create grants in worker sidecar: %q", joinedGrants)
 	}
 	// Without WorkerSkillPath, worker prompt still starts numbering at step 1 and references sidecar issue-worker.md.
 	savedSkillPath := proj.WorkerSkillPath
@@ -140,10 +140,13 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if err := json.Unmarshal(revBytes, &revCfg); err != nil {
 		t.Fatalf("invalid reviewer JSON: %v", err)
 	}
-	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish", "pr-review-merge", "deploy-main", "conversation-lifecycle.py", "LIFECYCLE_SCRIPT="} {
+	for _, forbidden := range []string{"git add", "git commit", "git push", "go test", "gh pr edit", "gh issue create", "gh issue edit", "gh issue comment", "gh issue close", "gh api", "pr-review-defer-blackout", "pr-review-submit", "pr-review-publish", "pr-review-merge", "deploy-main", "conversation-lifecycle.py", "LIFECYCLE_SCRIPT="} {
 		if strings.Contains(revStr, forbidden) {
 			t.Errorf("artifact-mode reviewer sidecar unexpectedly contains %q", forbidden)
 		}
+	}
+	if !strings.Contains(revStr, "command(/opt/homebrew/bin/gh issue view)") {
+		t.Fatalf("expected read-only gh issue view grant in reviewer sidecar:\n%s", revStr)
 	}
 	if !strings.Contains(revStr, "command("+revBin+" lifecycle)") || !strings.Contains(revStr, "REVIEW_PANEL_CTL_BIN="+revBin) {
 		t.Fatalf("expected narrow lifecycle subcommand grant and REVIEW_PANEL_CTL_BIN prompt var in reviewer sidecar:\n%s", revStr)

@@ -143,7 +143,12 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
    If conflict resolution leaves an empty commit, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --skip`. If conflicts cannot be resolved cleanly, run `git -C {{STATE_DIR}}/worktrees/issue-<N> rebase --abort`, write a blocker comment to a scratch file and post it via `{{GH_BIN}} pr comment <PR_NUM> --body-file <scratch-path>`, and add the `{{LABEL_NEEDS_HUMAN_REVIEW}}` label (`{{GH_BIN}} issue edit <PR_NUM> --add-label "{{LABEL_NEEDS_HUMAN_REVIEW}}"`).
 3. Inspect the new reviews/comments (`{{GH_BIN}} pr view <PR_NUM> --comments` and `{{GH_BIN}} api repos/{owner}/{repo}/pulls/<PR_NUM>/comments`) and failing checks (`{{GH_BIN}} pr checks <PR_NUM>`).
 4. Make targeted fixes inside `{{STATE_DIR}}/worktrees/issue-<N>`, verify with `{{VERIFY_CMD}}`, commit with a descriptive imperative subject + body stating *what* changed and *why* (never `"Address review feedback"`), and push with `git -C {{STATE_DIR}}/worktrees/issue-<N> push --force-with-lease`.
-5. Write a concise summary reply ending with `{{AGENT_MARKER}}` to a scratch file and post it via `--body-file` (so the watcher ignores your own comment and `AccessGrants` prefix matching succeeds):
+5. **If proposing to defer requested work as out of scope:** open a follow-up GitHub issue labeled `{{LABEL_NEEDS_HUMAN}}` (never `{{LABEL_APPROVED}}`, so it is triaged before entering the build queue) **before** asking the reviewer to agree. Write the issue body to a scratch file containing context, a link to the originating PR `#<PR_NUM>` / issue `#<N>`, and why the work is being deferred, then invoke `{{GH_BIN}}` directly with `--body-file`:
+   ```bash
+   {{GH_BIN}} issue create --title '<concise title>' --label "{{LABEL_NEEDS_HUMAN}}" --body-file <scratch-dir>/followup-<PR_NUM>.md
+   ```
+   Cite the created issue number (`#<new>`) in your PR reply so `pr-reviewer` can verify it. Blocking findings (`REQUEST_CHANGES`) cannot be cleared unilaterally by deferral—even with a tracking issue, the reviewer must pause for explicit human sign-off (or you must fix the defect in this PR).
+6. Write a concise summary reply ending with `{{AGENT_MARKER}}` to a scratch file and post it via `--body-file` (so the watcher ignores your own comment and `AccessGrants` prefix matching succeeds):
    ```bash
    {{GH_BIN}} pr comment <PR_NUM> --body-file <scratch-dir>/pr-<PR_NUM>-reply.md
    ```
