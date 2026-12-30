@@ -153,13 +153,6 @@ type WebhookConfig struct {
 	DebounceSeconds *int   `json:"debounce_seconds,omitempty"`
 }
 
-// IsConfigured reports whether any host-level webhook field is set.
-func (c WebhookConfig) IsConfigured() bool {
-	return strings.TrimSpace(c.ListenAddr) != "" ||
-		strings.TrimSpace(c.SecretPath) != "" ||
-		c.DebounceSeconds != nil
-}
-
 // ResolvedWebhookConfig holds validated host-level webhook adapter settings.
 type ResolvedWebhookConfig struct {
 	ListenAddr      string
@@ -178,7 +171,7 @@ type ProjectRegistry struct {
 // RepoDefaults holds strictly non-privileged defaults loaded from <repoDir>/.review-panel-ctl.json
 // (with read-through fallback to legacy <repoDir>/.autoworker.json).
 // Privileged keys (allowed_authors, pr_review_mode, verify_cmd, verify_access_grants,
-// identities, blackout, repo_dir, github_repo, roles) are rejected via DisallowUnknownFields.
+// identities, blackout, repo_dir, github_repo, roles, webhook) are rejected via DisallowUnknownFields.
 type RepoDefaults struct {
 	StateDir                 string       `json:"state_dir,omitempty"`
 	BranchPrefix             string       `json:"branch_prefix,omitempty"`
@@ -366,6 +359,24 @@ func validateSkillRelPath(repoDir, raw string) (string, error) {
 	return filepath.ToSlash(clean), nil
 }
 
+func expandUserPath(raw, homeDir, label string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "~/") {
+		if strings.TrimSpace(homeDir) == "" {
+			return "", fmt.Errorf("%s %q cannot expand '~/' without home directory", label, p)
+		}
+		p = filepath.Join(homeDir, p[2:])
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", label, err)
+	}
+	return filepath.Clean(abs), nil
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if t := strings.TrimSpace(v); t != "" {
@@ -436,17 +447,10 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	if repoRaw == "" {
 		return nil, fmt.Errorf("project %q: repo_dir is required", projectName)
 	}
-	if strings.HasPrefix(repoRaw, "~/") {
-		if strings.TrimSpace(homeDir) == "" {
-			return nil, fmt.Errorf("project %q: repo_dir %q cannot expand '~/' without home directory", projectName, repoRaw)
-		}
-		repoRaw = filepath.Join(homeDir, repoRaw[2:])
-	}
-	repoDir, err := filepath.Abs(repoRaw)
+	repoDir, err := expandUserPath(repoRaw, homeDir, fmt.Sprintf("project %q: repo_dir", projectName))
 	if err != nil {
-		return nil, fmt.Errorf("project %q: resolve repo_dir: %w", projectName, err)
+		return nil, err
 	}
-	repoDir = filepath.Clean(repoDir)
 
 	repoDefaults, err := LoadRepoDefaults(repoDir)
 	if err != nil {
@@ -560,20 +564,11 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 
 	identities := pc.Identities
 	expandKeyPath := func(label string, id *GitHubIdentityConfig) error {
-		kp := strings.TrimSpace(id.PrivateKeyPath)
-		if strings.HasPrefix(kp, "~/") {
-			if strings.TrimSpace(homeDir) == "" {
-				return fmt.Errorf("project %q: %s.private_key_path %q cannot expand '~/' without home directory", projectName, label, kp)
-			}
-			kp = filepath.Join(homeDir, kp[2:])
+		expanded, err := expandUserPath(id.PrivateKeyPath, homeDir, fmt.Sprintf("project %q: %s.private_key_path", projectName, label))
+		if err != nil {
+			return err
 		}
-		if kp != "" {
-			abs, err := filepath.Abs(kp)
-			if err != nil {
-				return fmt.Errorf("project %q: %s.private_key_path: %w", projectName, label, err)
-			}
-			id.PrivateKeyPath = filepath.Clean(abs)
-		}
+		id.PrivateKeyPath = expanded
 		return id.Validate()
 	}
 	if err := expandKeyPath("identities.builder", &identities.Builder); err != nil {
@@ -737,19 +732,9 @@ func ResolveWebhookConfig(reg *ProjectRegistry, homeDir string) (ResolvedWebhook
 		return ResolvedWebhookConfig{}, fmt.Errorf("webhook debounce_seconds=%d must be >= 0", debounce)
 	}
 
-	secretPath := strings.TrimSpace(wc.SecretPath)
-	if strings.HasPrefix(secretPath, "~/") {
-		if strings.TrimSpace(homeDir) == "" {
-			return ResolvedWebhookConfig{}, fmt.Errorf("webhook secret_path %q cannot expand '~/' without home directory", secretPath)
-		}
-		secretPath = filepath.Join(homeDir, secretPath[2:])
-	}
-	if secretPath != "" {
-		abs, err := filepath.Abs(secretPath)
-		if err != nil {
-			return ResolvedWebhookConfig{}, fmt.Errorf("webhook secret_path: %w", err)
-		}
-		secretPath = filepath.Clean(abs)
+	secretPath, err := expandUserPath(wc.SecretPath, homeDir, "webhook secret_path")
+	if err != nil {
+		return ResolvedWebhookConfig{}, err
 	}
 
 	return ResolvedWebhookConfig{

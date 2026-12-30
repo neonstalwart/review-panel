@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -573,5 +574,193 @@ func TestWebhookServerServeListenerGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("ServeListener did not shut down after context cancellation")
+	}
+}
+
+func TestDeliveryDeduperCapacityEviction(t *testing.T) {
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	d := newDeliveryDeduper(10*time.Minute, 2)
+
+	if d.SeenOrAdd("a", base) {
+		t.Fatalf("expected 'a' to be new")
+	}
+	if d.SeenOrAdd("b", base.Add(1*time.Minute)) {
+		t.Fatalf("expected 'b' to be new")
+	}
+	if !d.SeenOrAdd("a", base.Add(2*time.Minute)) {
+		t.Fatalf("expected 'a' to be duplicate within TTL")
+	}
+
+	// Capacity full with both entries unexpired -> evict oldest ('a'), keep 'b'.
+	if d.SeenOrAdd("c", base.Add(3*time.Minute)) {
+		t.Fatalf("expected 'c' to be new")
+	}
+	if !d.SeenOrAdd("b", base.Add(3*time.Minute)) {
+		t.Fatalf("expected 'b' to remain cached after oldest eviction")
+	}
+	if d.SeenOrAdd("a", base.Add(3*time.Minute)) {
+		t.Fatalf("expected oldest entry 'a' to have been evicted")
+	}
+
+	// Advance past TTL of 'b' and 'c' so expired sweep clears them before adding 'd'.
+	if d.SeenOrAdd("d", base.Add(12*time.Minute)) {
+		t.Fatalf("expected 'd' to be new after expired sweep")
+	}
+	if d.SeenOrAdd("b", base.Add(12*time.Minute)) {
+		t.Fatalf("expected expired 'b' to be evicted by TTL sweep")
+	}
+}
+
+func TestWebhookServerHealthMethodsSyntaxFastFailAndShutdown503(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	secret := []byte("edge-secret")
+	proj := newTestResolvedProject(t, "alpha", "acme/alpha", false)
+	var stdout, stderr bytes.Buffer
+
+	srv, err := NewWebhookServer(ctx, WebhookServerOptions{
+		Config: ResolvedWebhookConfig{
+			ListenAddr:      "127.0.0.1:0",
+			DebounceSeconds: 1,
+		},
+		Secret:      secret,
+		Projects:    []*ResolvedProject{proj},
+		SidecarsDir: t.TempDir(),
+		MaxInFlight: 1,
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+		Launch: func(_ context.Context, _ string, _ []string, _, _ io.Writer) error {
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWebhookServer: %v", err)
+	}
+
+	// HEAD /healthz -> 200, empty body.
+	headRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, WebhookHealthPath, nil))
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /healthz = (%d, %q), want (200, empty)", headRec.Code, headRec.Body.String())
+	}
+
+	// POST /healthz -> 405.
+	postHealthRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(postHealthRec, httptest.NewRequest(http.MethodPost, WebhookHealthPath, nil))
+	if postHealthRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /healthz = %d, want 405", postHealthRec.Code)
+	}
+
+	// Fast-fail 401 on malformed signature before reading body.
+	badSigReq := httptest.NewRequest(http.MethodPost, WebhookPath, errReader{})
+	badSigReq.Header.Set("X-Hub-Signature-256", "sha256=short")
+	badSigRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badSigRec, badSigReq)
+	if badSigRec.Code != http.StatusUnauthorized {
+		t.Fatalf("malformed signature status = %d, want 401", badSigRec.Code)
+	}
+
+	// Concurrency cap returns 429 when in-flight semaphore is full.
+	srv.inFlightSem <- struct{}{}
+	busyBody := []byte(`{"action":"opened","repository":{"full_name":"acme/alpha"}}`)
+	busyReq := httptest.NewRequest(http.MethodPost, WebhookPath, bytes.NewReader(busyBody))
+	busyReq.Header.Set("X-GitHub-Event", "pull_request")
+	busyReq.Header.Set("X-Hub-Signature-256", signWebhookBody(secret, busyBody))
+	busyRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(busyRec, busyReq)
+	<-srv.inFlightSem
+	if busyRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("concurrency-capped request status = %d, want 429", busyRec.Code)
+	}
+
+	// After Close(), Trigger returns false -> 503 and delivery ID is not poisoned.
+	srv.Close()
+	shutReq := httptest.NewRequest(http.MethodPost, WebhookPath, bytes.NewReader(busyBody))
+	shutReq.Header.Set("X-GitHub-Event", "pull_request")
+	shutReq.Header.Set("X-GitHub-Delivery", "del-shutdown")
+	shutReq.Header.Set("X-Hub-Signature-256", signWebhookBody(secret, busyBody))
+	shutRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(shutRec, shutReq)
+	if shutRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("shutdown request status = %d, want 503", shutRec.Code)
+	}
+	if srv.deduper.SeenOrAdd("del-shutdown", time.Now()) {
+		t.Fatalf("expected del-shutdown not to be recorded after 503")
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) {
+	return 0, errors.New("body should not be read")
+}
+
+func TestWebhookServerDebounceAndLaunchErrorLogging(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	secret := []byte("debounce-secret")
+	proj := newTestResolvedProject(t, "alpha", "acme/alpha", false)
+	var stdout, stderr bytes.Buffer
+	done := make(chan struct{}, 1)
+
+	srv, err := NewWebhookServer(ctx, WebhookServerOptions{
+		Config: ResolvedWebhookConfig{
+			ListenAddr:      "127.0.0.1:0",
+			DebounceSeconds: 1,
+		},
+		Secret:          secret,
+		Projects:        []*ResolvedProject{proj},
+		SidecarsDir:     t.TempDir(),
+		DispatchTimeout: 5 * time.Second,
+		Stdout:          &stdout,
+		Stderr:          &stderr,
+		Launch: func(lctx context.Context, _ string, _ []string, lout, lerr io.Writer) error {
+			if _, hasDeadline := lctx.Deadline(); !hasDeadline {
+				return errors.New("expected dispatch context deadline")
+			}
+			_, _ = io.WriteString(lout, "child stdout line\n")
+			_, _ = io.WriteString(lerr, "child stderr line\n")
+			defer func() { done <- struct{}{} }()
+			return errors.New("boom")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWebhookServer: %v", err)
+	}
+	defer srv.Close()
+
+	body := []byte(`{"action":"completed","repository":{"full_name":"acme/alpha"}}`)
+	req := httptest.NewRequest(http.MethodPost, WebhookPath, bytes.NewReader(body))
+	req.Header.Set("X-GitHub-Event", "check_run")
+	req.Header.Set("X-GitHub-Delivery", "del-debounce-1")
+	req.Header.Set("X-Hub-Signature-256", signWebhookBody(secret, body))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", rec.Code)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for debounced launch")
+	}
+	srv.debouncer.Wait()
+
+	outStr := stdout.String()
+	errStr := stderr.String()
+	if !strings.Contains(outStr, "webhook: dispatch alpha/pr-watcher") {
+		t.Fatalf("stdout missing dispatch log, got %q", outStr)
+	}
+	if !strings.Contains(outStr, "[alpha/pr-watcher] child stdout line\n") {
+		t.Fatalf("stdout missing prefixed child output, got %q", outStr)
+	}
+	if !strings.Contains(errStr, "[alpha/pr-watcher] child stderr line\n") {
+		t.Fatalf("stderr missing prefixed child output, got %q", errStr)
+	}
+	if !strings.Contains(errStr, "webhook: dispatch alpha/pr-watcher failed: boom") {
+		t.Fatalf("stderr missing dispatch error log, got %q", errStr)
 	}
 }
