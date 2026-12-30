@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	prReviewArchiveSweepTimeout = 20 * time.Second
+	archiveSweepTimeout = 20 * time.Second
 	prReviewLaunchTimeout       = 60 * time.Second
 	prReviewBatchTimeout        = (ctl.DefaultMaxReReviewsPerTick + 1) * prReviewLaunchTimeout
 )
@@ -78,7 +78,7 @@ func newPRReviewGateLSCallbacks(lsAddr, csrfToken string, dryRun bool, httpClien
 		return ctl.GetConversation(ctx, httpClient, addr, csrf, convID)
 	}
 	archiveSweep := func(ctx context.Context) (*ctl.ArchiveSweepResult, error) {
-		sweepCtx, cancel := context.WithTimeout(ctx, prReviewArchiveSweepTimeout)
+		sweepCtx, cancel := context.WithTimeout(ctx, archiveSweepTimeout)
 		defer cancel()
 		return ctl.SweepAutoArchiveConversations(sweepCtx, ctl.ArchiveSweepOptions{
 			HTTPClient: httpClient,

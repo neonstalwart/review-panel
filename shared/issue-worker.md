@@ -58,7 +58,7 @@ Create these repository labels once if they do not exist yet:
    {{GH_BIN}} api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by --jq '[.[] | select(.state == "open") | .number]'
    ```
    Skip `#<N>` if the returned array is non-empty (has an open blocker).
-4. Pick the single oldest unblocked qualifying issue `#<N>`. If none qualify, run `{{CTL_BIN}} lifecycle --state done --origin auto` as a standalone final tool call and exit cleanly (`"No approved issues in queue."`, briefly noting any skipped blocked issue numbers).
+4. Pick the single oldest unblocked qualifying issue `#<N>`. If none qualify, for scheduled/automated sidecar runs call `{{CTL_BIN}} lifecycle --state done --origin auto` as a standalone final tool call (omit `--origin auto` or pass `--origin manual` for interactive `/goal` runs) and exit cleanly (`"No approved issues in queue."`, briefly noting any skipped blocked issue numbers).
 
 ## 3. Claim & Isolate in a Worktree
 
@@ -172,7 +172,7 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
   1. Remove only `{{LABEL_IN_PROGRESS}}` (`{{GH_BIN}} issue edit <N> --remove-label "{{LABEL_IN_PROGRESS}}"`) — keep `{{LABEL_APPROVED}}` so a future scheduled run can retry once quota recovers.
   2. Write a concise comment noting the transient error to a scratch file and post it on `#<N>` via `{{GH_BIN}} issue comment <N> --body-file <scratch-dir>/issue-<N>-retry.md`.
   3. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force {{STATE_DIR}}/worktrees/issue-<N>` and `git branch -D {{BRANCH_PREFIX}}issue-<N>`).
-  4. Mark the conversation `done` (`✅`) as a standalone final tool call so the periodic archive sweep (`gate` / `pr-watch poll` / `pr-review-gate`) cleans it up once idle:
+  4. For scheduled/automated sidecar runs, mark the conversation `done` (`✅`) as a standalone final tool call so the periodic archive sweep (`gate` / `pr-watch poll` / `pr-review-gate`) cleans it up once idle (omit `--origin auto` or pass `--origin manual` for interactive `/goal` runs):
      ```bash
      {{CTL_BIN}} lifecycle --state done --origin auto
      ```

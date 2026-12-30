@@ -729,7 +729,7 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 		case "/product.v1.ConversationService/GetConversation":
 			_, _ = w.Write([]byte(`{"conversation":{"id":"conv-1","annotations":{"title":"🟢 PR #1","tags":["keep"]}}}`))
 		case "/product.v1.ConversationService/ListConversations":
-			if deadline, ok := r.Context().Deadline(); ok && time.Until(deadline) <= prReviewArchiveSweepTimeout+time.Second {
+			if deadline, ok := r.Context().Deadline(); ok && time.Until(deadline) <= archiveSweepTimeout+time.Second {
 				listDeadlineOK = true
 			}
 			_, _ = w.Write([]byte(`{"conversations":[{"id":"auto-done","metadata":{"tags":["review-panel:auto"]},"annotations":{"title":"✅ PR #2"}}]}`))
@@ -752,7 +752,7 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 		t.Fatalf("sweep = (%+v, %v)", res, err)
 	}
 	if !listDeadlineOK {
-		t.Fatalf("expected archiveSweep context deadline <= %v", prReviewArchiveSweepTimeout)
+		t.Fatalf("expected archiveSweep context deadline <= %v", archiveSweepTimeout)
 	}
 
 	// Dry-run sweep skips UpdateConversation.
@@ -769,24 +769,6 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 	tagClaimedReviewConversation(context.Background(), client, "127.0.0.1:8080", "tok", "conv-1", 42, &stderr)
 	if stderr.Len() != 0 || len(seenUpdateBodies) != 1 || !strings.Contains(seenUpdateBodies[0], `"tags":["keep","review-panel","review-panel:auto"]`) {
 		t.Fatalf("tagClaimedReviewConversation: bodies=%v stderr=%q", seenUpdateBodies, stderr.String())
-	}
-
-	// runBestEffortArchiveSweep skips cleanly without LS env, logs swept IDs, and honors dry-run.
-	var sweepOut, sweepErr bytes.Buffer
-	seenUpdateBodies = nil
-	runBestEffortArchiveSweep(context.Background(), "gate", "", "", false, client, &sweepOut, &sweepErr)
-	if sweepOut.Len() != 0 || sweepErr.Len() != 0 || len(seenUpdateBodies) != 0 {
-		t.Fatalf("expected no-op without LS env: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
-	}
-	runBestEffortArchiveSweep(context.Background(), "gate", "127.0.0.1:8080", "tok", false, client, &sweepOut, &sweepErr)
-	if sweepErr.Len() != 0 || !strings.Contains(sweepOut.String(), "gate: auto-archived 1 finished conversation(s): auto-done") || len(seenUpdateBodies) != 1 {
-		t.Fatalf("unexpected sweep output: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
-	}
-	sweepOut.Reset()
-	seenUpdateBodies = nil
-	runBestEffortArchiveSweep(context.Background(), "pr-watch", "127.0.0.1:8080", "tok", true, client, &sweepOut, &sweepErr)
-	if sweepErr.Len() != 0 || !strings.Contains(sweepOut.String(), "DRY_RUN: pr-watch: would auto-archive 1 finished conversation(s): auto-done") || len(seenUpdateBodies) != 0 {
-		t.Fatalf("unexpected dry-run sweep output: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
 	}
 
 	failClient := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -959,5 +941,70 @@ func TestCLIDeployMain(t *testing.T) {
 	}
 	if out, err := run("deploy-main", "--repo", repoDir, "--dry-run"); err == nil || !strings.Contains(out, "uncommitted or untracked") {
 		t.Fatalf("expected dirty checkout rejection, got (%q, %v)", out, err)
+	}
+}
+
+func TestRunBestEffortArchiveSweep(t *testing.T) {
+	var seenUpdates []string
+	client := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/ListConversations":
+			_, _ = w.Write([]byte(`{"conversations":[{"id":"auto-done","metadata":{"tags":["review-panel:auto"]},"annotations":{"title":"✅ PR #2"}}]}`))
+		case "/product.v1.ConversationService/UpdateConversation":
+			raw, _ := io.ReadAll(r.Body)
+			seenUpdates = append(seenUpdates, string(raw))
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	var out, errBuf bytes.Buffer
+	runBestEffortArchiveSweep(context.Background(), "gate", "", "", false, client, &out, &errBuf)
+	if out.Len() != 0 || errBuf.Len() != 0 || len(seenUpdates) != 0 {
+		t.Fatalf("expected no-op without LS env: out=%q err=%q updates=%v", out.String(), errBuf.String(), seenUpdates)
+	}
+
+	runBestEffortArchiveSweep(context.Background(), "gate", "127.0.0.1:8080", "tok", false, client, &out, &errBuf)
+	if errBuf.Len() != 0 || !strings.Contains(out.String(), "gate: auto-archived 1 finished conversation(s): auto-done") || len(seenUpdates) != 1 {
+		t.Fatalf("unexpected sweep output: out=%q err=%q updates=%v", out.String(), errBuf.String(), seenUpdates)
+	}
+
+	out.Reset()
+	seenUpdates = nil
+	runBestEffortArchiveSweep(context.Background(), "pr-watch", "127.0.0.1:8080", "tok", true, client, &out, &errBuf)
+	if errBuf.Len() != 0 || !strings.Contains(out.String(), "DRY_RUN: pr-watch: would auto-archive 1 finished conversation(s): auto-done") || len(seenUpdates) != 0 {
+		t.Fatalf("unexpected dry-run sweep output: out=%q err=%q updates=%v", out.String(), errBuf.String(), seenUpdates)
+	}
+
+	// Per-conversation archive error surfaces as a warning on stderr without failing.
+	updateErrClient := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/ListConversations":
+			_, _ = w.Write([]byte(`{"conversations":[{"id":"auto-done","metadata":{"tags":["review-panel:auto"]},"annotations":{"title":"✅ PR #2"}}]}`))
+		case "/product.v1.ConversationService/UpdateConversation":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("update boom"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	out.Reset()
+	errBuf.Reset()
+	runBestEffortArchiveSweep(context.Background(), "gate", "127.0.0.1:8080", "tok", false, updateErrClient, &out, &errBuf)
+	if out.Len() != 0 || !strings.Contains(errBuf.String(), "warn: gate: archive-sweep failed for auto-done:") {
+		t.Fatalf("expected per-conversation warning: out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	// ListConversations error surfaces as a warning on stderr without failing.
+	listErrClient := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("list boom"))
+	}))
+	out.Reset()
+	errBuf.Reset()
+	runBestEffortArchiveSweep(context.Background(), "pr-watch", "127.0.0.1:8080", "tok", false, listErrClient, &out, &errBuf)
+	if out.Len() != 0 || !strings.Contains(errBuf.String(), "warn: pr-watch: archive-sweep failed:") {
+		t.Fatalf("expected list failure warning: out=%q err=%q", out.String(), errBuf.String())
 	}
 }
