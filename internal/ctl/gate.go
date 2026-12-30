@@ -2,6 +2,7 @@ package ctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -213,6 +214,8 @@ type GateOptions struct {
 	MaxOpenAgentPRs    int
 	BranchPrefix       string
 	Labels             LabelsConfig
+	RepoDir            string
+	StateDir           string
 	RepoOwner          string
 	RepoName           string
 	AllowedAuthors     []string
@@ -228,6 +231,31 @@ func RunGate(ctx context.Context, opts GateOptions) ([]string, bool, error) {
 	if stdout == nil {
 		stdout = io.Discard
 	}
+	if repoDir := strings.TrimSpace(opts.RepoDir); repoDir != "" {
+		stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+		if err != nil {
+			return nil, false, err
+		}
+		lockDir := filepath.Join(repoDir, stateDir)
+		var (
+			launchArgs   []string
+			shouldLaunch bool
+		)
+		err = WithRoleRunLock(lockDir, RoleIssueWorker, func() error {
+			var runErr error
+			launchArgs, shouldLaunch, runErr = runGateUnlocked(ctx, opts, stdout)
+			return runErr
+		})
+		if errors.Is(err, ErrLockBusy) {
+			fmt.Fprintln(stdout, "gate: another run is already in progress; skipping.")
+			return nil, false, nil
+		}
+		return launchArgs, shouldLaunch, err
+	}
+	return runGateUnlocked(ctx, opts, stdout)
+}
+
+func runGateUnlocked(ctx context.Context, opts GateOptions, stdout io.Writer) ([]string, bool, error) {
 	lbls := opts.Labels.WithDefaults()
 
 	var selectedNum int

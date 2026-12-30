@@ -412,7 +412,10 @@ func TestPollNeedsHumanActiveRecoveryCapLockAndErrors(t *testing.T) {
 	}
 
 	// 2. Non-blocking poll lock skips cleanly when another poll holds it.
-	lockPath := filepath.Join(filepath.Dir(statePath), ".needs-human.poll.lock")
+	lockPath, err := RoleRunLockPath(filepath.Dir(statePath), RoleNeedsHuman)
+	if err != nil {
+		t.Fatal(err)
+	}
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)

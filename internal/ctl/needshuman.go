@@ -67,10 +67,6 @@ func WithNeedsHumanLock(statePath string, fn func() error) error {
 	return withFileLock(filepath.Join(filepath.Dir(statePath), ".needs-human.lock"), fn)
 }
 
-func withNeedsHumanPollLock(statePath string, fn func() error) error {
-	return withFileLockNonBlocking(filepath.Join(filepath.Dir(statePath), ".needs-human.poll.lock"), fn)
-}
-
 // NeedsHumanGitHubClient is the GitHub subset required by needs-human polling.
 type NeedsHumanGitHubClient interface {
 	ListIssuesByLabel(ctx context.Context, label string) ([]Issue, error)
@@ -188,7 +184,7 @@ func PollNeedsHuman(ctx context.Context, opts NeedsHumanPollOptions) error {
 		return pollNeedsHumanUnlocked(ctx, opts, statePath, stdout, stderr)
 	}
 
-	err = withNeedsHumanPollLock(statePath, func() error {
+	err = WithRoleRunLock(filepath.Dir(statePath), RoleNeedsHuman, func() error {
 		return pollNeedsHumanUnlocked(ctx, opts, statePath, stdout, stderr)
 	})
 	if errors.Is(err, ErrLockBusy) {

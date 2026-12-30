@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -95,6 +96,33 @@ func withFileLock(lockPath string, fn func() error) error {
 
 // ErrLockBusy is returned by withFileLockNonBlocking when another process holds the lock.
 var ErrLockBusy = errors.New("lock busy")
+
+// RoleRunLockPath returns the advisory run-lock file path for role inside lockDir
+// (<lockDir>/.<role>.run.lock).
+func RoleRunLockPath(lockDir, role string) (string, error) {
+	dir := strings.TrimSpace(lockDir)
+	if dir == "" {
+		return "", errors.New("lock directory is required")
+	}
+	r := strings.TrimSpace(role)
+	switch r {
+	case RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman:
+		return filepath.Join(dir, fmt.Sprintf(".%s.run.lock", r)), nil
+	default:
+		return "", fmt.Errorf("unknown role %q", role)
+	}
+}
+
+// WithRoleRunLock acquires a non-blocking exclusive advisory flock for role
+// inside lockDir for the duration of fn. If another process already holds the
+// role lock, it returns ErrLockBusy without invoking fn.
+func WithRoleRunLock(lockDir, role string, fn func() error) error {
+	lockPath, err := RoleRunLockPath(lockDir, role)
+	if err != nil {
+		return err
+	}
+	return withFileLockNonBlocking(lockPath, fn)
+}
 
 func withFileLockNonBlocking(lockPath string, fn func() error) error {
 	dir := filepath.Dir(lockPath)

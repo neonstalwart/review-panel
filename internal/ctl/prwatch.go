@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -194,7 +195,7 @@ type PollOptions struct {
 }
 
 // PollWatches checks registered PRs for closure/merge cleanup or new trusted feedback.
-func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
+func PollWatches(ctx context.Context, opts PollOptions) error {
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = io.Discard
@@ -203,7 +204,36 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+	if err != nil {
+		return err
+	}
 
+	if opts.DryRun {
+		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
+	}
+
+	lockDir := ""
+	if watchesPath := strings.TrimSpace(opts.WatchesPath); watchesPath != "" {
+		lockDir = filepath.Dir(watchesPath)
+	} else if repoDir := strings.TrimSpace(opts.RepoDir); repoDir != "" {
+		lockDir = filepath.Join(repoDir, stateDir)
+	}
+	if lockDir == "" {
+		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
+	}
+
+	err = WithRoleRunLock(lockDir, RolePRWatcher, func() error {
+		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
+	})
+	if errors.Is(err, ErrLockBusy) {
+		fmt.Fprintln(stdout, "pr-watch: another poll is already running; skipping.")
+		return nil
+	}
+	return err
+}
+
+func pollWatchesUnlocked(ctx context.Context, opts PollOptions, stateDir string, stdout, stderr io.Writer) (retErr error) {
 	wf, exists, err := LoadWatches(opts.WatchesPath)
 	if err != nil {
 		return err
@@ -228,10 +258,6 @@ func PollWatches(ctx context.Context, opts PollOptions) (retErr error) {
 		return err
 	}
 
-	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
-	if err != nil {
-		return err
-	}
 	agentMarker := strings.TrimSpace(opts.AgentMarker)
 	if agentMarker == "" {
 		agentMarker = DefaultAgentMarker

@@ -763,7 +763,7 @@ func RunPRReviewGateBatchPlan(ctx context.Context, opts PRReviewGateOptions) ([]
 	return runPRReviewGate(ctx, opts, true)
 }
 
-func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) (launches []ReviewLaunchPlan, retErr error) {
+func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) ([]ReviewLaunchPlan, error) {
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = io.Discard
@@ -772,6 +772,39 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.DryRun {
+		return runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
+	}
+
+	lockDir := ""
+	if reviewsPath := strings.TrimSpace(opts.ReviewsPath); reviewsPath != "" {
+		lockDir = filepath.Dir(reviewsPath)
+	} else if repoDir := strings.TrimSpace(opts.RepoDir); repoDir != "" {
+		lockDir = filepath.Join(repoDir, stateDir)
+	}
+	if lockDir == "" {
+		return runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
+	}
+
+	var launches []ReviewLaunchPlan
+	err = WithRoleRunLock(lockDir, RolePRReviewer, func() error {
+		var runErr error
+		launches, runErr = runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
+		return runErr
+	})
+	if errors.Is(err, ErrLockBusy) {
+		fmt.Fprintln(stdout, "pr-review-gate: another run is already in progress; skipping.")
+		return nil, nil
+	}
+	return launches, err
+}
+
+func runPRReviewGateUnlocked(ctx context.Context, opts PRReviewGateOptions, stateDir string, batch bool, stdout, stderr io.Writer) (launches []ReviewLaunchPlan, retErr error) {
 	maxRounds := opts.MaxRounds
 	if maxRounds <= 0 {
 		maxRounds = DefaultMaxReviewRounds
@@ -799,10 +832,6 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-	stateDir, err := NormalizeStateDirName(opts.StateDir, DefaultStateDir)
-	if err != nil {
-		return nil, err
 	}
 	labels := opts.Labels.WithDefaults()
 	agentMarker := strings.TrimSpace(opts.AgentMarker)

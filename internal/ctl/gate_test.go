@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -392,5 +393,61 @@ func TestSelectNextIssueSkipsNeedsHumanAndUnapproved(t *testing.T) {
 	}
 	if shouldLaunch || quotaCalled {
 		t.Fatalf("expected skip after agent:approved removal, got shouldLaunch=%v quotaCalled=%v", shouldLaunch, quotaCalled)
+	}
+}
+
+func TestRunGateRunLockSkipsWhenBusy(t *testing.T) {
+	dir := t.TempDir()
+	lockDir := filepath.Join(dir, DefaultStateDir)
+
+	var stdout bytes.Buffer
+	err := WithRoleRunLock(lockDir, RoleIssueWorker, func() error {
+		launchArgs, shouldLaunch, runErr := RunGate(context.Background(), GateOptions{
+			RepoDir:   dir,
+			StateDir:  DefaultStateDir,
+			SkipQueue: true,
+			QueueClientFactory: func(context.Context) (IssueQueueClient, error) {
+				t.Fatal("QueueClientFactory must not be called while run lock is held")
+				return nil, nil
+			},
+			CheckQuota: func(context.Context) (*QuotaResult, error) {
+				t.Fatal("CheckQuota must not be called while run lock is held")
+				return nil, nil
+			},
+			CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+			Stdout:  &stdout,
+		})
+		if runErr != nil {
+			t.Fatalf("RunGate while locked: %v", runErr)
+		}
+		if shouldLaunch || len(launchArgs) != 0 {
+			t.Fatalf("expected clean no-op while locked, got shouldLaunch=%v args=%v", shouldLaunch, launchArgs)
+		}
+		if !strings.Contains(stdout.String(), "another run is already in progress") {
+			t.Fatalf("expected busy status line, got %q", stdout.String())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithRoleRunLock: %v", err)
+	}
+
+	// Once released, RunGate proceeds normally.
+	stdout.Reset()
+	launchArgs, shouldLaunch, err := RunGate(context.Background(), GateOptions{
+		RepoDir:   dir,
+		StateDir:  DefaultStateDir,
+		SkipQueue: true,
+		CheckQuota: func(context.Context) (*QuotaResult, error) {
+			return &QuotaResult{OK: true, Summary: "5h=90% weekly=80%"}, nil
+		},
+		CmdArgs: []string{"agentapi", "new-conversation", "--", "go"},
+		Stdout:  &stdout,
+	})
+	if err != nil {
+		t.Fatalf("RunGate after unlock: %v", err)
+	}
+	if !shouldLaunch || len(launchArgs) == 0 {
+		t.Fatalf("expected launch after unlock, got shouldLaunch=%v args=%v", shouldLaunch, launchArgs)
 	}
 }
