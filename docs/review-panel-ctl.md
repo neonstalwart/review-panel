@@ -216,12 +216,15 @@ If `~/.config/review-panel-ctl/projects.json` (or legacy `~/.config/autoworker/p
 - **Self-hosted caller:** [`.github/workflows/issue-triage.yml`](../.github/workflows/issue-triage.yml) (requires `GEMINI_API_KEY` repo secret; optional `TRIAGE_MODEL` repo variable).
 - **Private cross-repo access:** In `review-panel` → **Settings → Actions → General → Access**, select **Accessible from repositories owned by 'neonstalwart' user** so sibling private repos can call `neonstalwart/review-panel/.github/workflows/reusable-issue-triage.yml@main` without making this repo public.
 
-## Shared Issue-Worker Procedure & Consumer Skill Contract
+## Centralized Plugin Skills & Consumer Skill Contract
 
-Common issue-worker rules—GitHub label setup, oldest-first `agent:approved` polling and native `blocked_by` checks, isolated worktree creation, direct `gh` invocation without `cd ... &&` chaining, scratch-file `--body-file` usage for PR/issue/comment bodies, rebase-conflict handling, no-op/blocked handoff, and `lifecycle --state done --origin auto` (on handoffs, empty-queue exits, and quota/blackout deferrals, swept periodically by `gate`, `pr-watch poll`, and `pr-review-gate`)—live in a single canonical source: [`shared/issue-worker.md`](../shared/issue-worker.md).
+`./install.sh` installs three centralized automation skills alongside `code-review` and `doc-review` into `~/.gemini/config/plugins/review-panel/skills/`:
 
-- **Embedded & rendered per sidecar:** `review-panel-ctl` embeds `shared/issue-worker.md` at build time and renders project-specific values (`repo_dir`, `gh_bin`, control binary path, `state_dir`, `branch_prefix`, `agent_marker`, `labels.*`, quota floors, `verify_cmd`, `blackout.*`, and `worker_skill_path`) into `~/.gemini/config/sidecars/<project>-issue-worker/issue-worker.md` (`0600`) during `review-panel-ctl install` / `install-all`. Sandboxed consumer workers (for example, `example-app`) read that rendered file directly without needing filesystem access to `~/code/review-panel`.
-- **Thin consumer `SKILL.md`:** Consumer repositories only need a minimal `.agents/skills/<project>-issue-worker/SKILL.md` that points to the rendered sidecar procedure and lists repo-specific overrides (architecture/guidelines links, verification commands, calendar blackout details if custom, and deployment guardrails):
+- **`fleet`** ([`skills/fleet/SKILL.md`](../skills/fleet/SKILL.md)): generic wrapper around `review-panel-ctl fleet {status,broadcast,pause,resume}` supporting `--project <name>`, `--repo <dir>`, or pinned sidecar binaries. Downstream repositories (for example, `monitaur`) can delete any repo-local `*-fleet` skill copies and invoke the installed `fleet` skill directly.
+- **`issue-worker`** ([`skills/issue-worker/SKILL.md`](../skills/issue-worker/SKILL.md)): centralized entrypoint delegating to the single canonical procedure in [`shared/issue-worker.md`](../shared/issue-worker.md) (GitHub label setup, oldest-first `agent:approved` polling and native `blocked_by` checks, isolated worktree creation, direct `gh` invocation without `cd ... &&` chaining, scratch-file `--body-file` usage, rebase-conflict handling, no-op/blocked handoff, and `lifecycle --state done --origin auto` on empty-queue exits, quota/blackout deferrals, and handoffs when `needs_human.enabled` is true—or `--state waiting` otherwise—swept periodically by `gate`, `pr-watch poll`, and `pr-review-gate`). For sandboxed scheduled sidecar runs, `review-panel-ctl` also embeds `shared/issue-worker.md` at build time and renders project-specific values into `~/.gemini/config/sidecars/<project>-issue-worker/issue-worker.md` (`0600`) during `review-panel-ctl install` / `install-all`.
+- **`pr-reviewer`** ([`skills/pr-reviewer/SKILL.md`](../skills/pr-reviewer/SKILL.md)): full, parameterized read-only PR review procedure (`pr-review-{claim,checkout,submit,merge,register,cleanup,release}`, verdict selection criteria, deferred-work verification, comment-reply wakeups, and `lifecycle` transitions). Downstream repositories with no repo-specific reviewer overrides can omit `reviewer_skill_path` entirely so `pr-review-gate` prompts invoke the centralized `pr-reviewer` skill directly.
+
+- **Thin consumer `SKILL.md` (optional, only when repo-specific overrides exist):** Consumer repositories that need repo-specific rules (architecture/guidelines links, verification commands, calendar blackout details, or domain guardrails) only need a minimal `.agents/skills/<project>-{issue-worker,pr-reviewer}/SKILL.md` pointing to the centralized plugin skill (and rendered sidecar doc for `issue-worker`):
 
 ```markdown
 ---
@@ -231,8 +234,7 @@ description: Autonomous GitHub Issue builder for example-app.
 
 # example-app Autonomous Issue Worker
 
-Follow the rendered shared issue-worker procedure end to end:
-`~/.gemini/config/sidecars/example-app-issue-worker/issue-worker.md`
+Follow the centralized `issue-worker` plugin skill (`~/.gemini/config/plugins/review-panel/skills/issue-worker/SKILL.md`) and rendered sidecar procedure (`~/.gemini/config/sidecars/example-app-issue-worker/issue-worker.md`) end to end.
 
 ## Project-Specific Overrides
 - **Project docs:** Follow `AGENTS.md` and `docs/ARCHITECTURE.md`.
@@ -241,7 +243,7 @@ Follow the rendered shared issue-worker procedure end to end:
 - **Guardrails:** Never deploy or run release scripts from an unmerged `auto/issue-<N>` branch.
 ```
 
-See [`.agents/skills/review-panel-issue-worker/SKILL.md`](../.agents/skills/review-panel-issue-worker/SKILL.md) for the live self-hosted reference.
+See [`.agents/skills/review-panel-issue-worker/SKILL.md`](../.agents/skills/review-panel-issue-worker/SKILL.md) and [`.agents/skills/review-panel-pr-reviewer/SKILL.md`](../.agents/skills/review-panel-pr-reviewer/SKILL.md) for the live self-hosted references.
 
 ## Onboarding an Additional Project
 
