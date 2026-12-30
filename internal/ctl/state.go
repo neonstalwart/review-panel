@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -116,12 +117,48 @@ func RoleRunLockPath(lockDir, role string) (string, error) {
 // WithRoleRunLock acquires a non-blocking exclusive advisory flock for role
 // inside lockDir for the duration of fn. If another process already holds the
 // role lock, it returns ErrLockBusy without invoking fn.
+// os.OpenFile sets O_CLOEXEC on Unix, so syscall.Exec releases the lock fd.
 func WithRoleRunLock(lockDir, role string, fn func() error) error {
 	lockPath, err := RoleRunLockPath(lockDir, role)
 	if err != nil {
 		return err
 	}
 	return withFileLockNonBlocking(lockPath, fn)
+}
+
+func resolveRoleLockDir(statePath, repoDir, stateDir string) (string, error) {
+	if sp := strings.TrimSpace(statePath); sp != "" {
+		return filepath.Dir(sp), nil
+	}
+	if rd := strings.TrimSpace(repoDir); rd != "" {
+		dirName, err := NormalizeStateDirName(stateDir, DefaultStateDir)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(rd, dirName), nil
+	}
+	return "", nil
+}
+
+func withOptionalRoleRunLock(role, statePath, repoDir, stateDir string, skipLock bool, busyMsg string, stdout io.Writer, fn func() error) error {
+	if skipLock {
+		return fn()
+	}
+	lockDir, err := resolveRoleLockDir(statePath, repoDir, stateDir)
+	if err != nil {
+		return err
+	}
+	if lockDir == "" {
+		return fn()
+	}
+	err = WithRoleRunLock(lockDir, role, fn)
+	if errors.Is(err, ErrLockBusy) {
+		if stdout != nil && busyMsg != "" {
+			fmt.Fprintln(stdout, busyMsg)
+		}
+		return nil
+	}
+	return err
 }
 
 func withFileLockNonBlocking(lockPath string, fn func() error) error {

@@ -127,99 +127,102 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	pausePath, err := ctl.PausePath(repoDir, stateDir)
-	if err != nil {
-		return err
-	}
-	if paused, err := ctl.CheckPauseNotice(pausePath, "pr-review-gate", time.Now(), os.Stdout); err != nil {
-		return err
-	} else if paused {
-		return nil
-	}
-
-	min5h, minWeekly, err := loadQuotaThresholds()
-	if err != nil {
-		return err
-	}
-	maxRounds, err := ctl.ParsePositiveIntEnv("MAX_REVIEW_ROUNDS", ctl.DefaultMaxReviewRounds)
-	if err != nil {
-		return err
-	}
-	maxAttempts, err := ctl.ParsePositiveIntEnv("MAX_REVIEW_ATTEMPTS", ctl.DefaultMaxReviewAttempts)
-	if err != nil {
-		return err
-	}
-	maxPending, err := ctl.ParseNonNegativeIntEnv("MAX_PENDING_REVIEWS", ctl.DefaultMaxPendingReviews)
-	if err != nil {
-		return err
-	}
-	reviewMode, err := ctl.ParseReviewModeEnv("PR_REVIEW_MODE")
-	if err != nil {
-		return err
-	}
-	if warn := ctl.ReviewModeDeprecationWarning(reviewMode); warn != "" {
-		fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %s\n", warn)
-	}
-
-	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
-	agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
 	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
-	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
-	csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
-	warnMissingLSEnv("pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
-
-	gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	owner, repo, err := ctl.ResolveRepoSlug(gateCtx, repoDir)
-	if err != nil {
-		return err
-	}
-
-	gh, actorLogin, err := newGitHubClientWithActor(gateCtx, owner, repo, ghBin)
-	if err != nil {
-		return err
-	}
-	allowed := mergeAllowedAuthors(ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
-
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
-	inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
+	return runWithCLIRoleLock(filepath.Dir(reviewsPath), ctl.RolePRReviewer, "pr-review-gate: another run is already in progress; skipping.", dryRun, os.Stdout, func() error {
+		pausePath, err := ctl.PausePath(repoDir, stateDir)
+		if err != nil {
+			return err
+		}
+		if paused, err := ctl.CheckPauseNotice(pausePath, "pr-review-gate", time.Now(), os.Stdout); err != nil {
+			return err
+		} else if paused {
+			return nil
+		}
 
-	launches, err := ctl.RunPRReviewGateBatchPlan(gateCtx, ctl.PRReviewGateOptions{
-		ReviewsPath:          reviewsPath,
-		RepoDir:              repoDir,
-		StateDir:             stateDir,
-		RepoOwner:            owner,
-		AllowedAuthors:       allowed,
-		Labels:               configuredLabels(),
-		AgentMarker:          configuredAgentMarker(),
-		ReviewerMarkerPrefix: configuredReviewerMarkerPrefix(),
-		ReviewerLogin:        actorLogin,
-		MaxRounds:            maxRounds,
-		MaxPendingReviews:    maxPending,
-		MaxLaunchAttempts:    maxAttempts,
-		Mode:                 reviewMode,
-		DryRun:               dryRun,
-		GitHubFactory: func(context.Context) (ctl.PRReviewGitHubClient, error) {
-			return gh, nil
-		},
-		CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
-			return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
-		},
-		Archive: func(ctx context.Context, convID string) error {
-			return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
-		},
-		ArchiveSweep:        archiveSweep,
-		InspectConversation: inspectConv,
-		CmdArgs:             cmdArgs,
-		Stdout:              os.Stdout,
-		Stderr:              os.Stderr,
+		min5h, minWeekly, err := loadQuotaThresholds()
+		if err != nil {
+			return err
+		}
+		maxRounds, err := ctl.ParsePositiveIntEnv("MAX_REVIEW_ROUNDS", ctl.DefaultMaxReviewRounds)
+		if err != nil {
+			return err
+		}
+		maxAttempts, err := ctl.ParsePositiveIntEnv("MAX_REVIEW_ATTEMPTS", ctl.DefaultMaxReviewAttempts)
+		if err != nil {
+			return err
+		}
+		maxPending, err := ctl.ParseNonNegativeIntEnv("MAX_PENDING_REVIEWS", ctl.DefaultMaxPendingReviews)
+		if err != nil {
+			return err
+		}
+		reviewMode, err := ctl.ParseReviewModeEnv("PR_REVIEW_MODE")
+		if err != nil {
+			return err
+		}
+		if warn := ctl.ReviewModeDeprecationWarning(reviewMode); warn != "" {
+			fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %s\n", warn)
+		}
+
+		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+		warnMissingLSEnv("pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
+
+		gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+
+		owner, repo, err := ctl.ResolveRepoSlug(gateCtx, repoDir)
+		if err != nil {
+			return err
+		}
+
+		gh, actorLogin, err := newGitHubClientWithActor(gateCtx, owner, repo, ghBin)
+		if err != nil {
+			return err
+		}
+		allowed := mergeAllowedAuthors(ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_REVIEW_ALLOWED_AUTHORS")), actorLogin)
+
+		inspectConv, archiveSweep := newPRReviewGateLSCallbacks(lsAddr, csrfToken, dryRun, nil)
+
+		launches, err := ctl.RunPRReviewGateBatchPlan(gateCtx, ctl.PRReviewGateOptions{
+			ReviewsPath:          reviewsPath,
+			RepoDir:              repoDir,
+			StateDir:             stateDir,
+			RepoOwner:            owner,
+			AllowedAuthors:       allowed,
+			Labels:               configuredLabels(),
+			AgentMarker:          configuredAgentMarker(),
+			ReviewerMarkerPrefix: configuredReviewerMarkerPrefix(),
+			ReviewerLogin:        actorLogin,
+			MaxRounds:            maxRounds,
+			MaxPendingReviews:    maxPending,
+			MaxLaunchAttempts:    maxAttempts,
+			Mode:                 reviewMode,
+			DryRun:               dryRun,
+			LockHeld:             !dryRun,
+			GitHubFactory: func(context.Context) (ctl.PRReviewGitHubClient, error) {
+				return gh, nil
+			},
+			CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
+				return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+			},
+			Archive: func(ctx context.Context, convID string) error {
+				return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
+			},
+			ArchiveSweep:        archiveSweep,
+			InspectConversation: inspectConv,
+			CmdArgs:             cmdArgs,
+			Stdout:              os.Stdout,
+			Stderr:              os.Stderr,
+		})
+		cancel()
+		if err != nil && len(launches) == 0 {
+			return err
+		}
+		return runPRReviewLaunches(ctx, repoDir, launches, err, os.Stdout, os.Stderr)
 	})
-	cancel()
-	if err != nil && len(launches) == 0 {
-		return err
-	}
-	return runPRReviewLaunches(ctx, repoDir, launches, err, os.Stdout, os.Stderr)
 }
 
 func runPRReviewDeferBlackoutCmd(args []string) error {

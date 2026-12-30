@@ -224,6 +224,7 @@ type PRReviewGateOptions struct {
 	MaxPendingReviews    int
 	Mode                 string
 	DryRun               bool
+	LockHeld             bool
 	LaunchCooldown       time.Duration
 	MaxLaunchAttempts    int
 	MaxArchiveAttempts   int
@@ -777,30 +778,21 @@ func runPRReviewGate(ctx context.Context, opts PRReviewGateOptions, batch bool) 
 		return nil, err
 	}
 
-	if opts.DryRun {
-		return runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
-	}
-
-	lockDir := ""
-	if reviewsPath := strings.TrimSpace(opts.ReviewsPath); reviewsPath != "" {
-		lockDir = filepath.Dir(reviewsPath)
-	} else if repoDir := strings.TrimSpace(opts.RepoDir); repoDir != "" {
-		lockDir = filepath.Join(repoDir, stateDir)
-	}
-	if lockDir == "" {
-		return runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
-	}
-
 	var launches []ReviewLaunchPlan
-	err = WithRoleRunLock(lockDir, RolePRReviewer, func() error {
-		var runErr error
-		launches, runErr = runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
-		return runErr
-	})
-	if errors.Is(err, ErrLockBusy) {
-		fmt.Fprintln(stdout, "pr-review-gate: another run is already in progress; skipping.")
-		return nil, nil
-	}
+	err = withOptionalRoleRunLock(
+		RolePRReviewer,
+		opts.ReviewsPath,
+		opts.RepoDir,
+		stateDir,
+		opts.DryRun || opts.LockHeld,
+		"pr-review-gate: another run is already in progress; skipping.",
+		stdout,
+		func() error {
+			var runErr error
+			launches, runErr = runPRReviewGateUnlocked(ctx, opts, stateDir, batch, stdout, stderr)
+			return runErr
+		},
+	)
 	return launches, err
 }
 
