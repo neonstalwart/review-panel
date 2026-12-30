@@ -32,11 +32,14 @@ func (t *fakeDebounceTimer) Stop() bool {
 }
 
 type fakeDebounceClock struct {
-	mu      sync.Mutex
-	now     time.Time
-	nextID  uint64
-	timers  []*fakeDebounceTimer
-	armedCh chan struct{}
+	mu          sync.Mutex
+	now         time.Time
+	nextID      uint64
+	timers      []*fakeDebounceTimer
+	lastDelay   time.Duration
+	ignoreStop  bool
+	armedCh     chan struct{}
+	allTimerLog []*fakeDebounceTimer
 }
 
 func newFakeDebounceClock() *fakeDebounceClock {
@@ -44,6 +47,18 @@ func newFakeDebounceClock() *fakeDebounceClock {
 		now:     time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		armedCh: make(chan struct{}, 64),
 	}
+}
+
+func (c *fakeDebounceClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeDebounceClock) LastDelay() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastDelay
 }
 
 func (c *fakeDebounceClock) AfterFunc(d time.Duration, f func()) DebounceTimer {
@@ -55,7 +70,9 @@ func (c *fakeDebounceClock) AfterFunc(d time.Duration, f func()) DebounceTimer {
 		deadline: c.now.Add(d),
 		fn:       f,
 	}
+	c.lastDelay = d
 	c.timers = append(c.timers, t)
+	c.allTimerLog = append(c.allTimerLog, t)
 	c.mu.Unlock()
 
 	select {
@@ -71,7 +88,7 @@ func (c *fakeDebounceClock) Advance(d time.Duration) {
 	var ready []*fakeDebounceTimer
 	remaining := c.timers[:0]
 	for _, t := range c.timers {
-		if t.stopped || t.fired {
+		if (!c.ignoreStop && t.stopped) || t.fired {
 			continue
 		}
 		if !t.deadline.After(c.now) {
@@ -138,6 +155,13 @@ func TestDebouncerConfigValidation(t *testing.T) {
 		Dispatch: noop,
 	}); err == nil {
 		t.Fatal("expected error when Window < 0")
+	}
+
+	if _, err := NewDebouncer(context.Background(), DebouncerConfig{
+		MaxWait:  -time.Second,
+		Dispatch: noop,
+	}); err == nil {
+		t.Fatal("expected error when MaxWait < 0")
 	}
 
 	d, err := NewDebouncer(nil, DebouncerConfig{
@@ -217,6 +241,89 @@ func TestDebouncerBurstCoalescing(t *testing.T) {
 		t.Fatalf("got key %+v, want %+v", gotKey, key)
 	}
 	d.Wait()
+}
+
+func TestDebouncerMaxWaitPreventsStarvation(t *testing.T) {
+	clock := newFakeDebounceClock()
+	key := DebounceKey{Project: "review-panel", Role: "pr-watcher"}
+
+	dispatched := make(chan struct{}, 8)
+	d, err := NewDebouncer(context.Background(), DebouncerConfig{
+		Window:  5 * time.Second,
+		MaxWait: 10 * time.Second,
+		Clock:   clock,
+		Dispatch: func(ctx context.Context, k DebounceKey) error {
+			dispatched <- struct{}{}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDebouncer: %v", err)
+	}
+	defer d.Close()
+
+	// Continuous triggers every 3s (faster than Window=5s) must still flush at MaxWait=10s.
+	d.Trigger(key)               // t=0, firstTrigger=0
+	clock.Advance(3 * time.Second) // t=3
+	d.Trigger(key)               // remaining=7s -> capped delay=5s
+	clock.Advance(3 * time.Second) // t=6
+	d.Trigger(key)               // remaining=4s -> capped delay=4s
+	clock.Advance(3 * time.Second) // t=9
+	if got := len(dispatched); got != 0 {
+		t.Fatalf("expected no dispatch before MaxWait at t=9s, got %d", got)
+	}
+
+	clock.Advance(1 * time.Second) // t=10 -> MaxWait reached
+	waitForSignal(t, dispatched, "MaxWait-bounded dispatch")
+	d.Wait()
+
+	// Next burst starts a fresh MaxWait window.
+	d.Trigger(key) // t=10, firstTrigger=10
+	clock.Advance(5 * time.Second)
+	waitForSignal(t, dispatched, "post-flush fresh window dispatch")
+	d.Wait()
+}
+
+func TestDebouncerStaleTimerGenIgnored(t *testing.T) {
+	clock := newFakeDebounceClock()
+	key := DebounceKey{Project: "review-panel", Role: "pr-watcher"}
+
+	dispatched := make(chan struct{}, 4)
+	d, err := NewDebouncer(context.Background(), DebouncerConfig{
+		Window: 5 * time.Second,
+		Clock:  clock,
+		Dispatch: func(ctx context.Context, k DebounceKey) error {
+			dispatched <- struct{}{}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDebouncer: %v", err)
+	}
+	defer d.Close()
+
+	d.Trigger(key)
+	clock.mu.Lock()
+	staleTimer := clock.allTimerLog[0]
+	clock.mu.Unlock()
+
+	// Reset the timer so staleTimer's gen is superseded.
+	clock.Advance(2 * time.Second)
+	d.Trigger(key)
+
+	// Simulate a late callback from the stopped timer arriving after reset.
+	staleTimer.fn()
+	if got := len(dispatched); got != 0 {
+		t.Fatalf("expected stale timer callback to be ignored, got %d dispatches", got)
+	}
+
+	// Only the current timer should fire when the reset window completes.
+	clock.Advance(5 * time.Second)
+	waitForSignal(t, dispatched, "current timer dispatch")
+	d.Wait()
+	if got := len(dispatched); got != 0 {
+		t.Fatalf("expected exactly one dispatch, got %d extra", got)
+	}
 }
 
 func TestDebouncerDirtyWhileRunning(t *testing.T) {
@@ -356,6 +463,55 @@ func TestDebouncerLockBusySchedulesFollowUp(t *testing.T) {
 	if clock.PendingCount() != 0 {
 		t.Fatalf("expected 0 pending timers after non-lock error, got %d", clock.PendingCount())
 	}
+}
+
+func TestDebouncerLockBusyZeroWindowUsesFloor(t *testing.T) {
+	clock := newFakeDebounceClock()
+	key := DebounceKey{Project: "review-panel", Role: "pr-reviewer"}
+
+	var calls atomic.Int32
+	done := make(chan int32, 4)
+
+	d, err := NewDebouncer(context.Background(), DebouncerConfig{
+		Window: 0,
+		Clock:  clock,
+		Dispatch: func(ctx context.Context, k DebounceKey) error {
+			n := calls.Add(1)
+			defer func() { done <- n }()
+			if n == 1 {
+				return ErrLockBusy
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDebouncer: %v", err)
+	}
+	defer d.Close()
+
+	d.Trigger(key)
+	waitForSignal(t, clock.armedCh, "initial zero-delay timer arm")
+	clock.Advance(0)
+	if n := <-done; n != 1 {
+		t.Fatalf("expected call #1, got %d", n)
+	}
+
+	waitForSignal(t, clock.armedCh, "lock-busy floored retry arm")
+	if got := clock.LastDelay(); got != minLockBusyRetry {
+		t.Fatalf("expected ErrLockBusy retry delay %s when Window==0, got %s", minLockBusyRetry, got)
+	}
+
+	// Advancing less than the floor must not fire the retry.
+	clock.Advance(minLockBusyRetry / 2)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected retry not to spin before floor, got %d calls", got)
+	}
+
+	clock.Advance(minLockBusyRetry / 2)
+	if n := <-done; n != 2 {
+		t.Fatalf("expected retry call #2, got %d", n)
+	}
+	d.Wait()
 }
 
 func TestDebouncerIsolationAcrossProjectsAndRoles(t *testing.T) {
@@ -543,7 +699,7 @@ func TestDebouncerCloseIdempotentAndNoGoroutineLeak(t *testing.T) {
 	t.Fatalf("possible goroutine leak: baseline=%d, current=%d", baseline, runtime.NumGoroutine())
 }
 
-func TestDebouncerConcurrentTriggersAndClose(t *testing.T) {
+func TestDebouncerConcurrentTriggersWaitAndClose(t *testing.T) {
 	clock := newFakeDebounceClock()
 	var calls atomic.Int32
 
@@ -552,6 +708,7 @@ func TestDebouncerConcurrentTriggersAndClose(t *testing.T) {
 		Clock:  clock,
 		Dispatch: func(ctx context.Context, k DebounceKey) error {
 			calls.Add(1)
+			time.Sleep(time.Millisecond)
 			return nil
 		},
 	})
@@ -577,6 +734,19 @@ func TestDebouncerConcurrentTriggersAndClose(t *testing.T) {
 				}
 			}
 		}(g)
+	}
+
+	// Call Wait() concurrently with active Trigger() and timer firing to verify
+	// there is no WaitGroup reuse panic or race.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				d.Wait()
+				time.Sleep(time.Millisecond)
+			}
+		}()
 	}
 
 	wg.Wait()
