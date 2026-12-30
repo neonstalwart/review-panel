@@ -22,7 +22,7 @@ type DispatchTarget struct {
 // ValidateRole checks that role is one of the supported sidecar roles.
 func ValidateRole(role string) error {
 	switch role {
-	case RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman:
+	case RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman, RoleParkedAudit:
 		return nil
 	default:
 		return fmt.Errorf("unknown role %q", role)
@@ -40,6 +40,8 @@ func RoleLogPrefix(role string) string {
 		return "pr-review-gate"
 	case RoleNeedsHuman:
 		return "needs-human"
+	case RoleParkedAudit:
+		return "parked-audit"
 	default:
 		return role
 	}
@@ -118,6 +120,19 @@ func RoleHandlerCommand(p *ResolvedProject, role, binDest string) ([]string, err
 			"poll",
 			"--repo",
 			p.RepoDir,
+		}, nil
+	case RoleParkedAudit:
+		return []string{
+			bin,
+			"parked-audit-gate",
+			"--repo",
+			p.RepoDir,
+			"--",
+			"agentapi",
+			"new-conversation",
+			"--model=" + rc.Model,
+			"--",
+			buildParkedAuditPrompt(p, bin),
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown role %q", role)

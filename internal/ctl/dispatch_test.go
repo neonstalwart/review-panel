@@ -19,6 +19,7 @@ func TestValidateRoleAndLogPrefix(t *testing.T) {
 		RolePRWatcher:   "pr-watch",
 		RolePRReviewer:  "pr-review-gate",
 		RoleNeedsHuman:  "needs-human",
+		RoleParkedAudit: "parked-audit",
 	}
 	for _, role := range AllRoles {
 		if err := ValidateRole(role); err != nil {
@@ -79,8 +80,10 @@ func TestRoleHandlerCommandMatchesSidecarScheduleArgs(t *testing.T) {
 		Labels:       (LabelsConfig{}).WithDefaults(),
 		IssueWorker:  ResolvedRole{Enabled: true, Schedule: "*/15 * * * *", Model: "model-w"},
 		PRWatcher:    ResolvedRole{Enabled: true, Schedule: "*/10 * * * *", Model: "model-p"},
-		PRReviewer:   ResolvedRole{Enabled: true, Schedule: "*/20 * * * *", Model: "model-r"},
-		NeedsHuman:   ResolvedRole{Enabled: true, Schedule: "*/30 * * * *", Model: "model-n"},
+		PRReviewer:           ResolvedRole{Enabled: true, Schedule: "*/20 * * * *", Model: "model-r"},
+		NeedsHuman:           ResolvedRole{Enabled: true, Schedule: "*/30 * * * *", Model: "model-n"},
+		ParkedAudit:          ResolvedRole{Enabled: true, Schedule: "0 9 * * 1", Model: "model-a"},
+		ParkedAuditStaleDays: 14,
 	}
 	binDest := "/tmp/sidecars/demo-role/review-panel-ctl"
 

@@ -361,6 +361,26 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 			t.Errorf("review-panel-issue-worker/SKILL.md missing %q", tok)
 		}
 	}
+
+	sharedAudit := readRepoFile(t, "shared/parked-audit.md")
+	for _, tok := range []string{
+		"Strictly read-only",
+		"Nothing to revisit.",
+		"{{LABEL_APPROVED}}",
+		"{{LABEL_PR_READY}}",
+		"{{LABEL_SPEC_READY}}",
+		"{{LABEL_PARKED}}",
+		"{{STALE_DAYS}}",
+		"Newly unblocked",
+		"Parked / trigger-checked",
+		"Stale & unblocked",
+		"Potentially drifted / superseded",
+		"lifecycle --state done --origin auto",
+	} {
+		if !strings.Contains(sharedAudit, tok) {
+			t.Errorf("shared/parked-audit.md missing %q", tok)
+		}
+	}
 }
 
 func TestVerdictTaxonomyContract(t *testing.T) {

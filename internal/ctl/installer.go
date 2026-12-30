@@ -21,16 +21,18 @@ const (
 	RolePRWatcher   = "pr-watcher"
 	RolePRReviewer  = "pr-reviewer"
 	RoleNeedsHuman  = "needs-human"
+	RoleParkedAudit = "parked-audit"
 
 	SidecarBinaryName           = "review-panel-ctl"
 	LegacySidecarBinaryName     = "autoworker"
 	IssueWorkerDocFilename      = "issue-worker.md"
+	ParkedAuditDocFilename      = "parked-audit.md"
 	ManagedMarkerFilename       = ".review-panel-ctl-managed"
 	LegacyManagedMarkerFilename = ".autoworker-managed"
 )
 
 // AllRoles lists all supported sidecar roles in installation order.
-var AllRoles = []string{RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman}
+var AllRoles = []string{RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman, RoleParkedAudit}
 
 // SidecarID returns <project>-<role>.
 func SidecarID(projectName, role string) string {
@@ -47,6 +49,8 @@ func (p *ResolvedProject) roleConfig(role string) (ResolvedRole, error) {
 		return p.PRReviewer, nil
 	case RoleNeedsHuman:
 		return p.NeedsHuman, nil
+	case RoleParkedAudit:
+		return p.ParkedAudit, nil
 	default:
 		return ResolvedRole{}, fmt.Errorf("unknown role %q", role)
 	}
@@ -165,6 +169,63 @@ func RenderIssueWorkerDoc(p *ResolvedProject, binDest string) ([]byte, error) {
 		"{{WORKER_SKILL_REF}}", workerSkillRef,
 	)
 	return []byte(replacer.Replace(reviewpanel.IssueWorkerTemplate)), nil
+}
+
+// RenderParkedAuditDoc renders the canonical shared/parked-audit.md template
+// with project-specific parameters so sandboxed parked-audit runs can read it
+// directly from their sidecar directory.
+func RenderParkedAuditDoc(p *ResolvedProject, binDest string) ([]byte, error) {
+	if p == nil {
+		return nil, errors.New("project is required")
+	}
+	ghBin := strings.TrimSpace(p.GHBin)
+	if ghBin == "" {
+		ghBin = DefaultGHBin
+	}
+	ctlBin := strings.TrimSpace(binDest)
+	if ctlBin == "" {
+		ctlBin = SidecarBinaryName
+	}
+	cronTZ := strings.TrimSpace(p.CronTZ)
+	if cronTZ == "" {
+		cronTZ = DefaultCronTZ
+	}
+	staleDays := p.ParkedAuditStaleDays
+	if staleDays <= 0 {
+		staleDays = DefaultParkedAuditStaleDays
+	}
+	labels := p.Labels.WithDefaults()
+
+	replacer := strings.NewReplacer(
+		"{{PROJECT_NAME}}", p.Name,
+		"{{REPO_DIR}}", p.RepoDir,
+		"{{GH_BIN}}", ghBin,
+		"{{CTL_BIN}}", ctlBin,
+		"{{CRON_TZ}}", cronTZ,
+		"{{STALE_DAYS}}", strconv.Itoa(staleDays),
+		"{{LABEL_APPROVED}}", labels.Approved,
+		"{{LABEL_PR_READY}}", labels.PRReady,
+		"{{LABEL_SPEC_READY}}", labels.SpecReady,
+		"{{LABEL_PARKED}}", labels.Parked,
+	)
+	return []byte(replacer.Replace(reviewpanel.ParkedAuditTemplate)), nil
+}
+
+func buildParkedAuditPrompt(p *ResolvedProject, binDest string) string {
+	var b strings.Builder
+	auditDocPath := filepath.Join(filepath.Dir(binDest), ParkedAuditDocFilename)
+	staleDays := p.ParkedAuditStaleDays
+	if staleDays <= 0 {
+		staleDays = DefaultParkedAuditStaleDays
+	}
+	labels := p.Labels.WithDefaults()
+	fmt.Fprintf(&b, "Run the strictly read-only `%s` parked-issues audit in `%s` (stale threshold: %d days, parked label: `%s`, spec-ready label: `%s`).\n\n", p.Name, p.RepoDir, staleDays, labels.Parked, labels.SpecReady)
+	fmt.Fprintf(&b, "1. Read and follow the shared parked-issues audit procedure (`%s`) end to end.\n", auditDocPath)
+	fmt.Fprintf(&b, "2. Strictly read-only: NEVER approve, close, comment on, edit, create, or relabel any GitHub issue or PR. Always invoke `%s` directly as the first token.\n", p.GHBin)
+	fmt.Fprintf(&b, "3. Emit a compact 60-second digest (newly unblocked, parked with met triggers, top 3-5 stale unblocked `%s` issues, and potentially drifted/superseded specs) exclusively in this run transcript — or `Nothing to revisit.` if nothing is actionable.\n", labels.SpecReady)
+	fmt.Fprintf(&b, "4. Call `%s lifecycle --state done --origin auto` as a standalone final tool call before exiting.\n\n", binDest)
+	b.WriteString("Note: This is an unattended scheduled read-only audit—do not wait for interactive input.")
+	return b.String()
 }
 
 func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
@@ -373,6 +434,31 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 				AccessGrants:  dedupeStrings(grants),
 			},
 		}
+
+	case RoleParkedAudit:
+		grants := []string{
+			fmt.Sprintf("command(%s lifecycle)", binDest),
+			fmt.Sprintf("command(%s issue list)", p.GHBin),
+			fmt.Sprintf("command(%s issue view)", p.GHBin),
+			fmt.Sprintf("command(%s pr list)", p.GHBin),
+			fmt.Sprintf("command(%s pr view)", p.GHBin),
+			fmt.Sprintf("command(%s api repos/)", p.GHBin),
+			"command(git status)",
+			"command(git log)",
+			"command(git show)",
+		}
+		grants = append(grants, rc.ExtraAccessGrants...)
+		cfg = sidecarConfig{
+			Builtin:       "schedule",
+			Args:          scheduleArgs,
+			RestartPolicy: "always",
+			DisplayName:   fmt.Sprintf("%s Parked Audit", p.Name),
+			Description:   fmt.Sprintf("Scheduled (%s), gated by review-panel-ctl parked-audit-gate (open unapproved issue scan, quota), runs a strictly read-only parked/unblocked/stale/drifted issues digest.", p.CronTZ),
+			AgentPermissions: &sidecarPermissions{
+				WorkspaceURIs: []string{"file://" + p.RepoDir},
+				AccessGrants:  dedupeStrings(grants),
+			},
+		}
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -460,6 +546,14 @@ func PrivilegedEnvKeys(role string) []string {
 			"NEEDS_HUMAN_FILE",
 			"NEEDS_HUMAN_COOLDOWN",
 		)
+	case RoleParkedAudit:
+		keys = append(keys,
+			"LABEL_APPROVED",
+			"LABEL_PR_READY",
+			"LABEL_SPEC_READY",
+			"LABEL_PARKED",
+			"PARKED_AUDIT_STALE_DAYS",
+		)
 	}
 	return keys
 }
@@ -512,6 +606,9 @@ func RenderPinnedConfigEnv(p *ResolvedProject, role string) ([]byte, error) {
 		"LABEL_NEEDS_HUMAN":           p.Labels.NeedsHuman,
 		"LABEL_REVIEW_IN_PROGRESS":    p.Labels.ReviewInProgress,
 		"LABEL_NEEDS_HUMAN_REVIEW":    p.Labels.NeedsHumanReview,
+		"LABEL_SPEC_READY":            p.Labels.SpecReady,
+		"LABEL_PARKED":                p.Labels.Parked,
+		"PARKED_AUDIT_STALE_DAYS":     strconv.Itoa(p.ParkedAuditStaleDays),
 		"MAX_OPEN_AGENT_PRS":          strconv.Itoa(p.MaxOpenAgentPRs),
 		"MAX_PENDING_REVIEWS":         strconv.Itoa(p.MaxPendingReviews),
 		"PR_REVIEW_MODE":              p.PRReviewMode,
@@ -631,6 +728,9 @@ func RequiredLabels(p *ResolvedProject) []string {
 	if p.NeedsHuman.Enabled {
 		required = append(required, p.Labels.NeedsHuman)
 	}
+	if p.ParkedAudit.Enabled {
+		required = append(required, p.Labels.Parked)
+	}
 	return dedupeStrings(required)
 }
 
@@ -732,6 +832,7 @@ type InstalledSidecar struct {
 	Sidecar       string
 	BinaryPath    string
 	WorkerDocPath string
+	AuditDocPath  string
 }
 
 func warnMissingProjectLabels(parentCtx context.Context, p *ResolvedProject, checker LabelLister, stderr io.Writer) {
@@ -827,6 +928,15 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 				return nil, fmt.Errorf("render %s %s: %w", id, IssueWorkerDocFilename, err)
 			}
 		}
+		var auditDocDest string
+		var auditDocBytes []byte
+		if role == RoleParkedAudit {
+			auditDocDest = filepath.Join(dir, ParkedAuditDocFilename)
+			auditDocBytes, err = RenderParkedAuditDoc(opts.Project, binDest)
+			if err != nil {
+				return nil, fmt.Errorf("render %s %s: %w", id, ParkedAuditDocFilename, err)
+			}
+		}
 
 		res := InstalledSidecar{
 			ID:            id,
@@ -836,10 +946,13 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 			Sidecar:       sidecarDest,
 			BinaryPath:    binDest,
 			WorkerDocPath: workerDocDest,
+			AuditDocPath:  auditDocDest,
 		}
 		if opts.DryRun {
 			if workerDocDest != "" {
 				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, IssueWorkerDocFilename)
+			} else if auditDocDest != "" {
+				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, ParkedAuditDocFilename)
 			} else {
 				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env)\n", id, dir)
 			}
@@ -871,6 +984,11 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		if workerDocDest != "" {
 			if err := writeFileAtomic(workerDocDest, workerDocBytes, 0o600); err != nil {
 				return nil, fmt.Errorf("install %s %s: %w", id, IssueWorkerDocFilename, err)
+			}
+		}
+		if auditDocDest != "" {
+			if err := writeFileAtomic(auditDocDest, auditDocBytes, 0o600); err != nil {
+				return nil, fmt.Errorf("install %s %s: %w", id, ParkedAuditDocFilename, err)
 			}
 		}
 		marker := fmt.Sprintf("project=%s\nrole=%s\n", opts.Project.Name, role)
