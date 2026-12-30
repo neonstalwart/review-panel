@@ -162,9 +162,33 @@ func TestRoleDispatcherValidationRoutingAndPauseGuard(t *testing.T) {
 	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{Target: DispatchTarget{Role: RolePRWatcher}}); err == nil {
 		t.Fatal("expected error for unregistered role")
 	}
+	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{Target: DispatchTarget{Role: RoleIssueWorker}}); err == nil {
+		t.Fatal("expected error for empty RepoDir")
+	}
 
 	repoDir := t.TempDir()
 	stateDir := ".review-panel"
+	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{
+		Target:   DispatchTarget{Role: RoleIssueWorker},
+		RepoDir:  repoDir,
+		StateDir: "../escape",
+	}); err == nil {
+		t.Fatal("expected error for invalid StateDir")
+	}
+
+	// Empty StateDir should normalize to DefaultStateDir and still check pause state.
+	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{
+		Target:  DispatchTarget{Project: "demo", Role: RoleIssueWorker},
+		RepoDir: repoDir,
+		CmdArgs: []string{"echo", "ok"},
+	}); err != nil {
+		t.Fatalf("Dispatch default StateDir: %v", err)
+	}
+	if gotReq.StateDir != DefaultStateDir {
+		t.Errorf("normalized StateDir = %q, want %q", gotReq.StateDir, DefaultStateDir)
+	}
+
+	called = false
 	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{
 		Target:   DispatchTarget{Project: "demo", Role: RoleIssueWorker},
 		RepoDir:  repoDir,
@@ -180,11 +204,30 @@ func TestRoleDispatcherValidationRoutingAndPauseGuard(t *testing.T) {
 		t.Fatal("expected Dispatch to populate default Launch, Stdout, and Stderr")
 	}
 
-	// Activate fleet pause and verify the handler is skipped cleanly at the dispatch boundary.
+	// Malformed pause.json must fail closed before invoking the handler.
 	pausePath, err := PausePath(repoDir, stateDir)
 	if err != nil {
 		t.Fatalf("PausePath: %v", err)
 	}
+	if err := os.MkdirAll(filepath.Dir(pausePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pausePath, []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	called = false
+	if err := dispatcher.Dispatch(context.Background(), DispatchRequest{
+		Target:   DispatchTarget{Project: "demo", Role: RoleIssueWorker},
+		RepoDir:  repoDir,
+		StateDir: stateDir,
+	}); err == nil {
+		t.Fatal("expected error for malformed pause.json")
+	}
+	if called {
+		t.Fatal("expected handler not to run on malformed pause.json")
+	}
+
+	// Activate fleet pause and verify the handler is skipped cleanly at the dispatch boundary.
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	dispatcher.now = func() time.Time { return now }
 	if _, err := SetPauseState(pausePath, "maintenance", time.Time{}, "test", now.Add(-time.Minute)); err != nil {

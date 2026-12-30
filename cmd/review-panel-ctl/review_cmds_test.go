@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -69,5 +70,36 @@ func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
 	}
 	if len(rolledBack) != 2 || rolledBack[0] != 1 || rolledBack[1] != 2 {
 		t.Fatalf("expected rollback for both skipped launches, got %v", rolledBack)
+	}
+}
+
+func TestRunPRReviewLaunchesUsesInjectedLaunchFunc(t *testing.T) {
+	dir := t.TempDir()
+	var recorded [][]string
+	var recordedDirs []string
+	launch := func(_ context.Context, repoDir string, args []string, _, _ io.Writer) error {
+		recordedDirs = append(recordedDirs, repoDir)
+		recorded = append(recorded, append([]string(nil), args...))
+		return nil
+	}
+	launches := []ctl.ReviewLaunchPlan{
+		{Args: []string{"agentapi", "new-conversation", "pr-1"}},
+		{Args: []string{"agentapi", "new-conversation", "pr-2"}},
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runPRReviewLaunches(context.Background(), dir, launches, nil, launch, &stdout, &stderr); err != nil {
+		t.Fatalf("runPRReviewLaunches: %v", err)
+	}
+	if len(recorded) != 2 {
+		t.Fatalf("recorded %d launches, want 2", len(recorded))
+	}
+	if recordedDirs[0] != dir || recordedDirs[1] != dir {
+		t.Errorf("recordedDirs = %v, want [%q %q]", recordedDirs, dir, dir)
+	}
+	if strings.Join(recorded[0], " ") != "agentapi new-conversation pr-1" {
+		t.Errorf("first launch args = %v", recorded[0])
+	}
+	if strings.Join(recorded[1], " ") != "agentapi new-conversation pr-2" {
+		t.Errorf("second launch args = %v", recorded[1])
 	}
 }

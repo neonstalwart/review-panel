@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -265,9 +266,12 @@ func newGitHubClientForRepo(ctx context.Context, repoDir, ghBin string) (*ctl.Gi
 	return newGitHubClientWithActor(ctx, owner, repo, ghBin)
 }
 
-func warnMissingLSEnv(prefix, lsAddr, csrfToken, skipped string) {
+func warnMissingLSEnv(stderr io.Writer, prefix, lsAddr, csrfToken, skipped string) {
 	if missing := ctl.MissingLSEnvVars(lsAddr, csrfToken); len(missing) > 0 {
-		fmt.Fprintf(os.Stderr, "warn: %s: %s not set in sidecar environment; %s will be skipped.\n", prefix, strings.Join(missing, ", "), skipped)
+		if stderr == nil {
+			stderr = os.Stderr
+		}
+		fmt.Fprintf(stderr, "warn: %s: %s not set in sidecar environment; %s will be skipped.\n", prefix, strings.Join(missing, ", "), skipped)
 	}
 }
 

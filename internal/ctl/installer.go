@@ -803,7 +803,10 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 			}
 			continue
 		}
-		binDest := filepath.Join(dir, SidecarBinaryName)
+		binDest, err := SidecarBinaryPath(sidecarsDir, opts.Project.Name, role)
+		if err != nil {
+			return nil, err
+		}
 		sidecarDest := filepath.Join(dir, "sidecar.json")
 		cfgDest := filepath.Join(dir, PinnedConfigFilename)
 

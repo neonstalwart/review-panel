@@ -236,7 +236,7 @@ func handlePRWatcherDispatch(ctx context.Context, req ctl.DispatchRequest) error
 		reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(req.RepoDir, req.StateDir, "pr-reviews.json"))
 		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
-		warnMissingLSEnv("pr-watch", lsAddr, csrfToken, "conversation archiving on PR merge/close")
+		warnMissingLSEnv(req.Stderr, "pr-watch", lsAddr, csrfToken, "conversation archiving on PR merge/close")
 
 		pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
@@ -327,7 +327,7 @@ func handleNeedsHumanDispatch(ctx context.Context, req ctl.DispatchRequest) erro
 		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 		projectID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
-		warnMissingLSEnv("needs-human", lsAddr, csrfToken, "conversation creation and archiving")
+		warnMissingLSEnv(req.Stderr, "needs-human", lsAddr, csrfToken, "conversation creation and archiving")
 
 		pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
