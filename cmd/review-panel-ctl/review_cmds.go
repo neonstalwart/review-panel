@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,7 +22,10 @@ const (
 	prReviewBatchTimeout        = (ctl.DefaultMaxReReviewsPerTick + 1) * prReviewLaunchTimeout
 )
 
-func runPRReviewLaunches(ctx context.Context, repoDir string, launches []ctl.ReviewLaunchPlan, gateErr error, stdout, stderr io.Writer) error {
+func runPRReviewLaunches(ctx context.Context, repoDir string, launches []ctl.ReviewLaunchPlan, gateErr error, launch ctl.LaunchFunc, stdout, stderr io.Writer) error {
+	if launch == nil {
+		launch = ctl.RunSubprocess
+	}
 	var launchErrs []error
 	if gateErr != nil {
 		launchErrs = append(launchErrs, gateErr)
@@ -54,11 +56,7 @@ func runPRReviewLaunches(ctx context.Context, repoDir string, launches []ctl.Rev
 			break
 		}
 		runCtx, runCancel := context.WithTimeout(batchCtx, prReviewLaunchTimeout)
-		cmd := exec.CommandContext(runCtx, plan.Args[0], plan.Args[1:]...)
-		cmd.Dir = repoDir
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-		runErr := cmd.Run()
+		runErr := launch(runCtx, repoDir, plan.Args, stdout, stderr)
 		runCancel()
 		if runErr != nil {
 			rollbackLaunch(i, plan)
@@ -118,28 +116,16 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 	if len(cmdArgs) == 0 {
 		return errors.New("usage: review-panel-ctl pr-review-gate [--repo <dir>] -- <cmd...>")
 	}
+	return dispatchCLIRole(ctx, ctl.RolePRReviewer, *repoFlag, cmdArgs, nil)
+}
 
-	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RolePRReviewer, roleConfigOptions{nonPrivKeys: nonPrivilegedReviewerGateEnvKeys, loadUnpinnedQuota: true, chdir: true})
-	if err != nil {
-		return err
+func handlePRReviewerDispatch(ctx context.Context, req ctl.DispatchRequest) error {
+	if len(req.CmdArgs) == 0 {
+		return errors.New("pr-review-gate: launch command is required")
 	}
-	stateDir, err := configuredStateDir()
-	if err != nil {
-		return err
-	}
-	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+	reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(req.RepoDir, req.StateDir, "pr-reviews.json"))
 	dryRun := os.Getenv("PR_REVIEW_DRY_RUN") == "1"
-	return runWithCLIRoleLock(filepath.Dir(reviewsPath), ctl.RolePRReviewer, "pr-review-gate: another run is already in progress; skipping.", dryRun, os.Stdout, func() error {
-		pausePath, err := ctl.PausePath(repoDir, stateDir)
-		if err != nil {
-			return err
-		}
-		if paused, err := ctl.CheckPauseNotice(pausePath, "pr-review-gate", time.Now(), os.Stdout); err != nil {
-			return err
-		} else if paused {
-			return nil
-		}
-
+	return runWithCLIRoleLock(filepath.Dir(reviewsPath), ctl.RolePRReviewer, "pr-review-gate: another run is already in progress; skipping.", dryRun, req.Stdout, func() error {
 		min5h, minWeekly, err := loadQuotaThresholds()
 		if err != nil {
 			return err
@@ -161,11 +147,11 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		if warn := ctl.ReviewModeDeprecationWarning(reviewMode); warn != "" {
-			fmt.Fprintf(os.Stderr, "warn: pr-review-gate: %s\n", warn)
+			fmt.Fprintf(req.Stderr, "warn: pr-review-gate: %s\n", warn)
 		}
 
 		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
-		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
 		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 		warnMissingLSEnv("pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
@@ -173,7 +159,7 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 		gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 
-		owner, repo, err := ctl.ResolveRepoSlug(gateCtx, repoDir)
+		owner, repo, err := ctl.ResolveRepoSlug(gateCtx, req.RepoDir)
 		if err != nil {
 			return err
 		}
@@ -188,8 +174,8 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 
 		launches, err := ctl.RunPRReviewGateBatchPlan(gateCtx, ctl.PRReviewGateOptions{
 			ReviewsPath:          reviewsPath,
-			RepoDir:              repoDir,
-			StateDir:             stateDir,
+			RepoDir:              req.RepoDir,
+			StateDir:             req.StateDir,
 			RepoOwner:            owner,
 			AllowedAuthors:       allowed,
 			Labels:               configuredLabels(),
@@ -213,15 +199,15 @@ func runPRReviewGateCmd(ctx context.Context, args []string) error {
 			},
 			ArchiveSweep:        archiveSweep,
 			InspectConversation: inspectConv,
-			CmdArgs:             cmdArgs,
-			Stdout:              os.Stdout,
-			Stderr:              os.Stderr,
+			CmdArgs:             req.CmdArgs,
+			Stdout:              req.Stdout,
+			Stderr:              req.Stderr,
 		})
 		cancel()
 		if err != nil && len(launches) == 0 {
 			return err
 		}
-		return runPRReviewLaunches(ctx, repoDir, launches, err, os.Stdout, os.Stderr)
+		return runPRReviewLaunches(ctx, req.RepoDir, launches, err, req.Launch, req.Stdout, req.Stderr)
 	})
 }
 

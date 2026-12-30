@@ -244,7 +244,12 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	handlerArgs, err := RoleHandlerCommand(p, role, binDest)
+	if err != nil {
+		return nil, err
+	}
 	cronExpr := fmt.Sprintf("CRON_TZ=%s %s", p.CronTZ, rc.Schedule)
+	scheduleArgs := append([]string{cronExpr}, handlerArgs...)
 
 	var cfg sidecarConfig
 	switch role {
@@ -280,20 +285,8 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 		grants = append(grants, p.VerifyAccessGrants...)
 		grants = append(grants, rc.ExtraAccessGrants...)
 		cfg = sidecarConfig{
-			Builtin: "schedule",
-			Args: []string{
-				cronExpr,
-				binDest,
-				"gate",
-				"--repo",
-				p.RepoDir,
-				"--",
-				"agentapi",
-				"new-conversation",
-				"--model=" + rc.Model,
-				"--",
-				buildWorkerPrompt(p, binDest),
-			},
+			Builtin:       "schedule",
+			Args:          scheduleArgs,
 			RestartPolicy: "always",
 			DisplayName:   fmt.Sprintf("%s Issue Worker", p.Name),
 			Description:   fmt.Sprintf("Scheduled (%s), gated by review-panel-ctl gate (WIP cap, queue, quota), runs %s issue worker in an isolated %s/worktrees/issue-<N> worktree.", p.CronTZ, p.Name, p.StateDir),
@@ -305,15 +298,8 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 
 	case RolePRWatcher:
 		cfg = sidecarConfig{
-			Builtin: "schedule",
-			Args: []string{
-				cronExpr,
-				binDest,
-				"pr-watch",
-				"poll",
-				"--repo",
-				p.RepoDir,
-			},
+			Builtin:       "schedule",
+			Args:          scheduleArgs,
 			RestartPolicy: "always",
 			DisplayName:   fmt.Sprintf("%s PR Watcher", p.Name),
 			Description:   fmt.Sprintf("Scheduled (%s), checks watched %s* PRs for new feedback or failing checks and wakes the originating worker conversation.", p.CronTZ, p.BranchPrefix),
@@ -352,20 +338,8 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 		grants = append(grants, fmt.Sprintf("command(%s lifecycle)", binDest))
 		grants = append(grants, rc.ExtraAccessGrants...)
 		cfg = sidecarConfig{
-			Builtin: "schedule",
-			Args: []string{
-				cronExpr,
-				binDest,
-				"pr-review-gate",
-				"--repo",
-				p.RepoDir,
-				"--",
-				"agentapi",
-				"new-conversation",
-				"--model=" + rc.Model,
-				"--",
-				buildReviewerPrompt(p, binDest),
-			},
+			Builtin:       "schedule",
+			Args:          scheduleArgs,
 			RestartPolicy: "always",
 			DisplayName:   fmt.Sprintf("%s PR Reviewer", p.Name),
 			Description:   fmt.Sprintf("Scheduled (%s), gated by review-panel-ctl pr-review-gate (dedup, round/attempt caps, archiving, quota), runs review-panel read-only in %s/review-worktrees/pr-<N>.", p.CronTZ, p.StateDir),
@@ -389,15 +363,8 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 		}
 		grants = append(grants, rc.ExtraAccessGrants...)
 		cfg = sidecarConfig{
-			Builtin: "schedule",
-			Args: []string{
-				cronExpr,
-				binDest,
-				"needs-human",
-				"poll",
-				"--repo",
-				p.RepoDir,
-			},
+			Builtin:       "schedule",
+			Args:          scheduleArgs,
 			RestartPolicy: "always",
 			DisplayName:   fmt.Sprintf("%s Needs Human", p.Name),
 			Description:   fmt.Sprintf("Scheduled (%s), monitors open issues labeled %s, launches or wakes a dedicated Antigravity conversation per issue (with cooldown and quota gating), and archives conversations when resolved.", p.CronTZ, p.Labels.NeedsHuman),
