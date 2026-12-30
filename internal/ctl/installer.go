@@ -190,8 +190,12 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, " Verify with `%s`.", p.VerifyCmd)
 	}
 	b.WriteString("\n")
+	handoffState := "waiting"
+	if p.NeedsHuman.Enabled {
+		handoffState = "done"
+	}
 	fmt.Fprintf(&b, "4. On completion, open the PR (`Closes #<N>`, ending with `%s`), swap `%s` to `%s`, and run `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`.", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
-	fmt.Fprintf(&b, " If no-op/blocked, do NOT close `#<N>`—comment via `--body-file`, remove `%s` and `%s` first then add `%s` in a separate call, and run `%s lifecycle --state done --origin auto` as a standalone final tool call.", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest)
+	fmt.Fprintf(&b, " If no-op/blocked, do NOT close `#<N>`—comment via `--body-file`, remove `%s` and `%s` first then add `%s` in a separate call, and run `%s lifecycle --state %s --origin auto` as a standalone final tool call.", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest, handoffState)
 	fmt.Fprintf(&b, " On empty-queue exit or transient quota/rate-limit deferral, run `%s lifecycle --state done --origin auto` as a standalone final tool call.\n\n", binDest)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()

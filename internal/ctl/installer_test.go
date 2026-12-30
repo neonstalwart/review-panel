@@ -203,6 +203,32 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 	if !strings.Contains(string(revBOBytes), "pr-review-defer-blackout") || !strings.Contains(string(revBOBytes), "shows@example.com") {
 		t.Fatalf("expected blackout grant and prompt clause when enabled:\n%s", revBOBytes)
 	}
+	if strings.Contains(string(revBOBytes), "lifecycle --state done") {
+		t.Fatalf("expected reviewer blackout clause to omit lifecycle --state done:\n%s", revBOBytes)
+	}
+
+	// Enabling blackout on issue-worker includes lifecycle --state done --origin auto in the blackout clause,
+	// and enabling needs_human switches the no-op/blocked handoff state from waiting to done.
+	workerBOBytes, err := RenderSidecarJSON(proj, RoleIssueWorker, "/sidecars/demo-issue-worker/autoworker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWorkerBO := "check calendar blackout (shows@example.com + primary, next 12h) and defer cleanly if active (for scheduled/automated sidecar runs, call `/sidecars/demo-issue-worker/autoworker lifecycle --state done --origin auto` as a standalone final tool call)."
+	if !strings.Contains(string(workerBOBytes), wantWorkerBO) {
+		t.Fatalf("expected issue-worker blackout clause %q in:\n%s", wantWorkerBO, workerBOBytes)
+	}
+	if !strings.Contains(string(workerBOBytes), "add `agent:needs-human` in a separate call, and run `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto`") {
+		t.Fatalf("expected waiting handoff when needs_human is disabled:\n%s", workerBOBytes)
+	}
+	proj.NeedsHuman.Enabled = true
+	workerNHBytes, err := RenderSidecarJSON(proj, RoleIssueWorker, "/sidecars/demo-issue-worker/autoworker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(workerNHBytes), "add `agent:needs-human` in a separate call, and run `/sidecars/demo-issue-worker/autoworker lifecycle --state done --origin auto`") {
+		t.Fatalf("expected done handoff when needs_human is enabled:\n%s", workerNHBytes)
+	}
+	proj.NeedsHuman.Enabled = false
 
 	// Watcher has no agent_permissions.
 	watchBytes, err := RenderSidecarJSON(proj, RolePRWatcher, "/sidecars/demo-pr-watcher/autoworker")
@@ -815,7 +841,7 @@ func TestRenderIssueWorkerDoc(t *testing.T) {
 		"bot:triage",
 		"bot:needs-review",
 		"go test ./... && go vet ./...",
-		"shows@example.com + primary, next 12h via `gcal-check`",
+		"shows@example.com + primary, next 12h via `gcal-check`) and defer cleanly if active (for scheduled/automated sidecar runs, call `/Users/dev/.gemini/config/sidecars/example-app-issue-worker/review-panel-ctl lifecycle --state done --origin auto` as a standalone final tool call).",
 		"`/Users/dev/code/example-app/.agents/skills/example-app-issue-worker/SKILL.md`",
 		"Always invoke `/opt/homebrew/bin/gh` directly as the first token",
 		"/opt/homebrew/bin/gh issue edit <PR_NUM> --add-label \"bot:needs-review\"",
