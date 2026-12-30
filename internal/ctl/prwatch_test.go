@@ -1386,3 +1386,73 @@ func TestPollWatchesSkipsConflictOnArtifactReviewedPR(t *testing.T) {
 		t.Fatalf("expected continued polling to wake [conv-20 conv-23] after warning, got %v", woke)
 	}
 }
+
+func TestPollWatchesRunLockSkipsWhenBusy(t *testing.T) {
+	dir := t.TempDir()
+	watchesPath := filepath.Join(dir, DefaultStateDir, "pr-watches.json")
+	if err := SaveWatchesAtomic(watchesPath, &WatchesFile{
+		Watches: map[string]*WatchEntry{
+			"10": {
+				PR:             10,
+				Branch:         "auto/issue-10",
+				Worktree:       filepath.Join(dir, DefaultStateDir, "worktrees", "issue-10"),
+				ConversationID: "conv-10",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	err := WithRoleRunLock(filepath.Dir(watchesPath), RolePRWatcher, func() error {
+		pollErr := PollWatches(context.Background(), PollOptions{
+			WatchesPath: watchesPath,
+			RepoDir:     dir,
+			StateDir:    DefaultStateDir,
+			GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+				t.Fatal("GitHubFactory must not be called while run lock is held")
+				return nil, nil
+			},
+			CheckQuota: func(context.Context) (*QuotaResult, error) {
+				t.Fatal("CheckQuota must not be called while run lock is held")
+				return nil, nil
+			},
+			Stdout: &stdout,
+		})
+		if pollErr != nil {
+			t.Fatalf("PollWatches while locked: %v", pollErr)
+		}
+		if !strings.Contains(stdout.String(), "another poll is already running") {
+			t.Fatalf("expected busy status line, got %q", stdout.String())
+		}
+
+		// DryRun bypasses the run lock so read-only checks do not conflict with live polls.
+		dryCalled := false
+		gh := &fakePRWatchGH{
+			prs: map[int]*PullRequestInfo{
+				10: {Number: 10, State: "open", Head: PullRequestHead{SHA: "abc1234"}},
+			},
+		}
+		var dryOut bytes.Buffer
+		if dryErr := PollWatches(context.Background(), PollOptions{
+			WatchesPath: watchesPath,
+			RepoDir:     dir,
+			StateDir:    DefaultStateDir,
+			DryRun:      true,
+			GitHubFactory: func(context.Context) (PRWatchGitHubClient, error) {
+				dryCalled = true
+				return gh, nil
+			},
+			Stdout: &dryOut,
+		}); dryErr != nil {
+			t.Fatalf("PollWatches DryRun while locked: %v", dryErr)
+		}
+		if !dryCalled {
+			t.Fatal("expected DryRun PollWatches to proceed while run lock is held")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithRoleRunLock: %v", err)
+	}
+}

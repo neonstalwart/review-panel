@@ -2129,3 +2129,67 @@ func TestRunPRReviewGateCommentReplyGuards(t *testing.T) {
 	}
 }
 
+func TestRunPRReviewGateBatchPlanRunLockSkipsWhenBusy(t *testing.T) {
+	dir := t.TempDir()
+	reviewsPath := filepath.Join(dir, DefaultStateDir, "pr-reviews.json")
+
+	var stdout bytes.Buffer
+	err := WithRoleRunLock(filepath.Dir(reviewsPath), RolePRReviewer, func() error {
+		plans, runErr := RunPRReviewGateBatchPlan(context.Background(), PRReviewGateOptions{
+			ReviewsPath: reviewsPath,
+			RepoDir:     dir,
+			StateDir:    DefaultStateDir,
+			RepoOwner:   "owner",
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) {
+				t.Fatal("GitHubFactory must not be called while run lock is held")
+				return nil, nil
+			},
+			CheckQuota: func(context.Context) (*QuotaResult, error) {
+				t.Fatal("CheckQuota must not be called while run lock is held")
+				return nil, nil
+			},
+			ArchiveSweep: func(context.Context) (*ArchiveSweepResult, error) {
+				t.Fatal("ArchiveSweep must not be called while run lock is held")
+				return nil, nil
+			},
+			CmdArgs: []string{"agentapi", "new-conversation", "--", "Prompt"},
+			Stdout:  &stdout,
+		})
+		if runErr != nil {
+			t.Fatalf("RunPRReviewGateBatchPlan while locked: %v", runErr)
+		}
+		if len(plans) != 0 {
+			t.Fatalf("expected 0 plans while locked, got %#v", plans)
+		}
+		if !strings.Contains(stdout.String(), "another run is already in progress") {
+			t.Fatalf("expected busy status line, got %q", stdout.String())
+		}
+
+		// DryRun bypasses the run lock so read-only checks do not conflict with live runs.
+		dryCalled := false
+		var dryOut bytes.Buffer
+		if _, dryErr := RunPRReviewGateBatchPlan(context.Background(), PRReviewGateOptions{
+			ReviewsPath: reviewsPath,
+			RepoDir:     dir,
+			StateDir:    DefaultStateDir,
+			RepoOwner:   "owner",
+			DryRun:      true,
+			GitHubFactory: func(context.Context) (PRReviewGitHubClient, error) {
+				dryCalled = true
+				return &fakePRReviewGH{}, nil
+			},
+			CmdArgs: []string{"agentapi", "new-conversation", "--", "Prompt"},
+			Stdout:  &dryOut,
+		}); dryErr != nil {
+			t.Fatalf("RunPRReviewGateBatchPlan DryRun while locked: %v", dryErr)
+		}
+		if !dryCalled {
+			t.Fatal("expected DryRun RunPRReviewGateBatchPlan to proceed while run lock is held")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithRoleRunLock: %v", err)
+	}
+}
+

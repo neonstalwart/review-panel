@@ -115,6 +115,8 @@ func runGateCmd(ctx context.Context, args []string) error {
 		MaxOpenAgentPRs: maxOpen,
 		BranchPrefix:    branchPrefix,
 		Labels:          configuredLabels(),
+		RepoDir:         repoDir,
+		StateDir:        stateDir,
 		RepoOwner:       owner,
 		RepoName:        repo,
 		AllowedAuthors:  ctl.ParseAllowedAuthorsEnv(os.Getenv("ALLOWED_AUTHORS")),
