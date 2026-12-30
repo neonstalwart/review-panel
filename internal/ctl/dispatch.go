@@ -196,7 +196,9 @@ func NewRoleDispatcher(handlers map[string]RoleHandler) (*RoleDispatcher, error)
 // Dispatch validates req.Target.Role, fails closed if req.RepoDir is empty,
 // normalizes req.StateDir, checks the repository fleet pause state unconditionally,
 // and invokes the registered role handler.
-// Non-blocking per-role run locking across handlers is tracked separately in #75.
+// Non-blocking per-role run locking is enforced by the CLI role handlers (via
+// runWithCLIRoleLock / WithRoleRunLock) and inside the internal/ctl handlers
+// when LockHeld is false.
 func (d *RoleDispatcher) Dispatch(ctx context.Context, req DispatchRequest) error {
 	if d == nil {
 		return errors.New("role dispatcher is nil")
