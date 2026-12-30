@@ -159,6 +159,32 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		t.Fatalf("expected reviewer sidecar prompt to delegate fast-mode model selection to shared/orchestrator.md:\n%s", revStr)
 	}
 
+	// Without ReviewerSkillPath, reviewer prompt delegates to the centralized pr-reviewer plugin skill.
+	savedReviewerSkillPath := proj.ReviewerSkillPath
+	proj.ReviewerSkillPath = ""
+	revFallbackBytes, err := RenderSidecarJSON(proj, RolePRReviewer, revBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revFallbackCfg sidecarConfig
+	if err := json.Unmarshal(revFallbackBytes, &revFallbackCfg); err != nil {
+		t.Fatalf("invalid reviewer fallback JSON: %v", err)
+	}
+	revFallbackPrompt := revFallbackCfg.Args[len(revFallbackCfg.Args)-1]
+	for _, want := range []string{
+		"Run the centralized `pr-reviewer` plugin skill",
+		"1. Follow the `pr-reviewer` skill end to end",
+		"STATE_DIR=" + proj.StateDir,
+		"REVIEWER_MARKER_PREFIX=" + proj.ReviewerMarkerPrefix,
+		"AGENT_MARKER=" + `"` + proj.AgentMarker + `"`,
+		"LABELS={review_in_progress=" + proj.Labels.ReviewInProgress + ", needs_human=" + proj.Labels.NeedsHuman + ", needs_human_review=" + proj.Labels.NeedsHumanReview + "}",
+	} {
+		if !strings.Contains(revFallbackPrompt, want) {
+			t.Fatalf("expected centralized pr-reviewer prompt to contain %q when ReviewerSkillPath is empty: %q", want, revFallbackPrompt)
+		}
+	}
+	proj.ReviewerSkillPath = savedReviewerSkillPath
+
 	// Auto mode includes pr-review-submit and pr-review-merge, but omits deprecated pr-review-publish.
 	proj.PRReviewMode = "auto"
 	revAutoBytes, err := RenderSidecarJSON(proj, RolePRReviewer, "/sidecars/demo-pr-reviewer/autoworker")

@@ -218,8 +218,8 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "Run the `%s` skill (`%s/%s`) in `%s` with `CRON_TZ=%s`, `REVIEW_PANEL_CTL_BIN=%s`.\n\n", skillDesc, p.RepoDir, p.ReviewerSkillPath, p.RepoDir, p.CronTZ, binDest)
 		fmt.Fprintf(&b, "1. Read and follow `%s/%s` end to end using only `%s` (read-only) and `%s %s` for all state/worktree/review/lifecycle mutations.", p.RepoDir, p.ReviewerSkillPath, p.GHBin, binDest, allowedCmds)
 	} else {
-		fmt.Fprintf(&b, "Execute the `%s` read-only PR review in `%s` with `CRON_TZ=%s`, `REVIEW_PANEL_CTL_BIN=%s`.\n\n", p.Name, p.RepoDir, p.CronTZ, binDest)
-		fmt.Fprintf(&b, "1. Use only `%s` (read-only) and `%s %s` for all state/worktree/review/lifecycle mutations.", p.GHBin, binDest, allowedCmds)
+		fmt.Fprintf(&b, "Run the centralized `pr-reviewer` plugin skill in `%s` with `CRON_TZ=%s`, `REVIEW_PANEL_CTL_BIN=%s`, `STATE_DIR=%s`, `REVIEWER_MARKER_PREFIX=%s`, `AGENT_MARKER=%q`, `LABELS={review_in_progress=%s, needs_human=%s, needs_human_review=%s}`.\n\n", p.RepoDir, p.CronTZ, binDest, p.StateDir, p.ReviewerMarkerPrefix, p.AgentMarker, p.Labels.ReviewInProgress, p.Labels.NeedsHuman, p.Labels.NeedsHumanReview)
+		fmt.Fprintf(&b, "1. Follow the `pr-reviewer` skill end to end using only `%s` (read-only) and `%s %s` for all state/worktree/review/lifecycle mutations.", p.GHBin, binDest, allowedCmds)
 	}
 	switch p.PRReviewMode {
 	case "auto":

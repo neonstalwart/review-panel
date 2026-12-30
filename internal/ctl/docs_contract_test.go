@@ -67,7 +67,13 @@ func TestPluginManifestFrontmatterFencesAndLinks(t *testing.T) {
 	}
 
 	fmRE := regexp.MustCompile(`(?s)^---\n(.*?)\n---\n`)
-	for _, skill := range []string{"skills/code-review/SKILL.md", "skills/doc-review/SKILL.md"} {
+	for _, skill := range []string{
+		"skills/code-review/SKILL.md",
+		"skills/doc-review/SKILL.md",
+		"skills/fleet/SKILL.md",
+		"skills/issue-worker/SKILL.md",
+		"skills/pr-reviewer/SKILL.md",
+	} {
 		txt := readRepoFile(t, skill)
 		m := fmRE.FindStringSubmatch(txt)
 		if len(m) < 2 {
@@ -105,7 +111,7 @@ func TestPluginManifestFrontmatterFencesAndLinks(t *testing.T) {
 	for _, single := range []string{"README.md", "AGENTS.md"} {
 		mdFiles = append(mdFiles, filepath.Join(root, single))
 	}
-	for _, dir := range []string{"docs", "skills", "shared"} {
+	for _, dir := range []string{"docs", "skills", "shared", ".agents/skills"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".md") {
 				mdFiles = append(mdFiles, p)
@@ -241,10 +247,10 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		}
 	}
 
-	reviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
+	reviewerSkill := readRepoFile(t, "skills/pr-reviewer/SKILL.md")
 	for _, tok := range []string{"ambiguous", "stale", "downgrade", "zero unresolved findings", "gh pr view <N> --json state,headRefOid,author"} {
 		if !strings.Contains(strings.ToLower(reviewerSkill), strings.ToLower(tok)) {
-			t.Errorf("review-panel-pr-reviewer SKILL.md missing direct-publish guard %q", tok)
+			t.Errorf("skills/pr-reviewer/SKILL.md missing direct-publish guard %q", tok)
 		}
 	}
 	for _, tok := range []string{
@@ -265,7 +271,7 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 		"deploy-main",
 	} {
 		if !strings.Contains(reviewerSkill, tok) {
-			t.Errorf("review-panel-pr-reviewer/SKILL.md missing %q", tok)
+			t.Errorf("skills/pr-reviewer/SKILL.md missing %q", tok)
 		}
 	}
 	if !strings.Contains(readRepoFile(t, "AGENTS.md"), "review-panel-ctl deploy-main") {
@@ -273,11 +279,53 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 	}
 	for _, banned := range []string{"conversation-lifecycle.py", "--replace-draft", "#discussion_r", "Never trigger `❓` clarification pauses"} {
 		if strings.Contains(reviewerSkill, banned) {
-			t.Errorf("review-panel-pr-reviewer/SKILL.md still references %q", banned)
+			t.Errorf("skills/pr-reviewer/SKILL.md still references %q", banned)
+		}
+	}
+	localReviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
+	for _, tok := range []string{
+		"skills/pr-reviewer/SKILL.md",
+		"~/.gemini/config/plugins/review-panel/skills/pr-reviewer/SKILL.md",
+		".review-panel/review-worktrees/pr-<N>",
+		"~/.gemini/config/sidecars/review-panel-pr-reviewer/review-panel-ctl",
+	} {
+		if !strings.Contains(localReviewerSkill, tok) {
+			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md missing %q", tok)
 		}
 	}
 	if !strings.Contains(art, "https://github.com/<owner>/<repo>/blob/<headRefOid>/<path>#L<start>-L<end>") {
 		t.Errorf("antigravity-artifact.md missing commit blob link template")
+	}
+
+	fleetSkill := readRepoFile(t, "skills/fleet/SKILL.md")
+	for _, tok := range []string{
+		"fleet status",
+		"fleet broadcast",
+		"fleet pause",
+		"fleet resume",
+		"--project",
+		"--repo",
+		"--group",
+		"--dry-run",
+		"--until",
+		"~/.gemini/config/plugins/review-panel/bin/review-panel-ctl",
+		"~/.gemini/config/sidecars/<project>-<role>/review-panel-ctl",
+	} {
+		if !strings.Contains(fleetSkill, tok) {
+			t.Errorf("skills/fleet/SKILL.md missing %q", tok)
+		}
+	}
+
+	centralWorkerSkill := readRepoFile(t, "skills/issue-worker/SKILL.md")
+	for _, tok := range []string{
+		"../../shared/issue-worker.md",
+		"../../shared/conversation-lifecycle.md",
+		"issue-worker.md",
+		"--origin manual",
+	} {
+		if !strings.Contains(centralWorkerSkill, tok) {
+			t.Errorf("skills/issue-worker/SKILL.md missing %q", tok)
+		}
 	}
 
 	sharedWorker := readRepoFile(t, "shared/issue-worker.md")
@@ -301,6 +349,8 @@ func TestLifecycleDocAndSkillContracts(t *testing.T) {
 
 	workerSkill := readRepoFile(t, ".agents/skills/review-panel-issue-worker/SKILL.md")
 	for _, tok := range []string{
+		"skills/issue-worker/SKILL.md",
+		"~/.gemini/config/plugins/review-panel/skills/issue-worker/SKILL.md",
 		"shared/issue-worker.md",
 		"~/.gemini/config/sidecars/review-panel-issue-worker/issue-worker.md",
 		"./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...",
@@ -352,7 +402,7 @@ func TestVerdictTaxonomyContract(t *testing.T) {
 			t.Errorf("shared/surfaces/github-pr.md missing %q", tok)
 		}
 	}
-	reviewerSkill := readRepoFile(t, ".agents/skills/review-panel-pr-reviewer/SKILL.md")
+	reviewerSkill := readRepoFile(t, "skills/pr-reviewer/SKILL.md")
 	for _, tok := range []string{
 		"### Verdict Selection Criteria",
 		"`request-changes` (`REQUEST_CHANGES`):",
@@ -364,7 +414,7 @@ func TestVerdictTaxonomyContract(t *testing.T) {
 		"true semantic verdict",
 	} {
 		if !strings.Contains(reviewerSkill, tok) {
-			t.Errorf(".agents/skills/review-panel-pr-reviewer/SKILL.md missing %q", tok)
+			t.Errorf("skills/pr-reviewer/SKILL.md missing %q", tok)
 		}
 	}
 }

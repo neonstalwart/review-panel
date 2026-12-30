@@ -122,7 +122,10 @@ review-panel/
 │       └── github-pr.md
 └── skills/
     ├── code-review/SKILL.md           # Code review skill entrypoint
-    └── doc-review/SKILL.md            # Doc review skill entrypoint
+    ├── doc-review/SKILL.md            # Doc review skill entrypoint
+    ├── fleet/SKILL.md                 # Multi-project fleet management skill
+    ├── issue-worker/SKILL.md          # Centralized autonomous issue worker skill
+    └── pr-reviewer/SKILL.md           # Centralized read-only PR reviewer skill
 ```
 
 ---
