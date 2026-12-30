@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const minLockBusyRetry = 100 * time.Millisecond
+
 // DebounceKey identifies an isolated debounce lane for a (project, role) pair.
 type DebounceKey struct {
 	Project string
@@ -17,7 +19,7 @@ type DebounceKey struct {
 // DispatchFunc executes a single coalesced invocation for key.
 // Returning ErrLockBusy (directly or wrapped) signals that another process
 // currently holds the role's run lock and causes the debouncer to schedule one
-// follow-up run after the debounce window.
+// follow-up run after at least minLockBusyRetry (or Window when larger).
 type DispatchFunc func(ctx context.Context, key DebounceKey) error
 
 // DebounceTimer represents a stoppable timer used by Debouncer.
@@ -25,13 +27,18 @@ type DebounceTimer interface {
 	Stop() bool
 }
 
-// DebounceClock creates timers for Debouncer.
+// DebounceClock creates timers and provides the current time for Debouncer.
 // Implementations must not invoke f synchronously inside AfterFunc (matching time.AfterFunc).
 type DebounceClock interface {
+	Now() time.Time
 	AfterFunc(d time.Duration, f func()) DebounceTimer
 }
 
 type realDebounceClock struct{}
+
+func (realDebounceClock) Now() time.Time {
+	return time.Now()
+}
 
 func (realDebounceClock) AfterFunc(d time.Duration, f func()) DebounceTimer {
 	return time.AfterFunc(d, f)
@@ -40,8 +47,13 @@ func (realDebounceClock) AfterFunc(d time.Duration, f func()) DebounceTimer {
 // DebouncerConfig configures a coalescing Debouncer.
 type DebouncerConfig struct {
 	// Window is the debounce interval used to coalesce rapid triggers and space
-	// follow-up runs. Must be >= 0.
+	// follow-up runs. Must be >= 0. When 0, ErrLockBusy retries are still
+	// floored at minLockBusyRetry (100ms) to prevent tight spin loops.
 	Window time.Duration
+
+	// MaxWait optionally caps how long sustained triggers within a burst can
+	// defer dispatch for a key. Zero disables the cap. Must be >= 0.
+	MaxWait time.Duration
 
 	// Dispatch is called once per coalesced trigger batch for a key. Required.
 	Dispatch DispatchFunc
@@ -49,16 +61,25 @@ type DebouncerConfig struct {
 	// OnError optionally receives non-ErrLockBusy errors returned by Dispatch.
 	OnError func(DebounceKey, error)
 
-	// Clock optionally overrides timer creation for deterministic tests.
-	// Defaults to the standard time package when nil.
+	// Clock optionally overrides timer creation and time lookup for
+	// deterministic tests. Defaults to the standard time package when nil.
 	Clock DebounceClock
 }
 
 type debounceLane struct {
-	timer    DebounceTimer
-	timerGen uint64
-	running  bool
-	dirty    bool
+	timer        DebounceTimer
+	timerGen     uint64
+	firstTrigger time.Time
+	running      bool
+	dirty        bool
+}
+
+func (l *debounceLane) stopTimer() {
+	l.timerGen++
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
 }
 
 // Debouncer coalesces bursty triggers per (project, role) key into single
@@ -68,14 +89,16 @@ type Debouncer struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	window   time.Duration
+	maxWait  time.Duration
 	dispatch DispatchFunc
 	onError  func(DebounceKey, error)
 	clock    DebounceClock
 
 	mu      sync.Mutex
 	closed  bool
+	active  int
+	idle    *sync.Cond
 	lanes   map[DebounceKey]*debounceLane
-	wg      sync.WaitGroup
 	stopCtx func() bool
 }
 
@@ -88,6 +111,9 @@ func NewDebouncer(ctx context.Context, cfg DebouncerConfig) (*Debouncer, error) 
 	}
 	if cfg.Window < 0 {
 		return nil, fmt.Errorf("debouncer window must be >= 0, got %s", cfg.Window)
+	}
+	if cfg.MaxWait < 0 {
+		return nil, fmt.Errorf("debouncer max wait must be >= 0, got %s", cfg.MaxWait)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -102,11 +128,13 @@ func NewDebouncer(ctx context.Context, cfg DebouncerConfig) (*Debouncer, error) 
 		ctx:      childCtx,
 		cancel:   cancel,
 		window:   cfg.Window,
+		maxWait:  cfg.MaxWait,
 		dispatch: cfg.Dispatch,
 		onError:  cfg.OnError,
 		clock:    clock,
 		lanes:    make(map[DebounceKey]*debounceLane),
 	}
+	d.idle = sync.NewCond(&d.mu)
 	d.stopCtx = context.AfterFunc(childCtx, d.shutdown)
 	return d, nil
 }
@@ -114,9 +142,9 @@ func NewDebouncer(ctx context.Context, cfg DebouncerConfig) (*Debouncer, error) 
 // Trigger records a trigger for key.
 //
 // If no invocation is active for key, Trigger arms (or resets) a debounce timer
-// for the configured window. If an invocation is already running for key,
-// Trigger sets the lane's dirty flag so one follow-up run is scheduled after
-// the active invocation completes.
+// for the configured window (bounded by MaxWait when set). If an invocation is
+// already running for key, Trigger sets the lane's dirty flag so one follow-up
+// run is scheduled after the active invocation completes.
 //
 // Returns false if the debouncer has been closed or its context is canceled.
 func (d *Debouncer) Trigger(key DebounceKey) bool {
@@ -138,7 +166,7 @@ func (d *Debouncer) Trigger(key DebounceKey) bool {
 		return true
 	}
 
-	d.armTimerLocked(key, lane)
+	d.armTimerLocked(key, lane, d.window)
 	return true
 }
 
@@ -150,27 +178,45 @@ func (d *Debouncer) Close() {
 		d.stopCtx()
 	}
 	d.shutdown()
-	d.wg.Wait()
+	d.waitIdle()
 }
 
-// Wait blocks until all in-flight invocations have completed.
+// Wait blocks until all currently in-flight invocations have completed.
+// It is safe to call concurrently with Trigger, active timers, and Close.
 // If the debouncer's context has already been canceled, Wait also ensures
 // pending timers are stopped before returning.
 func (d *Debouncer) Wait() {
 	if d.ctx.Err() != nil {
 		d.shutdown()
 	}
-	d.wg.Wait()
+	d.waitIdle()
 }
 
-func (d *Debouncer) armTimerLocked(key DebounceKey, lane *debounceLane) {
-	if lane.timer != nil {
-		lane.timer.Stop()
-		lane.timer = nil
+func (d *Debouncer) waitIdle() {
+	d.mu.Lock()
+	for d.active > 0 {
+		d.idle.Wait()
 	}
-	lane.timerGen++
+	d.mu.Unlock()
+}
+
+func (d *Debouncer) armTimerLocked(key DebounceKey, lane *debounceLane, delay time.Duration) {
+	lane.stopTimer()
+	if d.maxWait > 0 {
+		now := d.clock.Now()
+		if lane.firstTrigger.IsZero() {
+			lane.firstTrigger = now
+		}
+		remaining := d.maxWait - now.Sub(lane.firstTrigger)
+		if remaining < 0 {
+			remaining = 0
+		}
+		if remaining < delay {
+			delay = remaining
+		}
+	}
 	gen := lane.timerGen
-	lane.timer = d.clock.AfterFunc(d.window, func() {
+	lane.timer = d.clock.AfterFunc(delay, func() {
 		d.fire(key, gen)
 	})
 }
@@ -178,13 +224,7 @@ func (d *Debouncer) armTimerLocked(key DebounceKey, lane *debounceLane) {
 func (d *Debouncer) fire(key DebounceKey, gen uint64) {
 	d.mu.Lock()
 	if d.closed || d.ctx.Err() != nil {
-		if lane, ok := d.lanes[key]; ok && !lane.running {
-			if lane.timer != nil {
-				lane.timer.Stop()
-				lane.timer = nil
-			}
-			delete(d.lanes, key)
-		}
+		d.shutdownLocked()
 		d.mu.Unlock()
 		return
 	}
@@ -196,17 +236,16 @@ func (d *Debouncer) fire(key DebounceKey, gen uint64) {
 	}
 
 	lane.timer = nil
+	lane.firstTrigger = time.Time{}
 	lane.running = true
 	lane.dirty = false
-	d.wg.Add(1)
+	d.active++
 	d.mu.Unlock()
 
 	go d.runLane(key)
 }
 
 func (d *Debouncer) runLane(key DebounceKey) {
-	defer d.wg.Done()
-
 	err := d.dispatch(d.ctx, key)
 	lockBusy := errors.Is(err, ErrLockBusy)
 	if err != nil && !lockBusy && d.onError != nil {
@@ -216,6 +255,11 @@ func (d *Debouncer) runLane(key DebounceKey) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	d.active--
+	if d.active == 0 {
+		d.idle.Broadcast()
+	}
+
 	lane, ok := d.lanes[key]
 	if !ok {
 		return
@@ -224,17 +268,17 @@ func (d *Debouncer) runLane(key DebounceKey) {
 
 	if d.closed || d.ctx.Err() != nil {
 		lane.dirty = false
-		if lane.timer != nil {
-			lane.timer.Stop()
-			lane.timer = nil
-		}
 		delete(d.lanes, key)
 		return
 	}
 
 	if lane.dirty || lockBusy {
 		lane.dirty = false
-		d.armTimerLocked(key, lane)
+		delay := d.window
+		if lockBusy && delay < minLockBusyRetry {
+			delay = minLockBusyRetry
+		}
+		d.armTimerLocked(key, lane, delay)
 		return
 	}
 
@@ -244,15 +288,15 @@ func (d *Debouncer) runLane(key DebounceKey) {
 func (d *Debouncer) shutdown() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.shutdownLocked()
+}
 
+func (d *Debouncer) shutdownLocked() {
 	d.closed = true
 	for key, lane := range d.lanes {
 		lane.dirty = false
-		lane.timerGen++
-		if lane.timer != nil {
-			lane.timer.Stop()
-			lane.timer = nil
-		}
+		lane.firstTrigger = time.Time{}
+		lane.stopTimer()
 		if !lane.running {
 			delete(d.lanes, key)
 		}
