@@ -70,7 +70,7 @@ Create these repository labels once if they do not exist yet:
    test ! -e {{STATE_DIR}}/worktrees/issue-<N>
    {{GH_BIN}} pr list --state open --head {{BRANCH_PREFIX}}issue-<N> --json number,url
    ```
-   If a local/remote `{{BRANCH_PREFIX}}issue-<N>` branch, worktree, or open PR already exists, **stop**, write a concise comment to a scratch file noting the existing branch/worktree/PR, post it via `{{GH_BIN}} issue comment <N> --body-file <scratch-path>`, and do not overwrite or duplicate it.
+   If a local/remote `{{BRANCH_PREFIX}}issue-<N>` branch, worktree, or open PR already exists, **stop**, write a concise comment to a scratch file noting the existing branch/worktree/PR, post it via `{{GH_BIN}} issue comment <N> --body-file <scratch-path>`, do not overwrite or duplicate it, and (for scheduled/automated sidecar runs) call `{{CTL_BIN}} lifecycle --state done --origin auto` as a standalone final tool call.
 2. Claim the issue:
    ```bash
    {{GH_BIN}} issue edit <N> --add-label "{{LABEL_IN_PROGRESS}}"
@@ -164,7 +164,7 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
      {{GH_BIN}} issue edit <N> --add-label "{{LABEL_NEEDS_HUMAN}}"
      ```
   4. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force {{STATE_DIR}}/worktrees/issue-<N>` and `git branch -D {{BRANCH_PREFIX}}issue-<N>`); otherwise leave the worktree intact and note the branch in your comment.
-  5. For scheduled/automated sidecar runs, mark the conversation `done` (`✅`) as a standalone final tool call so the periodic archive sweep (`gate` / `pr-watch poll` / `pr-review-gate`) cleans it up once idle (omit `--origin auto` or pass `--origin manual` for interactive `/goal` runs). The `needs-human` sidecar tracks its own conversation while the issue carries `{{LABEL_NEEDS_HUMAN}}`, and once `{{LABEL_APPROVED}}` is re-added the next `gate` tick starts a fresh worker conversation:
+  5. For scheduled/automated sidecar runs, mark the conversation `done` (`✅`) as a standalone final tool call when the `needs-human` sidecar is enabled (`roles.needs_human.enabled: true`) so the periodic archive sweep (`gate` / `pr-watch poll` / `pr-review-gate`) cleans it up once idle; otherwise use `--state waiting` (`💤`) so the handoff stays surfaced in the sidebar (omit `--origin auto` or pass `--origin manual` for interactive `/goal` runs). When `needs-human` is enabled it tracks its own conversation while the issue carries `{{LABEL_NEEDS_HUMAN}}`, and once `{{LABEL_APPROVED}}` is re-added the next `gate` tick starts a fresh worker conversation:
      ```bash
      {{CTL_BIN}} lifecycle --state done --origin auto
      ```
