@@ -2,6 +2,7 @@ package ctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -20,14 +21,20 @@ type ParkedAuditGitHubClient interface {
 	ListBlockedBy(ctx context.Context, issueNum int) ([]Issue, error)
 }
 
+// ParkedAuditBlocker is the compact representation of a native GitHub blocked_by issue.
+type ParkedAuditBlocker struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
 // ParkedAuditSummary summarizes open unapproved issues scanned by parked-audit-scan.
 type ParkedAuditSummary struct {
-	Candidates     []Issue           `json:"candidates"`
-	NewlyUnblocked []int             `json:"newly_unblocked,omitempty"`
-	Parked         []int             `json:"parked,omitempty"`
-	StaleSpecReady []int             `json:"stale_spec_ready,omitempty"`
-	BlockedBy      map[int][]Issue   `json:"blocked_by,omitempty"`
-	Warnings       []string          `json:"warnings,omitempty"`
+	Candidates     []Issue                      `json:"candidates"`
+	NewlyUnblocked []int                        `json:"newly_unblocked,omitempty"`
+	Parked         []int                        `json:"parked,omitempty"`
+	StaleSpecReady []int                        `json:"stale_spec_ready,omitempty"`
+	BlockedBy      map[int][]ParkedAuditBlocker `json:"blocked_by,omitempty"`
+	Warnings       []string                     `json:"warnings,omitempty"`
 }
 
 // IsParkedIssue reports whether issue is explicitly parked via the configured
@@ -66,8 +73,9 @@ func FilterParkedAuditCandidates(issues []Issue, labels LabelsConfig) []Issue {
 // ScanParkedAuditCandidates performs a strictly read-only scan of open issues
 // lacking labels.Approved and labels.PRReady, checking native blocked_by
 // dependencies with bounded concurrency and classifying newly unblocked,
-// parked, and stale unblocked spec-ready candidates. Individual blocked_by
-// errors are recorded in Warnings rather than aborting the scan.
+// parked, and stale unblocked spec-ready candidates. Individual non-fatal
+// blocked_by errors are recorded in Warnings; context cancellation/deadlines
+// and global GitHub 401/403 auth/rate-limit errors are returned as fatal.
 func ScanParkedAuditCandidates(ctx context.Context, gh ParkedAuditGitHubClient, labels LabelsConfig, staleDays int, now time.Time) (*ParkedAuditSummary, error) {
 	lbls := labels.WithDefaults()
 	if staleDays <= 0 {
@@ -86,6 +94,12 @@ func ScanParkedAuditCandidates(ctx context.Context, gh ParkedAuditGitHubClient, 
 	}
 
 	candidates := FilterParkedAuditCandidates(issues, lbls)
+	// Strip issue bodies from scan output to keep token usage tight and narrow
+	// the untrusted-input surface; the audit agent fetches bodies selectively.
+	for i := range candidates {
+		candidates[i].Body = ""
+		candidates[i].PullRequest = nil
+	}
 	summary := &ParkedAuditSummary{
 		Candidates: candidates,
 	}
@@ -126,15 +140,18 @@ func ScanParkedAuditCandidates(ctx context.Context, gh ParkedAuditGitHubClient, 
 		res := results[i]
 		hasOpenBlocker := false
 		if res.err != nil {
+			if errors.Is(res.err, context.Canceled) || errors.Is(res.err, context.DeadlineExceeded) || IsGlobalGitHubAuthError(res.err) {
+				return nil, fmt.Errorf("check blocked_by for #%d: %w", issue.Number, res.err)
+			}
 			summary.Warnings = append(summary.Warnings, fmt.Sprintf("blocked_by lookup failed for #%d: %v", issue.Number, res.err))
 		} else {
 			if len(res.blockers) > 0 {
 				if summary.BlockedBy == nil {
-					summary.BlockedBy = make(map[int][]Issue)
+					summary.BlockedBy = make(map[int][]ParkedAuditBlocker)
 				}
-				compact := make([]Issue, 0, len(res.blockers))
+				compact := make([]ParkedAuditBlocker, 0, len(res.blockers))
 				for _, b := range res.blockers {
-					compact = append(compact, Issue{Number: b.Number, State: b.State})
+					compact = append(compact, ParkedAuditBlocker{Number: b.Number, State: b.State})
 					if strings.EqualFold(strings.TrimSpace(b.State), "open") {
 						hasOpenBlocker = true
 					}
@@ -185,7 +202,6 @@ func InjectParkedAuditTitle(args []string, now time.Time) []string {
 type ParkedAuditGateOptions struct {
 	SkipScan      bool
 	DryRun        bool
-	StaleDays     int
 	Labels        LabelsConfig
 	RepoDir       string
 	StateDir      string
