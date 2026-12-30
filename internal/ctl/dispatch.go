@@ -12,6 +12,8 @@ import (
 )
 
 // DispatchTarget identifies a project and role to dispatch to its idempotent handler.
+// Project is reserved for future multi-project routing; RoleDispatcher currently
+// routes by Role only.
 type DispatchTarget struct {
 	Project string
 	Role    string
@@ -125,6 +127,10 @@ func RoleHandlerCommand(p *ResolvedProject, role, binDest string) ([]string, err
 // LaunchFunc executes a planned command (such as `agentapi new-conversation`) in repoDir.
 // Single-shot CLI callers may supply an exec-replacing launcher, while long-lived
 // event sources default to subprocess execution via RunSubprocess.
+// Note: cmd/review-panel-ctl handlers rely on process-global env vars, os.Chdir,
+// and a single sibling config.env, so long-lived or multi-project adapters must
+// dispatch across process boundaries via SidecarBinaryPath + RoleHandlerCommand
+// rather than reusing newCLIRoleDispatcher() in-process.
 type LaunchFunc func(ctx context.Context, repoDir string, args []string, stdout, stderr io.Writer) error
 
 // RunSubprocess executes args[0] args[1:]... as a child process in repoDir.
@@ -187,8 +193,10 @@ func NewRoleDispatcher(handlers map[string]RoleHandler) (*RoleDispatcher, error)
 	}, nil
 }
 
-// Dispatch validates req.Target.Role, checks the repository fleet pause state
-// when RepoDir and StateDir are provided, and invokes the registered role handler.
+// Dispatch validates req.Target.Role, fails closed if req.RepoDir is empty,
+// normalizes req.StateDir, checks the repository fleet pause state unconditionally,
+// and invokes the registered role handler.
+// Non-blocking per-role run locking across handlers is tracked separately in #75.
 func (d *RoleDispatcher) Dispatch(ctx context.Context, req DispatchRequest) error {
 	if d == nil {
 		return errors.New("role dispatcher is nil")
@@ -200,6 +208,16 @@ func (d *RoleDispatcher) Dispatch(ctx context.Context, req DispatchRequest) erro
 	if !ok {
 		return fmt.Errorf("no handler registered for role %q", req.Target.Role)
 	}
+	repoDir := strings.TrimSpace(req.RepoDir)
+	if repoDir == "" {
+		return errors.New("repo directory is required")
+	}
+	stateDir, err := NormalizeStateDirName(req.StateDir, DefaultStateDir)
+	if err != nil {
+		return err
+	}
+	req.RepoDir = repoDir
+	req.StateDir = stateDir
 	if req.Stdout == nil {
 		req.Stdout = io.Discard
 	}
@@ -209,20 +227,18 @@ func (d *RoleDispatcher) Dispatch(ctx context.Context, req DispatchRequest) erro
 	if req.Launch == nil {
 		req.Launch = RunSubprocess
 	}
-	if strings.TrimSpace(req.RepoDir) != "" && strings.TrimSpace(req.StateDir) != "" {
-		pausePath, err := PausePath(req.RepoDir, req.StateDir)
-		if err != nil {
-			return err
-		}
-		nowFn := d.now
-		if nowFn == nil {
-			nowFn = time.Now
-		}
-		if paused, err := CheckPauseNotice(pausePath, RoleLogPrefix(req.Target.Role), nowFn(), req.Stdout); err != nil {
-			return err
-		} else if paused {
-			return nil
-		}
+	pausePath, err := PausePath(req.RepoDir, req.StateDir)
+	if err != nil {
+		return err
+	}
+	nowFn := d.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if paused, err := CheckPauseNotice(pausePath, RoleLogPrefix(req.Target.Role), nowFn(), req.Stdout); err != nil {
+		return err
+	} else if paused {
+		return nil
 	}
 	return handler(ctx, req)
 }

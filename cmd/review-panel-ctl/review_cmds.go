@@ -154,7 +154,7 @@ func handlePRReviewerDispatch(ctx context.Context, req ctl.DispatchRequest) erro
 		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
 		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
-		warnMissingLSEnv("pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
+		warnMissingLSEnv(req.Stderr, "pr-review-gate", lsAddr, csrfToken, "conversation liveness inspection and merge/close archiving")
 
 		gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

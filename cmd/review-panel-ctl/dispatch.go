@@ -25,6 +25,11 @@ func execCommandLaunch(_ context.Context, _ string, args []string, _, _ io.Write
 	return execCommand(args)
 }
 
+// newCLIRoleDispatcher wires the single-shot CLI role handlers through
+// RoleDispatcher as the shared seam for pre-handler guards (including future
+// per-role run locking tracked in #75). Long-lived or multi-project adapters
+// should spawn sidecar binaries via SidecarBinaryPath + RoleHandlerCommand
+// rather than calling this in-process.
 func newCLIRoleDispatcher() (*ctl.RoleDispatcher, error) {
 	return ctl.NewRoleDispatcher(map[string]ctl.RoleHandler{
 		ctl.RoleIssueWorker: handleIssueWorkerDispatch,
