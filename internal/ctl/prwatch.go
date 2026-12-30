@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -184,6 +183,7 @@ type PollOptions struct {
 	VerifyCmd             string
 	GHBin                 string
 	DryRun                bool
+	LockHeld              bool
 	AllowedAuthors        []string
 	GitHubFactory   func(context.Context) (PRWatchGitHubClient, error)
 	CheckQuota      func(context.Context) (*QuotaResult, error)
@@ -209,28 +209,18 @@ func PollWatches(ctx context.Context, opts PollOptions) error {
 		return err
 	}
 
-	if opts.DryRun {
-		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
-	}
-
-	lockDir := ""
-	if watchesPath := strings.TrimSpace(opts.WatchesPath); watchesPath != "" {
-		lockDir = filepath.Dir(watchesPath)
-	} else if repoDir := strings.TrimSpace(opts.RepoDir); repoDir != "" {
-		lockDir = filepath.Join(repoDir, stateDir)
-	}
-	if lockDir == "" {
-		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
-	}
-
-	err = WithRoleRunLock(lockDir, RolePRWatcher, func() error {
-		return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
-	})
-	if errors.Is(err, ErrLockBusy) {
-		fmt.Fprintln(stdout, "pr-watch: another poll is already running; skipping.")
-		return nil
-	}
-	return err
+	return withOptionalRoleRunLock(
+		RolePRWatcher,
+		opts.WatchesPath,
+		opts.RepoDir,
+		stateDir,
+		opts.DryRun || opts.LockHeld,
+		"pr-watch: another poll is already running; skipping.",
+		stdout,
+		func() error {
+			return pollWatchesUnlocked(ctx, opts, stateDir, stdout, stderr)
+		},
+	)
 }
 
 func pollWatchesUnlocked(ctx context.Context, opts PollOptions, stateDir string, stdout, stderr io.Writer) (retErr error) {

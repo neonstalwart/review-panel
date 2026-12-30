@@ -89,6 +89,7 @@ type NeedsHumanPollOptions struct {
 	Cooldown           time.Duration
 	MaxLaunchesPerPoll int
 	DryRun             bool
+	LockHeld           bool
 	Now                func() time.Time
 	GitHubFactory      func(context.Context) (NeedsHumanGitHubClient, error)
 	CheckQuota         func(context.Context) (*QuotaResult, error)
@@ -175,23 +176,24 @@ func PollNeedsHuman(ctx context.Context, opts NeedsHumanPollOptions) error {
 	if err != nil {
 		return err
 	}
-	statePath := strings.TrimSpace(opts.StatePath)
+	rawStatePath := strings.TrimSpace(opts.StatePath)
+	statePath := rawStatePath
 	if statePath == "" {
 		statePath = filepath.Join(opts.RepoDir, stateDir, "needs-human.json")
 	}
 
-	if opts.DryRun {
-		return pollNeedsHumanUnlocked(ctx, opts, statePath, stdout, stderr)
-	}
-
-	err = WithRoleRunLock(filepath.Dir(statePath), RoleNeedsHuman, func() error {
-		return pollNeedsHumanUnlocked(ctx, opts, statePath, stdout, stderr)
-	})
-	if errors.Is(err, ErrLockBusy) {
-		fmt.Fprintln(stdout, "needs-human: another poll is already running; skipping.")
-		return nil
-	}
-	return err
+	return withOptionalRoleRunLock(
+		RoleNeedsHuman,
+		rawStatePath,
+		opts.RepoDir,
+		stateDir,
+		opts.DryRun || opts.LockHeld,
+		"needs-human: another poll is already running; skipping.",
+		stdout,
+		func() error {
+			return pollNeedsHumanUnlocked(ctx, opts, statePath, stdout, stderr)
+		},
+	)
 }
 
 func pollNeedsHumanUnlocked(ctx context.Context, opts NeedsHumanPollOptions, statePath string, stdout, stderr io.Writer) (retErr error) {

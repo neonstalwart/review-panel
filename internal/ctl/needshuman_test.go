@@ -435,10 +435,33 @@ func TestPollNeedsHumanActiveRecoveryCapLockAndErrors(t *testing.T) {
 		},
 		Stdout: &out,
 	})
+	if err != nil || !strings.Contains(out.String(), "another poll is already running") {
+		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		_ = lf.Close()
+		t.Fatalf("poll lock skip = (%q, %v)", out.String(), err)
+	}
+
+	// DryRun bypasses the run lock so read-only checks do not conflict with live polls.
+	dryCalled := false
+	var dryOut bytes.Buffer
+	err = PollNeedsHuman(ctx, NeedsHumanPollOptions{
+		StatePath: statePath,
+		RepoDir:   dir,
+		StateDir:  ".review-panel",
+		DryRun:    true,
+		GitHubFactory: func(context.Context) (NeedsHumanGitHubClient, error) {
+			dryCalled = true
+			return &fakeNeedsHumanGH{}, nil
+		},
+		Stdout: &dryOut,
+	})
 	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
 	_ = lf.Close()
-	if err != nil || !strings.Contains(out.String(), "another poll is already running") {
-		t.Fatalf("poll lock skip = (%q, %v)", out.String(), err)
+	if err != nil {
+		t.Fatalf("PollNeedsHuman DryRun while locked: %v", err)
+	}
+	if !dryCalled {
+		t.Fatal("expected DryRun PollNeedsHuman to proceed while run lock is held")
 	}
 
 	// 3. Global GitHub auth error stops further per-issue calls.

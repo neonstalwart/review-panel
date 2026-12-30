@@ -84,3 +84,32 @@ func TestWithRoleRunLockNonBlocking(t *testing.T) {
 		t.Fatal("reacquired fn did not execute")
 	}
 }
+
+func TestResolveRoleLockDir(t *testing.T) {
+	dir := t.TempDir()
+
+	// Empty statePath and repoDir returns empty lockDir without creating files in CWD.
+	got, err := resolveRoleLockDir("", "", DefaultStateDir)
+	if err != nil || got != "" {
+		t.Fatalf("resolveRoleLockDir(empty) = (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	// statePath takes precedence over repoDir.
+	statePath := filepath.Join(dir, "custom", "state.json")
+	got, err = resolveRoleLockDir(statePath, filepath.Join(dir, "other"), DefaultStateDir)
+	if err != nil || got != filepath.Dir(statePath) {
+		t.Fatalf("resolveRoleLockDir(statePath) = (%q, %v), want (%q, nil)", got, err, filepath.Dir(statePath))
+	}
+
+	// Falls back to <repoDir>/<stateDir>.
+	got, err = resolveRoleLockDir("", dir, ".custom-state")
+	want := filepath.Join(dir, ".custom-state")
+	if err != nil || got != want {
+		t.Fatalf("resolveRoleLockDir(repoDir) = (%q, %v), want (%q, nil)", got, err, want)
+	}
+
+	// Rejects invalid stateDir traversal.
+	if _, err := resolveRoleLockDir("", dir, "../escape"); err == nil {
+		t.Fatal("expected error for invalid stateDir")
+	}
+}
