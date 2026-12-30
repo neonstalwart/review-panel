@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,43 @@ import (
 
 	"review-panel/internal/ctl"
 )
+
+func runBestEffortArchiveSweep(ctx context.Context, roleName, lsAddr, csrfToken string, dryRun bool, httpClient *http.Client, stdout, stderr io.Writer) {
+	addr := strings.TrimSpace(lsAddr)
+	csrf := strings.TrimSpace(csrfToken)
+	if addr == "" || csrf == "" {
+		return
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	sweepCtx, cancel := context.WithTimeout(ctx, prReviewArchiveSweepTimeout)
+	defer cancel()
+	res, err := ctl.SweepAutoArchiveConversations(sweepCtx, ctl.ArchiveSweepOptions{
+		HTTPClient: httpClient,
+		LSAddr:     addr,
+		CSRFToken:  csrf,
+		DryRun:     dryRun,
+	})
+	if res != nil {
+		if len(res.Swept) > 0 {
+			if dryRun {
+				fmt.Fprintf(stdout, "DRY_RUN: %s: would auto-archive %d finished conversation(s): %s\n", roleName, len(res.Swept), strings.Join(res.Swept, ", "))
+			} else {
+				fmt.Fprintf(stdout, "%s: auto-archived %d finished conversation(s): %s\n", roleName, len(res.Swept), strings.Join(res.Swept, ", "))
+			}
+		}
+		for _, e := range res.Errors {
+			fmt.Fprintf(stderr, "warn: %s: archive-sweep failed for %s\n", roleName, e)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: %s: archive-sweep failed: %v\n", roleName, err)
+	}
+}
 
 func runGateCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
@@ -90,6 +129,7 @@ func runGateCmd(ctx context.Context, args []string) error {
 		Stdout:  os.Stdout,
 	})
 	cancel()
+	runBestEffortArchiveSweep(ctx, "gate", os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN"), false, nil, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -204,7 +244,8 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	return ctl.PollWatches(pollCtx, ctl.PollOptions{
+	dryRun := os.Getenv("PR_WATCH_DRY_RUN") == "1"
+	pollErr := ctl.PollWatches(pollCtx, ctl.PollOptions{
 		WatchesPath:           watchesPath,
 		ReviewsPath:           reviewsPath,
 		RepoDir:               repoDir,
@@ -214,7 +255,7 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		WorkerSkill:           os.Getenv("WORKER_SKILL"),
 		VerifyCmd:             os.Getenv("VERIFY_CMD"),
 		GHBin:                 ghBin,
-		DryRun:                os.Getenv("PR_WATCH_DRY_RUN") == "1",
+		DryRun:                dryRun,
 		AllowedAuthors:        ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
 		GitHubFactory: func(ctx context.Context) (ctl.PRWatchGitHubClient, error) {
 			gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
@@ -232,6 +273,8 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 	})
+	runBestEffortArchiveSweep(pollCtx, "pr-watch", lsAddr, csrfToken, dryRun, nil, os.Stdout, os.Stderr)
+	return pollErr
 }
 
 func runNeedsHumanCmd(ctx context.Context, args []string) error {

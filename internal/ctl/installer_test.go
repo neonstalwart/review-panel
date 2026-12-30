@@ -77,8 +77,8 @@ func TestRenderSidecarAndPinnedConfigLeastPrivilege(t *testing.T) {
 		"always pass `--body-file <scratch-path>` for PR/issue/comment bodies (never inline `--body \"...\"`)",
 		"do NOT close `#<N>`",
 		"remove `agent:in-progress` and `agent:approved` first then add `agent:needs-human` in a separate call",
-		"run `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto --archive-sweep` as a standalone final tool call",
-		"run `/sidecars/demo-issue-worker/autoworker lifecycle --state done --origin auto --archive-sweep` as a standalone final tool call",
+		"run `/sidecars/demo-issue-worker/autoworker lifecycle --state waiting --origin auto` as a standalone final tool call",
+		"run `/sidecars/demo-issue-worker/autoworker lifecycle --state done --origin auto` as a standalone final tool call",
 	} {
 		if !strings.Contains(workerPrompt, tok) {
 			t.Errorf("worker prompt missing %q:\n%s", tok, workerPrompt)
@@ -821,8 +821,8 @@ func TestRenderIssueWorkerDoc(t *testing.T) {
 		"Always invoke `/opt/homebrew/bin/gh` directly as the first token",
 		"/opt/homebrew/bin/gh issue edit <PR_NUM> --add-label \"bot:needs-review\"",
 		"--body-file",
-		"lifecycle --state waiting --origin auto --archive-sweep",
-		"lifecycle --state done --origin auto --archive-sweep",
+		"lifecycle --state waiting --origin auto",
+		"lifecycle --state done --origin auto",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("rendered issue-worker.md missing %q", want)

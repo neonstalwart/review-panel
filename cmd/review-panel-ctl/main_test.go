@@ -768,7 +768,25 @@ func TestPRReviewLSCallbacksAndTagClaimedConversation(t *testing.T) {
 	var stderr bytes.Buffer
 	tagClaimedReviewConversation(context.Background(), client, "127.0.0.1:8080", "tok", "conv-1", 42, &stderr)
 	if stderr.Len() != 0 || len(seenUpdateBodies) != 1 || !strings.Contains(seenUpdateBodies[0], `"tags":["keep","review-panel","review-panel:auto"]`) {
-		t.Fatalf("tagClaimedReviewConversation updates=%v stderr=%q", seenUpdateBodies, stderr.String())
+		t.Fatalf("tagClaimedReviewConversation: bodies=%v stderr=%q", seenUpdateBodies, stderr.String())
+	}
+
+	// runBestEffortArchiveSweep skips cleanly without LS env, logs swept IDs, and honors dry-run.
+	var sweepOut, sweepErr bytes.Buffer
+	seenUpdateBodies = nil
+	runBestEffortArchiveSweep(context.Background(), "gate", "", "", false, client, &sweepOut, &sweepErr)
+	if sweepOut.Len() != 0 || sweepErr.Len() != 0 || len(seenUpdateBodies) != 0 {
+		t.Fatalf("expected no-op without LS env: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
+	}
+	runBestEffortArchiveSweep(context.Background(), "gate", "127.0.0.1:8080", "tok", false, client, &sweepOut, &sweepErr)
+	if sweepErr.Len() != 0 || !strings.Contains(sweepOut.String(), "gate: auto-archived 1 finished conversation(s): auto-done") || len(seenUpdateBodies) != 1 {
+		t.Fatalf("unexpected sweep output: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
+	}
+	sweepOut.Reset()
+	seenUpdateBodies = nil
+	runBestEffortArchiveSweep(context.Background(), "pr-watch", "127.0.0.1:8080", "tok", true, client, &sweepOut, &sweepErr)
+	if sweepErr.Len() != 0 || !strings.Contains(sweepOut.String(), "DRY_RUN: pr-watch: would auto-archive 1 finished conversation(s): auto-done") || len(seenUpdateBodies) != 0 {
+		t.Fatalf("unexpected dry-run sweep output: out=%q err=%q updates=%v", sweepOut.String(), sweepErr.String(), seenUpdateBodies)
 	}
 
 	failClient := newTestLSClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
