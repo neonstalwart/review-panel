@@ -29,9 +29,70 @@ const (
 	DefaultWebhookDeliveryTTL = 1 * time.Hour
 	// DefaultWebhookMaxDeliveries bounds in-memory X-GitHub-Delivery cache growth.
 	DefaultWebhookMaxDeliveries = 10000
+	// DefaultWebhookMaxInFlight caps concurrent /webhook HTTP requests.
+	DefaultWebhookMaxInFlight = 32
+	// DefaultWebhookDispatchTimeout bounds each spawned sidecar dispatch so a wedged
+	// subprocess cannot hold its Debouncer lane indefinitely.
+	DefaultWebhookDispatchTimeout = 15 * time.Minute
+	// defaultWebhookMinMaxWait is the floor for DebouncerConfig.MaxWait when Window > 0.
+	defaultWebhookMinMaxWait = 30 * time.Second
 
 	maxWebhookSecretBytes = 4096
 )
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+type prefixWriter struct {
+	mu     sync.Mutex
+	w      io.Writer
+	prefix []byte
+	atBOL  bool
+}
+
+func newPrefixWriter(w io.Writer, prefix string) *prefixWriter {
+	return &prefixWriter{
+		w:      w,
+		prefix: []byte(prefix),
+		atBOL:  true,
+	}
+}
+
+func (p *prefixWriter) Write(data []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	total := 0
+	for len(data) > 0 {
+		if p.atBOL {
+			if _, err := p.w.Write(p.prefix); err != nil {
+				return total, err
+			}
+			p.atBOL = false
+		}
+		idx := strings.IndexByte(string(data), '\n')
+		if idx < 0 {
+			n, err := p.w.Write(data)
+			total += n
+			return total, err
+		}
+		n, err := p.w.Write(data[:idx+1])
+		total += n
+		if err != nil {
+			return total, err
+		}
+		p.atBOL = true
+		data = data[idx+1:]
+	}
+	return total, nil
+}
 
 // ReadWebhookSecretFile loads an owner-private, non-symlink webhook shared secret file
 // (regular file, owned by current UID, mode 0600 or 0400, <= 4 KiB).
@@ -54,22 +115,32 @@ func ReadWebhookSecretFile(path string) ([]byte, error) {
 	return []byte(secret), nil
 }
 
+// parseWebhookSignature validates the X-Hub-Signature-256 header syntax
+// ("sha256=" followed by 64 hex chars) and returns the decoded 32-byte digest.
+func parseWebhookSignature(signatureHeader string) ([]byte, bool) {
+	const prefix = "sha256="
+	if !strings.HasPrefix(signatureHeader, prefix) {
+		return nil, false
+	}
+	sigHex := signatureHeader[len(prefix):]
+	if len(sigHex) != sha256.Size*2 {
+		return nil, false
+	}
+	sigBytes, err := hex.DecodeString(sigHex)
+	if err != nil || len(sigBytes) != sha256.Size {
+		return nil, false
+	}
+	return sigBytes, true
+}
+
 // VerifyWebhookSignature performs constant-time HMAC-SHA256 verification of the
 // GitHub X-Hub-Signature-256 header ("sha256=<hex>") against body.
 func VerifyWebhookSignature(secret, body []byte, signatureHeader string) bool {
 	if len(secret) == 0 {
 		return false
 	}
-	const prefix = "sha256="
-	if !strings.HasPrefix(signatureHeader, prefix) {
-		return false
-	}
-	sigHex := signatureHeader[len(prefix):]
-	if len(sigHex) != sha256.Size*2 {
-		return false
-	}
-	sigBytes, err := hex.DecodeString(sigHex)
-	if err != nil || len(sigBytes) != sha256.Size {
+	sigBytes, ok := parseWebhookSignature(signatureHeader)
+	if !ok {
 		return false
 	}
 	mac := hmac.New(sha256.New, secret)
@@ -193,6 +264,16 @@ func (d *deliveryDeduper) SeenOrAdd(id string, now time.Time) bool {
 	return false
 }
 
+// Delete removes id from the cache (used when dispatch cannot be accepted during shutdown).
+func (d *deliveryDeduper) Delete(id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.seen, id)
+	d.mu.Unlock()
+}
+
 // WebhookServerOptions configures NewWebhookServer.
 type WebhookServerOptions struct {
 	Config          ResolvedWebhookConfig
@@ -200,6 +281,8 @@ type WebhookServerOptions struct {
 	Projects        []*ResolvedProject
 	SidecarsDir     string
 	MaxBodyBytes    int64
+	MaxInFlight     int
+	DispatchTimeout time.Duration
 	DeliveryTTL     time.Duration
 	MaxDeliveries   int
 	Launch          LaunchFunc
@@ -214,19 +297,21 @@ type WebhookServerOptions struct {
 // webhook signatures, deduplicates deliveries, parses only the routing envelope,
 // and triggers coalesced per-(project, role) sidecar runs via Debouncer.
 type WebhookServer struct {
-	cfg            ResolvedWebhookConfig
-	secret         []byte
-	sidecarsDir    string
-	maxBodyBytes   int64
-	launch         LaunchFunc
-	now            func() time.Time
-	stdout         io.Writer
-	stderr         io.Writer
-	repoRoutes     map[string][]*ResolvedProject
-	projectsByName map[string]*ResolvedProject
-	deduper        *deliveryDeduper
-	debouncer      *Debouncer
-	handler        http.Handler
+	cfg             ResolvedWebhookConfig
+	secret          []byte
+	sidecarsDir     string
+	maxBodyBytes    int64
+	inFlightSem     chan struct{}
+	dispatchTimeout time.Duration
+	launch          LaunchFunc
+	now             func() time.Time
+	stdout          io.Writer
+	stderr          io.Writer
+	repoRoutes      map[string][]*ResolvedProject
+	projectsByName  map[string]*ResolvedProject
+	deduper         *deliveryDeduper
+	debouncer       *Debouncer
+	handler         http.Handler
 }
 
 // NewWebhookServer constructs a validated WebhookServer ready to serve HTTP requests.
@@ -259,6 +344,14 @@ func NewWebhookServer(ctx context.Context, opts WebhookServerOptions) (*WebhookS
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = DefaultWebhookMaxBodyBytes
 	}
+	maxInFlight := opts.MaxInFlight
+	if maxInFlight <= 0 {
+		maxInFlight = DefaultWebhookMaxInFlight
+	}
+	dispatchTimeout := opts.DispatchTimeout
+	if dispatchTimeout <= 0 {
+		dispatchTimeout = DefaultWebhookDispatchTimeout
+	}
 	launch := opts.Launch
 	if launch == nil {
 		launch = RunSubprocess
@@ -271,13 +364,13 @@ func NewWebhookServer(ctx context.Context, opts WebhookServerOptions) (*WebhookS
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	stdout := opts.Stdout
-	if stdout == nil {
-		stdout = io.Discard
+	var stdout io.Writer = io.Discard
+	if opts.Stdout != nil {
+		stdout = &syncWriter{w: opts.Stdout}
 	}
-	stderr := opts.Stderr
-	if stderr == nil {
-		stderr = io.Discard
+	var stderr io.Writer = io.Discard
+	if opts.Stderr != nil {
+		stderr = &syncWriter{w: opts.Stderr}
 	}
 
 	repoRoutes := make(map[string][]*ResolvedProject)
@@ -297,21 +390,32 @@ func NewWebhookServer(ctx context.Context, opts WebhookServerOptions) (*WebhookS
 	}
 
 	s := &WebhookServer{
-		cfg:            cfg,
-		secret:         secretCopy,
-		sidecarsDir:    sidecarsDir,
-		maxBodyBytes:   maxBodyBytes,
-		launch:         launch,
-		now:            nowFn,
-		stdout:         stdout,
-		stderr:         stderr,
-		repoRoutes:     repoRoutes,
-		projectsByName: projectsByName,
-		deduper:        newDeliveryDeduper(opts.DeliveryTTL, opts.MaxDeliveries),
+		cfg:             cfg,
+		secret:          secretCopy,
+		sidecarsDir:     sidecarsDir,
+		maxBodyBytes:    maxBodyBytes,
+		inFlightSem:     make(chan struct{}, maxInFlight),
+		dispatchTimeout: dispatchTimeout,
+		launch:          launch,
+		now:             nowFn,
+		stdout:          stdout,
+		stderr:          stderr,
+		repoRoutes:      repoRoutes,
+		projectsByName:  projectsByName,
+		deduper:         newDeliveryDeduper(opts.DeliveryTTL, opts.MaxDeliveries),
 	}
 
+	window := time.Duration(cfg.DebounceSeconds) * time.Second
+	var maxWait time.Duration
+	if window > 0 {
+		maxWait = defaultWebhookMinMaxWait
+		if six := 6 * window; six > maxWait {
+			maxWait = six
+		}
+	}
 	debouncer, err := NewDebouncer(ctx, DebouncerConfig{
-		Window:   time.Duration(cfg.DebounceSeconds) * time.Second,
+		Window:   window,
+		MaxWait:  maxWait,
 		Dispatch: s.dispatchTarget,
 		OnError: func(key DebounceKey, derr error) {
 			fmt.Fprintf(s.stderr, "webhook: dispatch %s/%s failed: %v\n", key.Project, key.Role, derr)
@@ -382,7 +486,9 @@ func (s *WebhookServer) ServeListener(ctx context.Context, ln net.Listener) erro
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			_ = srv.Close()
+		}
 		err := <-errCh
 		s.Close()
 		return err
@@ -409,6 +515,21 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	select {
+	case s.inFlightSem <- struct{}{}:
+		defer func() { <-s.inFlightSem }()
+	default:
+		http.Error(w, "too many concurrent webhook requests", http.StatusTooManyRequests)
+		return
+	}
+
+	// Fast-fail missing or syntactically invalid signatures before buffering the body.
+	sig := strings.TrimSpace(r.Header.Get("X-Hub-Signature-256"))
+	if _, ok := parseWebhookSignature(sig); !ok {
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
+
 	limitedBody := http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
 	body, err := io.ReadAll(limitedBody)
 	if err != nil {
@@ -421,7 +542,6 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sig := strings.TrimSpace(r.Header.Get("X-Hub-Signature-256"))
 	if !VerifyWebhookSignature(s.secret, body, sig) {
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
@@ -437,6 +557,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated requests cannot poison the deduplication cache.
 	deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery"))
 	if deliveryID != "" && s.deduper.SeenOrAdd(deliveryID, s.now()) {
+		fmt.Fprintln(s.stdout, "webhook: delivery duplicate")
 		writeAccepted(w, "duplicate")
 		return
 	}
@@ -448,12 +569,14 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	var env webhookEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
+		s.deduper.Delete(deliveryID)
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
 		return
 	}
 
 	roles := RouteWebhookEvent(event, env.Action)
 	repoKey := strings.ToLower(strings.TrimSpace(env.Repository.FullName))
+	triggered := 0
 	if len(roles) > 0 && repoKey != "" {
 		for _, proj := range s.repoRoutes[repoKey] {
 			for _, role := range roles {
@@ -461,12 +584,20 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				if rcErr != nil || !rc.Enabled {
 					continue
 				}
-				s.debouncer.Trigger(DebounceKey{
+				if !s.debouncer.Trigger(DebounceKey{
 					Project: proj.Name,
 					Role:    role,
-				})
+				}) {
+					s.deduper.Delete(deliveryID)
+					http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+					return
+				}
+				triggered++
 			}
 		}
+	}
+	if triggered == 0 {
+		fmt.Fprintln(s.stdout, "webhook: delivery ignored")
 	}
 
 	writeAccepted(w, "accepted")
@@ -494,6 +625,9 @@ func (s *WebhookServer) dispatchTarget(ctx context.Context, key DebounceKey) err
 	// Probe the per-role non-blocking run lock before spawning the sidecar binary.
 	// If another process (e.g., cron sidecar) currently holds the lock, return
 	// ErrLockBusy so Debouncer schedules one follow-up run instead of dropping the poke.
+	// There is a narrow TOCTOU window between releasing this probe and the child
+	// acquiring its own lock; an intervening cron run causes the child to exit 0
+	// harmlessly, which is acceptable given idempotent handlers and cron fallback.
 	lockDir := filepath.Join(proj.RepoDir, proj.StateDir)
 	if err := WithRoleRunLock(lockDir, key.Role, func() error { return nil }); err != nil {
 		return err
@@ -507,5 +641,9 @@ func (s *WebhookServer) dispatchTarget(ctx context.Context, key DebounceKey) err
 	if err != nil {
 		return err
 	}
-	return s.launch(ctx, proj.RepoDir, cmdArgs, s.stdout, s.stderr)
+	fmt.Fprintf(s.stdout, "webhook: dispatch %s/%s\n", key.Project, key.Role)
+	prefix := fmt.Sprintf("[%s/%s] ", key.Project, key.Role)
+	dispatchCtx, cancel := context.WithTimeout(ctx, s.dispatchTimeout)
+	defer cancel()
+	return s.launch(dispatchCtx, proj.RepoDir, cmdArgs, newPrefixWriter(s.stdout, prefix), newPrefixWriter(s.stderr, prefix))
 }
