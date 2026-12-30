@@ -30,7 +30,7 @@ Precedence (highest to lowest):
 3. Optional repo-local `<repoDir>/.review-panel-ctl.json` (with read-through fallback to legacy `<repoDir>/.autoworker.json`; strictly non-privileged keys only)
 4. Built-in safe defaults (`pr_review_mode: "artifact"`, `blackout.enabled: false`, `max_pending_reviews: 0`, `max_open_agent_prs: 8`, `max_review_rounds: 10`, `max_review_attempts: 2`, `state_dir: ".review-panel-ctl"`)
 
-`<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `needs_human_min_quota_5h`, `needs_human_min_quota_weekly`, `needs_human_cooldown`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`) are rejected.
+`<repoDir>/.review-panel-ctl.json` is parsed with `DisallowUnknownFields()` and accepts only non-privileged defaults (`state_dir`, `branch_prefix`, `agent_marker`, `reviewer_marker_prefix`, `labels`, `min_quota_5h`, `min_quota_weekly`, `needs_human_min_quota_5h`, `needs_human_min_quota_weekly`, `needs_human_cooldown`, `max_pending_reviews`, `max_open_agent_prs`, `max_review_rounds`, `max_review_attempts`, `worker_skill`, `worker_skill_path`, `reviewer_skill`, `reviewer_skill_path`). Privileged keys (`allowed_authors`, `pr_review_mode`, `verify_cmd`, `verify_access_grants`, `identities`, `blackout`, `repo_dir`, `github_repo`, `roles`, `webhook`) are rejected.
 
 Configurable `labels` fields default to: `approved` (`agent:approved`), `in_progress` (`agent:in-progress`), `pr_ready` (`agent:pr-ready`), `needs_human` (`agent:needs-human` — issue-worker no-op/blocked handoff, distinct from PR reviews), `review_in_progress` (`agent:review-in-progress`), and `needs_human_review` (`needs-human-review` — PR review round cap or stall escalation).
 
@@ -179,6 +179,33 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    - `HTTP 401` on `/access_tokens` → recheck `client_id` and that the `.pem` matches that app (and system clock skew).
    - `HTTP 403` or `HTTP 404` on `/repos/...` → confirm the app is installed on the target repository (`installation_id`) with the permissions in the table above.
 
+## Optional Webhook Serve Adapter (Poke-Only Fast Path)
+
+Default deployment remains polling-only via scheduled cron sidecars. When lower pickup latency is desired, `review-panel-ctl webhook serve` runs an optional, pure-stdlib (`net/http`, `crypto/hmac`, `crypto/sha256`) poke-only HTTP adapter that binds to `127.0.0.1:8787` by default (expose externally only behind a TLS tunnel such as Tailscale Funnel or `cloudflared`).
+
+### Host-Level Configuration
+
+Configure `webhook` strictly at the top level of `~/.config/review-panel-ctl/projects.json` (rejected in repo-local `.review-panel-ctl.json`):
+
+```json
+"webhook": {
+  "listen_addr": "127.0.0.1:8787",
+  "secret_path": "~/.config/review-panel-ctl/webhook.secret",
+  "debounce_seconds": 5
+}
+```
+
+- **`listen_addr`:** Defaults to `127.0.0.1:8787` and requires an explicit host (`host:port`) to prevent accidental wildcard binds (`:8787`). Can also be overridden per invocation with `--listen`.
+- **`secret_path`:** Required by `webhook serve`. Loaded with `O_NOFOLLOW` and must be a regular, non-symlink file owned by the current user with owner-only permissions (`0600` or `0400`, `<= 4 KiB`).
+- **`debounce_seconds`:** Coalescing window per `(project, role)` lane (default `5`; must be `>= 0`).
+
+### Security & Dispatch Contract
+
+- **Constant-time HMAC-SHA256 verification:** Every `POST /webhook` request must carry a valid `X-Hub-Signature-256: sha256=<hex>` header verified with `crypto/hmac.Equal` against the raw body; invalid or missing signatures return `401 Unauthorized`.
+- **Body size cap & delivery deduplication:** Request bodies are capped at 1 MiB (`413 Request Entity Too Large` if exceeded). `X-GitHub-Delivery` IDs are deduplicated in memory (bounded TTL cache, recorded only after signature verification succeeds so unauthenticated traffic cannot poison the cache).
+- **Envelope-only poke routing (all four roles):** Only `X-GitHub-Event`, `action`, and `repository.full_name` are inspected to map events to enabled roles (`issue-worker`, `pr-watcher`, `pr-reviewer`, `needs-human`) for the matching project. Untrusted payload fields are never forwarded to handlers.
+- **Immediate `202 Accepted` + shared debounce/lock boundary:** Valid signed deliveries return `202 Accepted` immediately (with `GET /healthz` for local tunnel liveness). Coalesced triggers probe the per-role non-blocking run lock (`WithRoleRunLock`, scheduling a follow-up retry on `ErrLockBusy`) and spawn each installed sidecar binary (`SidecarBinaryPath` + `RoleHandlerCommand`), preserving pinned `config.env`, trusted-author checks, fleet pause, and quota gates. Keep slow cron polling enabled as the reconciliation fallback for machine sleep, tunnel drops, quota resets, and cooldown expiry.
+
 ## CLI Usage
 
 ```bash
@@ -186,6 +213,7 @@ go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 
 ./bin/review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]
 ./bin/review-panel-ctl needs-human poll [--repo <dir>]
+./bin/review-panel-ctl webhook serve [--registry <path>] [--sidecars-dir <dir>] [--listen <addr>]
 
 ./bin/review-panel-ctl project list [--registry <path>] [--json]
 ./bin/review-panel-ctl project validate [--project <name>] [--registry <path>]

@@ -16,6 +16,11 @@
     "max_review_attempts": 2,
     "pr_review_mode": "artifact"
   },
+  "webhook": {
+    "listen_addr": "127.0.0.1:8787",
+    "secret_path": "~/.config/review-panel-ctl/webhook.secret",
+    "debounce_seconds": 5
+  },
   "projects": {
     "review-panel": {
       "repo_dir": "~/code/review-panel",

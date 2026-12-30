@@ -6,20 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	RepoDefaultsFilename       = ".review-panel-ctl.json"
-	LegacyRepoDefaultsFilename = ".autoworker.json"
-	maxRegistryFileBytes       = 1 << 20
-	maxRepoDefaultsBytes       = 256 * 1024
-	DefaultRegistryVersion     = 1
+	RepoDefaultsFilename          = ".review-panel-ctl.json"
+	LegacyRepoDefaultsFilename    = ".autoworker.json"
+	maxRegistryFileBytes          = 1 << 20
+	maxRepoDefaultsBytes          = 256 * 1024
+	DefaultRegistryVersion        = 1
+	DefaultWebhookListenAddr      = "127.0.0.1:8787"
+	DefaultWebhookDebounceSeconds = 5
 )
 
 var validProjectNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -141,10 +145,33 @@ type ProjectConfig struct {
 	ReviewerSkillPath        string           `json:"reviewer_skill_path,omitempty"`
 }
 
+// WebhookConfig configures the optional host-level `review-panel-ctl webhook serve` adapter.
+// Host-level only in ~/.config/review-panel-ctl/projects.json (rejected in repo-local .review-panel-ctl.json).
+type WebhookConfig struct {
+	ListenAddr      string `json:"listen_addr,omitempty"`
+	SecretPath      string `json:"secret_path,omitempty"`
+	DebounceSeconds *int   `json:"debounce_seconds,omitempty"`
+}
+
+// IsConfigured reports whether any host-level webhook field is set.
+func (c WebhookConfig) IsConfigured() bool {
+	return strings.TrimSpace(c.ListenAddr) != "" ||
+		strings.TrimSpace(c.SecretPath) != "" ||
+		c.DebounceSeconds != nil
+}
+
+// ResolvedWebhookConfig holds validated host-level webhook adapter settings.
+type ResolvedWebhookConfig struct {
+	ListenAddr      string
+	SecretPath      string
+	DebounceSeconds int
+}
+
 // ProjectRegistry is the host-level ~/.config/review-panel-ctl/projects.json schema.
 type ProjectRegistry struct {
 	Version  int                      `json:"version,omitempty"`
 	Defaults RegistryDefaults         `json:"defaults,omitempty"`
+	Webhook  WebhookConfig            `json:"webhook,omitempty"`
 	Projects map[string]ProjectConfig `json:"projects"`
 }
 
@@ -666,5 +693,68 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		PRWatcher:                prWatcher,
 		PRReviewer:               prReviewer,
 		NeedsHuman:               needsHuman,
+	}, nil
+}
+
+// ValidateWebhookListenAddr checks that addr is a valid host:port with an explicit host
+// (preventing accidental wildcard binds like ":8787") and numeric port in [0, 65535].
+func ValidateWebhookListenAddr(addr string) (string, error) {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return DefaultWebhookListenAddr, nil
+	}
+	host, portStr, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid webhook listen_addr %q: %w", addr, err)
+	}
+	if strings.TrimSpace(host) == "" {
+		return "", fmt.Errorf("webhook listen_addr %q must specify an explicit host (for example %s)", addr, DefaultWebhookListenAddr)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return "", fmt.Errorf("invalid webhook listen_addr port %q (expected 0-65535)", portStr)
+	}
+	return trimmed, nil
+}
+
+// ResolveWebhookConfig resolves and validates the optional host-level webhook block
+// in ~/.config/review-panel-ctl/projects.json.
+func ResolveWebhookConfig(reg *ProjectRegistry, homeDir string) (ResolvedWebhookConfig, error) {
+	if reg == nil {
+		return ResolvedWebhookConfig{}, errors.New("registry is required")
+	}
+	wc := reg.Webhook
+	listenAddr, err := ValidateWebhookListenAddr(wc.ListenAddr)
+	if err != nil {
+		return ResolvedWebhookConfig{}, err
+	}
+
+	debounce := DefaultWebhookDebounceSeconds
+	if wc.DebounceSeconds != nil {
+		debounce = *wc.DebounceSeconds
+	}
+	if debounce < 0 {
+		return ResolvedWebhookConfig{}, fmt.Errorf("webhook debounce_seconds=%d must be >= 0", debounce)
+	}
+
+	secretPath := strings.TrimSpace(wc.SecretPath)
+	if strings.HasPrefix(secretPath, "~/") {
+		if strings.TrimSpace(homeDir) == "" {
+			return ResolvedWebhookConfig{}, fmt.Errorf("webhook secret_path %q cannot expand '~/' without home directory", secretPath)
+		}
+		secretPath = filepath.Join(homeDir, secretPath[2:])
+	}
+	if secretPath != "" {
+		abs, err := filepath.Abs(secretPath)
+		if err != nil {
+			return ResolvedWebhookConfig{}, fmt.Errorf("webhook secret_path: %w", err)
+		}
+		secretPath = filepath.Clean(abs)
+	}
+
+	return ResolvedWebhookConfig{
+		ListenAddr:      listenAddr,
+		SecretPath:      secretPath,
+		DebounceSeconds: debounce,
 	}, nil
 }
