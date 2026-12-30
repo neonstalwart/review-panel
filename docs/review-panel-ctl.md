@@ -120,7 +120,7 @@ When `bot_login` is configured, `pr-review-submit` and `pr-review-publish` compa
      }
    }
    ```
-   `review-panel-ctl install` pins `identities.builder` into `<project>-issue-worker/config.env`, `<project>-pr-watcher/config.env`, and `<project>-needs-human/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
+   `review-panel-ctl install` pins `identities.builder` into `<project>-issue-worker/config.env`, `<project>-pr-watcher/config.env`, `<project>-needs-human/config.env`, and `<project>-parked-audit/config.env`, and pins `identities.reviewer` into `<project>-pr-reviewer/config.env`.
 
 ### Endpoint-Verified Permissions Matrix
 
@@ -131,7 +131,7 @@ Every permission below corresponds to the exact REST endpoints called in `intern
 | Repository Permission | Builder (`identities.builder`) | Reviewer (`identities.reviewer`) | Verified Endpoints & `review-panel-ctl` Commands |
 | :--- | :--- | :--- | :--- |
 | **Metadata** | Read-only *(automatic)* | Read-only *(automatic)* | Required automatically by GitHub Apps when any repo permission is enabled. |
-| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`); `GET /issues/{n}/comments` (`pr-watch poll`); `GET /issues`, `GET /issues/{n}`, `GET /issues/{n}/comments` (`needs-human poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`, `pr-review-register`); `POST /issues/{n}/comments` (`pr-review-register` when `stalled`/`oscillating`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`, `pr-review-register`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
+| **Issues** | **Read-only** | **Read and write** | Builder: `GET /issues`, `GET /issues/{n}/dependencies/blocked_by` (`gate`, `parked-audit-gate` / `parked-audit-scan`); `GET /issues/{n}/comments` (`pr-watch poll`); `GET /issues`, `GET /issues/{n}`, `GET /issues/{n}/comments` (`needs-human poll`). Reviewer: `GET /issues/{n}/comments` (`pr-review-gate`, `pr-review-register`); `POST /issues/{n}/comments` (`pr-review-register` when `stalled`/`oscillating`); `POST /issues/{n}/labels` (`pr-review-gate`, `pr-review-claim`, `pr-review-register`); `DELETE /issues/{n}/labels/{label}` (`pr-review-release`, `pr-review-merge`). |
 | **Pull requests** | **Read-only** | **Read and write** | Builder: `GET /pulls` (`gate`); `GET /pulls/{n}`, `GET /pulls/{n}/reviews`, `GET /pulls/{n}/comments` (`pr-watch poll`). Reviewer: `GET /pulls`, `GET /pulls/{n}`, `GET /pulls/{n}/reviews` (`pr-review-gate`, `pr-review-*`); `GET /pulls/{n}/reviews/{id}/comments`, `POST /pulls/{n}/reviews`, `DELETE /pulls/{n}/reviews/{id}`, `POST /pulls/{n}/reviews/{id}/events` (`pr-review-submit`, `pr-review-publish`); `GET /pulls/{n}/files`, `PUT /pulls/{n}/merge` (`pr-review-merge`). |
 | **Checks** | **Read-only** | **Read-only** | `GET /commits/{sha}/check-runs` — Builder (`pr-watch poll` failed CI detection) and Reviewer (`pr-review-merge` check gate). |
 | **Commit statuses** | **Read-only** | **Read-only** | `GET /commits/{sha}/status` — Builder (`pr-watch poll` legacy status checks) and Reviewer (`pr-review-merge` status gate). |
@@ -140,7 +140,7 @@ Every permission below corresponds to the exact REST endpoints called in `intern
 
 #### Optional Additions for Interactive / LLM Worker Conversations
 
-By default, `identities.builder` authenticates `review-panel-ctl gate`, `pr-watch`, and `needs-human` API calls only; launched worker/triage LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
+By default, `identities.builder` authenticates `review-panel-ctl gate`, `pr-watch`, `needs-human`, and `parked-audit-gate` / `parked-audit-scan` API calls only; launched worker/triage LLM conversations still invoke `gh` with ambient/configured credentials unless a builder token is separately injected. If you inject the builder installation token into worker `gh` / HTTPS `git` calls, also grant on the **Builder** app:
 
 | Repository Permission | Level | Purpose in Worker Conversations |
 | :--- | :--- | :--- |
@@ -164,7 +164,7 @@ Run build and deployment commands from a clean `main` checkout (never from a wor
    ./bin/review-panel-ctl install-all --dry-run
    ./bin/review-panel-ctl install-all
    ```
-   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer,needs-human}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
+   This atomically updates `~/.gemini/config/sidecars/<project>-{issue-worker,pr-watcher,pr-reviewer,needs-human,parked-audit}/` with the binary, least-privilege `sidecar.json`, and pinned `0600` `config.env` containing `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_BOT_LOGIN`.
 
 3. **Verify live token minting (zero-mutation dry runs):**
    Exercise each installed sidecar against GitHub to confirm `O_NOFOLLOW`/`0600` key loading, RS256 JWT signing, installation token exchange (`POST /app/installations/{id}/access_tokens`), and repository API permissions without mutating GitHub state or launching an LLM conversation:
@@ -204,7 +204,7 @@ Configure `webhook` strictly at the top level of `~/.config/review-panel-ctl/pro
 
 - **Constant-time HMAC-SHA256 verification:** Every `POST /webhook` request must carry a valid `X-Hub-Signature-256: sha256=<hex>` header verified with `crypto/hmac.Equal` against the raw body; invalid or missing signatures return `401 Unauthorized`.
 - **Body size cap & delivery deduplication:** Request bodies are capped at 1 MiB (`413 Request Entity Too Large` if exceeded). `X-GitHub-Delivery` IDs are deduplicated in memory (bounded TTL cache, recorded only after signature verification succeeds so unauthenticated traffic cannot poison the cache).
-- **Envelope-only poke routing (all four roles):** Only `X-GitHub-Event`, `action`, and `repository.full_name` are inspected to map events to enabled roles (`issue-worker`, `pr-watcher`, `pr-reviewer`, `needs-human`) for the matching project. Untrusted payload fields are never forwarded to handlers.
+- **Envelope-only poke routing (event-driven roles):** Only `X-GitHub-Event`, `action`, and `repository.full_name` are inspected to map events to the four event-driven enabled roles (`issue-worker`, `pr-watcher`, `pr-reviewer`, `needs-human`) for the matching project (`parked-audit` is cron-only). Untrusted payload fields are never forwarded to handlers.
 - **Immediate `202 Accepted` + shared debounce/lock boundary:** Valid signed deliveries return `202 Accepted` immediately (with `GET /healthz` for local tunnel liveness). Coalesced triggers probe the per-role non-blocking run lock (`WithRoleRunLock`, scheduling a follow-up retry on `ErrLockBusy`) and spawn each installed sidecar binary (`SidecarBinaryPath` + `RoleHandlerCommand`), preserving pinned `config.env`, trusted-author checks, fleet pause, and quota gates. Keep slow cron polling enabled as the reconciliation fallback for machine sleep, tunnel drops, quota resets, and cooldown expiry.
 
 ## CLI Usage
@@ -215,6 +215,7 @@ go build -o bin/review-panel-ctl ./cmd/review-panel-ctl
 ./bin/review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title "<safe label>"] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]
 ./bin/review-panel-ctl needs-human poll [--repo <dir>]
 ./bin/review-panel-ctl parked-audit-gate [--repo <dir>] -- <cmd...>
+./bin/review-panel-ctl parked-audit-scan [--repo <dir>] [--json]
 ./bin/review-panel-ctl webhook serve [--registry <path>] [--sidecars-dir <dir>] [--listen <addr>]
 
 ./bin/review-panel-ctl project list [--registry <path>] [--json]

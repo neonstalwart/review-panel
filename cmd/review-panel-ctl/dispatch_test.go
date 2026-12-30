@@ -158,3 +158,76 @@ func TestHandleParkedAuditDispatchUsesInjectedLaunch(t *testing.T) {
 		t.Errorf("expected quota ok output, got %q", stdout.String())
 	}
 }
+
+func TestHandleParkedAuditDispatchDryRunAndInvalidStaleDays(t *testing.T) {
+	tmp := t.TempDir()
+	fakeAgy := filepath.Join(tmp, "agy")
+	script := "#!/bin/sh\ncat <<'EOF'\n{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.90},{\"id\":\"gemini-weekly\",\"remaining_fraction\":0.80}]}]}}}\nEOF\n"
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_BIN", fakeAgy)
+	t.Setenv("PARKED_AUDIT_SKIP_SCAN", "1")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	dispatcher, err := newCLIRoleDispatcher()
+	if err != nil {
+		t.Fatalf("newCLIRoleDispatcher: %v", err)
+	}
+
+	t.Run("dry-run does not launch", func(t *testing.T) {
+		t.Setenv("PARKED_AUDIT_DRY_RUN", "1")
+		t.Setenv("PARKED_AUDIT_STALE_DAYS", "14")
+		launched := false
+		var stdout bytes.Buffer
+		err := dispatcher.Dispatch(context.Background(), ctl.DispatchRequest{
+			Target:   ctl.DispatchTarget{Project: "demo", Role: ctl.RoleParkedAudit},
+			HomeDir:  tmp,
+			RepoDir:  tmp,
+			StateDir: ".review-panel",
+			CmdArgs:  []string{"agentapi", "new-conversation", "--", "prompt"},
+			Launch: func(_ context.Context, _ string, _ []string, _, _ io.Writer) error {
+				launched = true
+				return nil
+			},
+			Stdout: &stdout,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if launched {
+			t.Fatal("expected launch not to be called in dry-run")
+		}
+		if !strings.Contains(stdout.String(), "DRY_RUN: parked-audit") {
+			t.Errorf("unexpected stdout: %q", stdout.String())
+		}
+	})
+
+	t.Run("invalid stale days rejected", func(t *testing.T) {
+		t.Setenv("PARKED_AUDIT_DRY_RUN", "")
+		t.Setenv("PARKED_AUDIT_STALE_DAYS", "0")
+		err := dispatcher.Dispatch(context.Background(), ctl.DispatchRequest{
+			Target:   ctl.DispatchTarget{Project: "demo", Role: ctl.RoleParkedAudit},
+			HomeDir:  tmp,
+			RepoDir:  tmp,
+			StateDir: ".review-panel",
+			CmdArgs:  []string{"agentapi", "new-conversation", "--", "prompt"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "PARKED_AUDIT_STALE_DAYS") {
+			t.Fatalf("expected PARKED_AUDIT_STALE_DAYS error, got %v", err)
+		}
+	})
+
+	t.Run("configuredLabels includes SpecReady and Parked defaults", func(t *testing.T) {
+		t.Setenv("LABEL_SPEC_READY", "")
+		t.Setenv("LABEL_PARKED", "")
+		lbls := configuredLabels()
+		if lbls.SpecReady != ctl.DefaultLabelSpecReady {
+			t.Errorf("SpecReady = %q, want %q", lbls.SpecReady, ctl.DefaultLabelSpecReady)
+		}
+		if lbls.Parked != ctl.DefaultLabelParked {
+			t.Errorf("Parked = %q, want %q", lbls.Parked, ctl.DefaultLabelParked)
+		}
+	})
+}

@@ -7,22 +7,27 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
+const parkedAuditMaxConcurrency = 4
+
 // ParkedAuditGitHubClient is the strictly read-only GitHub subset required by
-// parked-audit-gate pre-flight scanning.
+// parked-audit-gate and parked-audit-scan.
 type ParkedAuditGitHubClient interface {
 	ListOpenIssues(ctx context.Context) ([]Issue, error)
 	ListBlockedBy(ctx context.Context, issueNum int) ([]Issue, error)
 }
 
-// ParkedAuditSummary summarizes open unapproved issues scanned by parked-audit-gate.
+// ParkedAuditSummary summarizes open unapproved issues scanned by parked-audit-scan.
 type ParkedAuditSummary struct {
-	Candidates     []Issue
-	NewlyUnblocked []int
-	Parked         []int
-	StaleSpecReady []int
+	Candidates     []Issue           `json:"candidates"`
+	NewlyUnblocked []int             `json:"newly_unblocked,omitempty"`
+	Parked         []int             `json:"parked,omitempty"`
+	StaleSpecReady []int             `json:"stale_spec_ready,omitempty"`
+	BlockedBy      map[int][]Issue   `json:"blocked_by,omitempty"`
+	Warnings       []string          `json:"warnings,omitempty"`
 }
 
 // IsParkedIssue reports whether issue is explicitly parked via the configured
@@ -38,9 +43,31 @@ func IsParkedIssue(issue Issue, parkedLabel string) bool {
 	return strings.Contains(strings.ToLower(issue.Title), "(parked)")
 }
 
+// FilterParkedAuditCandidates returns open non-PR issues lacking labels.Approved
+// and labels.PRReady, sorted ascending by issue number.
+func FilterParkedAuditCandidates(issues []Issue, labels LabelsConfig) []Issue {
+	lbls := labels.WithDefaults()
+	candidates := make([]Issue, 0, len(issues))
+	for _, issue := range issues {
+		if issue.PullRequest != nil {
+			continue
+		}
+		if issue.HasLabel(lbls.Approved) || issue.HasLabel(lbls.PRReady) {
+			continue
+		}
+		candidates = append(candidates, issue)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].Number < candidates[j].Number
+	})
+	return candidates
+}
+
 // ScanParkedAuditCandidates performs a strictly read-only scan of open issues
-// lacking labels.Approved and labels.PRReady, classifying newly unblocked,
-// parked, and stale unblocked spec-ready candidates.
+// lacking labels.Approved and labels.PRReady, checking native blocked_by
+// dependencies with bounded concurrency and classifying newly unblocked,
+// parked, and stale unblocked spec-ready candidates. Individual blocked_by
+// errors are recorded in Warnings rather than aborting the scan.
 func ScanParkedAuditCandidates(ctx context.Context, gh ParkedAuditGitHubClient, labels LabelsConfig, staleDays int, now time.Time) (*ParkedAuditSummary, error) {
 	lbls := labels.WithDefaults()
 	if staleDays <= 0 {
@@ -58,45 +85,68 @@ func ScanParkedAuditCandidates(ctx context.Context, gh ParkedAuditGitHubClient, 
 		return nil, err
 	}
 
-	candidates := make([]Issue, 0, len(issues))
-	for _, issue := range issues {
-		if issue.PullRequest != nil {
-			continue
-		}
-		if issue.HasLabel(lbls.Approved) || issue.HasLabel(lbls.PRReady) {
-			continue
-		}
-		candidates = append(candidates, issue)
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].Number < candidates[j].Number
-	})
-
+	candidates := FilterParkedAuditCandidates(issues, lbls)
 	summary := &ParkedAuditSummary{
 		Candidates: candidates,
 	}
-	for _, issue := range candidates {
+	if len(candidates) == 0 {
+		return summary, nil
+	}
+
+	type blockerResult struct {
+		blockers []Issue
+		err      error
+	}
+	results := make([]blockerResult, len(candidates))
+	sem := make(chan struct{}, parkedAuditMaxConcurrency)
+	var wg sync.WaitGroup
+	for i, issue := range candidates {
+		wg.Add(1)
+		go func(idx int, num int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx].err = ctx.Err()
+				return
+			}
+			blockers, berr := gh.ListBlockedBy(ctx, num)
+			results[idx] = blockerResult{blockers: blockers, err: berr}
+		}(i, issue.Number)
+	}
+	wg.Wait()
+
+	for i, issue := range candidates {
 		parked := IsParkedIssue(issue, lbls.Parked)
 		if parked {
 			summary.Parked = append(summary.Parked, issue.Number)
 		}
 
-		blockers, err := gh.ListBlockedBy(ctx, issue.Number)
-		if err != nil {
-			return nil, fmt.Errorf("check blocked_by for #%d: %w", issue.Number, err)
-		}
+		res := results[i]
 		hasOpenBlocker := false
-		for _, b := range blockers {
-			if strings.EqualFold(strings.TrimSpace(b.State), "open") {
-				hasOpenBlocker = true
-				break
+		if res.err != nil {
+			summary.Warnings = append(summary.Warnings, fmt.Sprintf("blocked_by lookup failed for #%d: %v", issue.Number, res.err))
+		} else {
+			if len(res.blockers) > 0 {
+				if summary.BlockedBy == nil {
+					summary.BlockedBy = make(map[int][]Issue)
+				}
+				compact := make([]Issue, 0, len(res.blockers))
+				for _, b := range res.blockers {
+					compact = append(compact, Issue{Number: b.Number, State: b.State})
+					if strings.EqualFold(strings.TrimSpace(b.State), "open") {
+						hasOpenBlocker = true
+					}
+				}
+				summary.BlockedBy[issue.Number] = compact
+				if !hasOpenBlocker {
+					summary.NewlyUnblocked = append(summary.NewlyUnblocked, issue.Number)
+				}
 			}
 		}
-		if len(blockers) > 0 && !hasOpenBlocker {
-			summary.NewlyUnblocked = append(summary.NewlyUnblocked, issue.Number)
-		}
 
-		if !parked && !hasOpenBlocker && issue.HasLabel(lbls.SpecReady) {
+		if !parked && res.err == nil && !hasOpenBlocker && issue.HasLabel(lbls.SpecReady) {
 			if rawUpdated := strings.TrimSpace(issue.UpdatedAt); rawUpdated != "" {
 				if updatedAt, parseErr := time.Parse(time.RFC3339, rawUpdated); parseErr == nil {
 					if now.Sub(updatedAt) > staleCutoff {
@@ -147,8 +197,9 @@ type ParkedAuditGateOptions struct {
 	Stdout        io.Writer
 }
 
-// RunParkedAuditGate scans open unapproved issues (skipping with zero tokens when
-// none exist) and checks live Gemini quota before launching CmdArgs.
+// RunParkedAuditGate checks whether any open unapproved issues exist (skipping
+// with zero tokens and without per-issue blocked_by fan-out when none exist)
+// and verifies live Gemini quota before launching CmdArgs.
 func RunParkedAuditGate(ctx context.Context, opts ParkedAuditGateOptions) ([]string, bool, error) {
 	stdout := opts.Stdout
 	if stdout == nil {
@@ -186,16 +237,16 @@ func runParkedAuditGateUnlocked(ctx context.Context, opts ParkedAuditGateOptions
 		if err != nil {
 			return nil, false, err
 		}
-		summary, err := ScanParkedAuditCandidates(ctx, gh, opts.Labels, opts.StaleDays, now)
+		issues, err := gh.ListOpenIssues(ctx)
 		if err != nil {
 			return nil, false, err
 		}
-		if len(summary.Candidates) == 0 {
+		candidates := FilterParkedAuditCandidates(issues, opts.Labels)
+		if len(candidates) == 0 {
 			fmt.Fprintln(stdout, "parked-audit: no unapproved open issues to audit; skipping.")
 			return nil, false, nil
 		}
-		fmt.Fprintf(stdout, "parked-audit: found %d candidate issue(s) (newly_unblocked=%d, parked=%d, stale_spec_ready=%d)\n",
-			len(summary.Candidates), len(summary.NewlyUnblocked), len(summary.Parked), len(summary.StaleSpecReady))
+		fmt.Fprintf(stdout, "parked-audit: found %d candidate issue(s)\n", len(candidates))
 	}
 
 	quota, err := opts.CheckQuota(ctx)

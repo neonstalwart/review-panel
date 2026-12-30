@@ -635,3 +635,48 @@ func TestListRepoLabelsPaginated(t *testing.T) {
 		t.Fatalf("unexpected labels: %+v", labels)
 	}
 }
+
+func TestGitHubClientListOpenIssues(t *testing.T) {
+	const baseURL = "http://github.test"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/neonstalwart/review-panel/issues" {
+			http.NotFound(w, r)
+			return
+		}
+		page := r.URL.Query().Get("page")
+		if page == "" {
+			q := r.URL.Query()
+			if q.Get("state") != "open" || q.Get("sort") != "updated" || q.Get("direction") != "asc" || q.Get("per_page") != "100" {
+				t.Errorf("unexpected ListOpenIssues query: %s", r.URL.RawQuery)
+			}
+			w.Header().Set("Link", `<`+baseURL+`/repos/neonstalwart/review-panel/issues?page=2>; rel="next"`)
+			_, _ = w.Write([]byte(`[
+				{"number": 20, "title": "PR item", "state": "open", "pull_request": {"url": "https://api.github.com/pulls/20"}},
+				{"number": 21, "title": "Oldest issue", "state": "open", "updated_at": "2026-01-01T00:00:00Z"}
+			]`))
+			return
+		}
+		if page == "2" {
+			_, _ = w.Write([]byte(`[
+				{"number": 22, "title": "Second page issue", "state": "open", "updated_at": "2026-01-02T00:00:00Z"}
+			]`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	client := &GitHubClient{
+		BaseURL:    baseURL,
+		Owner:      "neonstalwart",
+		Repo:       "review-panel",
+		Token:      "test-token",
+		HTTPClient: newTestHTTPClient(handler),
+	}
+	issues, err := client.ListOpenIssues(context.Background())
+	if err != nil {
+		t.Fatalf("ListOpenIssues: %v", err)
+	}
+	if len(issues) != 2 || issues[0].Number != 21 || issues[1].Number != 22 {
+		t.Fatalf("unexpected issues (expected PR #20 excluded and 2 pages merged): %+v", issues)
+	}
+}

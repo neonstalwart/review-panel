@@ -28,20 +28,17 @@ When `review-panel-ctl install` (or `install-all`) installs a project's `parked-
 
 Run read-only queries from `{{REPO_DIR}}`:
 
-1. List open issues (excluding those labeled `{{LABEL_APPROVED}}` or `{{LABEL_PR_READY}}`):
+1. Scan open unapproved issues (excluding `{{LABEL_APPROVED}}` and `{{LABEL_PR_READY}}`) and their native GitHub `blocked_by` dependencies using the strictly read-only control binary (never invoke `gh api`):
    ```bash
-   {{GH_BIN}} issue list --state open --json number,title,labels,updatedAt,createdAt,url --limit 100
+   {{CTL_BIN}} parked-audit-scan --repo {{REPO_DIR}} --json
    ```
-2. For each candidate issue `#<N>`, check native GitHub `blocked_by` dependencies (read-only GET):
-   ```bash
-   {{GH_BIN}} api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by --jq '[.[] | {number, state}]'
-   ```
-3. Inspect recently merged PRs and recently closed issues (e.g., last 20) to check revisit triggers and architectural drift:
+   This returns `candidates`, `newly_unblocked`, `parked`, `stale_spec_ready`, `blocked_by`, and any `warnings` without pagination limits or write privileges.
+2. Inspect recently merged PRs and recently closed issues (e.g., last 20) to check revisit triggers and architectural drift:
    ```bash
    {{GH_BIN}} pr list --state merged --json number,title,mergedAt,url --limit 20
    {{GH_BIN}} issue list --state closed --json number,title,closedAt,url --limit 20
    ```
-4. Inspect individual issue bodies (`{{GH_BIN}} issue view <N> --json number,title,body,labels,updatedAt,url`) only for candidates relevant to the four buckets below.
+3. Inspect individual issue bodies (`{{GH_BIN}} issue view <N> --json number,title,body,labels,updatedAt,url`) only for candidates relevant to the four buckets below.
 
 ## 2. Classify into the Four Scan Buckets
 

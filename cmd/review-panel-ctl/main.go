@@ -28,6 +28,8 @@ func main() {
 		err = runNeedsHumanCmd(ctx, os.Args[2:])
 	case "parked-audit-gate":
 		err = runParkedAuditGateCmd(ctx, os.Args[2:])
+	case "parked-audit-scan":
+		err = runParkedAuditScanCmd(ctx, os.Args[2:])
 	case "pr-review-gate":
 		err = runPRReviewGateCmd(ctx, os.Args[2:])
 	case "pr-review-defer-blackout":
@@ -82,13 +84,14 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|needs-human|parked-audit-gate|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project|webhook> [options]")
+	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|needs-human|parked-audit-gate|parked-audit-scan|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project|webhook> [options]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title <label>] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch register --pr <N> [--issue <N>] --worktree <path> [--branch <name>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch poll [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl needs-human poll [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl parked-audit-gate [--repo <dir>] -- <cmd...>")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl parked-audit-scan [--repo <dir>] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-defer-blackout [--pr <N>] [--head-sha <sha>] [--until <RFC3339>] [--repo <dir>]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-review-register --pr <N> --head-sha <sha> [--round <k>] [--progress <progressing|stalled|oscillating>] [--progress-reason <text>] [--repo <dir>]")

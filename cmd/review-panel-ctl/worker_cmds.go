@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -390,6 +391,54 @@ func runParkedAuditGateCmd(ctx context.Context, args []string) error {
 		return errors.New("usage: review-panel-ctl parked-audit-gate [--repo <dir>] -- <cmd...>")
 	}
 	return dispatchCLIRole(ctx, ctl.RoleParkedAudit, *repoFlag, cmdArgs, execCommandLaunch)
+}
+
+func runParkedAuditScanCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("parked-audit-scan", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	jsonOut := fs.Bool("json", false, "Emit JSON scan summary")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional args: %v", fs.Args())
+	}
+	_, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleParkedAudit, roleConfigOptions{
+		nonPrivKeys: roleNonPrivilegedEnvKeys(ctl.RoleParkedAudit),
+	})
+	if err != nil {
+		return err
+	}
+	staleDays, err := ctl.ParsePositiveIntEnv("PARKED_AUDIT_STALE_DAYS", ctl.DefaultParkedAuditStaleDays)
+	if err != nil {
+		return err
+	}
+	ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+	scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	gh, _, err := newGitHubClientForRepo(scanCtx, repoDir, ghBin)
+	if err != nil {
+		return err
+	}
+	summary, err := ctl.ScanParkedAuditCandidates(scanCtx, gh, configuredLabels(), staleDays, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+	}
+	fmt.Printf("parked-audit-scan: candidates=%d newly_unblocked=%d parked=%d stale_spec_ready=%d\n",
+		len(summary.Candidates), len(summary.NewlyUnblocked), len(summary.Parked), len(summary.StaleSpecReady))
+	for _, w := range summary.Warnings {
+		fmt.Fprintf(os.Stderr, "warn: %s\n", w)
+	}
+	return nil
 }
 
 func handleParkedAuditDispatch(ctx context.Context, req ctl.DispatchRequest) error {

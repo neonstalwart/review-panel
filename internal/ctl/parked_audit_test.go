@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -142,6 +143,46 @@ func TestScanParkedAuditCandidates(t *testing.T) {
 	if !reflect.DeepEqual(summary.StaleSpecReady, []int{10}) {
 		t.Errorf("StaleSpecReady = %v, want [10]", summary.StaleSpecReady)
 	}
+	if len(summary.Warnings) != 0 {
+		t.Errorf("unexpected Warnings: %v", summary.Warnings)
+	}
+	if len(summary.BlockedBy[10]) != 1 || summary.BlockedBy[10][0].Number != 5 {
+		t.Errorf("unexpected BlockedBy[10]: %+v", summary.BlockedBy[10])
+	}
+}
+
+func TestScanParkedAuditCandidatesToleratesBlockerErrors(t *testing.T) {
+	now := time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC)
+	gh := &fakeParkedAuditGH{
+		openIssues: []Issue{
+			{
+				Number:    10,
+				Title:     "Spec with blocker error",
+				Labels:    []Label{{Name: "agent:spec-ready"}},
+				UpdatedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
+			},
+			{
+				Number:    11,
+				Title:     "Parked idea",
+				Labels:    []Label{{Name: "parked"}},
+				UpdatedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
+			},
+		},
+		blockErr: errors.New("boom"),
+	}
+	summary, err := ScanParkedAuditCandidates(context.Background(), gh, LabelsConfig{}, 14, now)
+	if err != nil {
+		t.Fatalf("expected warnings instead of fatal error, got: %v", err)
+	}
+	if len(summary.Warnings) != 2 {
+		t.Fatalf("len(Warnings) = %d, want 2: %v", len(summary.Warnings), summary.Warnings)
+	}
+	if !reflect.DeepEqual(summary.Parked, []int{11}) {
+		t.Errorf("Parked = %v, want [11]", summary.Parked)
+	}
+	if len(summary.StaleSpecReady) != 0 {
+		t.Errorf("expected #10 excluded from StaleSpecReady on blocker error, got %v", summary.StaleSpecReady)
+	}
 }
 
 func TestRunParkedAuditGate(t *testing.T) {
@@ -211,6 +252,7 @@ func TestRunParkedAuditGate(t *testing.T) {
 			GitHubFactory: func(context.Context) (ParkedAuditGitHubClient, error) {
 				return &fakeParkedAuditGH{
 					openIssues: []Issue{{Number: 9, Title: "Idea (parked)"}},
+					blockErr:   errors.New("ListBlockedBy must not be called by gate"),
 				}, nil
 			},
 			CheckQuota: func(context.Context) (*QuotaResult, error) {
@@ -350,14 +392,20 @@ func TestParkedAuditRegistryAndInstaller(t *testing.T) {
 		"parked-audit-gate",
 		"CRON_TZ=America/Denver 0 9 * * 1",
 		"--model=gemini-3.5-flash-lite",
+		"parked-audit-scan)",
 		"command(/opt/homebrew/bin/gh issue list)",
-		"command(/opt/homebrew/bin/gh api repos/)",
 	} {
 		if !strings.Contains(scText, want) {
 			t.Errorf("sidecar.json missing %q", want)
 		}
 	}
+	var scParsed sidecarConfig
+	if err := json.Unmarshal(scRaw, &scParsed); err != nil {
+		t.Fatalf("unmarshal sidecar.json: %v", err)
+	}
+	grantsText := strings.Join(scParsed.AgentPermissions.AccessGrants, "\n")
 	for _, forbidden := range []string{
+		"gh api",
 		"gh issue edit",
 		"gh issue comment",
 		"gh issue create",
@@ -366,8 +414,8 @@ func TestParkedAuditRegistryAndInstaller(t *testing.T) {
 		"git push",
 		"git commit",
 	} {
-		if strings.Contains(scText, forbidden) {
-			t.Errorf("sidecar.json must not grant mutating command %q", forbidden)
+		if strings.Contains(grantsText, forbidden) {
+			t.Errorf("sidecar.json access_grants must not grant %q: %v", forbidden, scParsed.AgentPermissions.AccessGrants)
 		}
 	}
 
