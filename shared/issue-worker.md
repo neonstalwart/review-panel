@@ -58,7 +58,7 @@ Create these repository labels once if they do not exist yet:
    {{GH_BIN}} api repos/{owner}/{repo}/issues/<N>/dependencies/blocked_by --jq '[.[] | select(.state == "open") | .number]'
    ```
    Skip `#<N>` if the returned array is non-empty (has an open blocker).
-4. Pick the single oldest unblocked qualifying issue `#<N>`. If none qualify, exit cleanly (`"No approved issues in queue."`, briefly noting any skipped blocked issue numbers).
+4. Pick the single oldest unblocked qualifying issue `#<N>`. If none qualify, run `{{CTL_BIN}} lifecycle --state done --origin auto --archive-sweep` as a standalone final tool call and exit cleanly (`"No approved issues in queue."`, briefly noting any skipped blocked issue numbers).
 
 ## 3. Claim & Isolate in a Worktree
 
@@ -164,11 +164,15 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
      {{GH_BIN}} issue edit <N> --add-label "{{LABEL_NEEDS_HUMAN}}"
      ```
   4. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force {{STATE_DIR}}/worktrees/issue-<N>` and `git branch -D {{BRANCH_PREFIX}}issue-<N>`); otherwise leave the worktree intact and note the branch in your comment.
-  5. Set the conversation lifecycle state to `waiting` (`💤`) as a standalone final tool call so it surfaces in the sidebar for review:
+  5. Set the conversation lifecycle state to `waiting` (`💤`) as a standalone final tool call so it surfaces in the sidebar for review (and sweep any prior idle `✅` auto conversations):
      ```bash
-     {{CTL_BIN}} lifecycle --state waiting --origin auto
+     {{CTL_BIN}} lifecycle --state waiting --origin auto --archive-sweep
      ```
 - **Transient quota / rate-limit error** (where retrying on a later run is desired):
   1. Remove only `{{LABEL_IN_PROGRESS}}` (`{{GH_BIN}} issue edit <N> --remove-label "{{LABEL_IN_PROGRESS}}"`) — keep `{{LABEL_APPROVED}}` so a future scheduled run can retry once quota recovers.
   2. Write a concise comment noting the transient error to a scratch file and post it on `#<N>` via `{{GH_BIN}} issue comment <N> --body-file <scratch-dir>/issue-<N>-retry.md`.
   3. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force {{STATE_DIR}}/worktrees/issue-<N>` and `git branch -D {{BRANCH_PREFIX}}issue-<N>`).
+  4. Mark the conversation `done` (`✅`) as a standalone final tool call so the archive sweep cleans it up once idle:
+     ```bash
+     {{CTL_BIN}} lifecycle --state done --origin auto --archive-sweep
+     ```
