@@ -90,6 +90,7 @@ func TestScanParkedAuditCandidates(t *testing.T) {
 			{
 				Number:    10,
 				Title:     "Unblocked stale spec",
+				Body:      "untrusted body content",
 				Labels:    []Label{{Name: "agent:spec-ready"}},
 				UpdatedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
 			},
@@ -146,8 +147,46 @@ func TestScanParkedAuditCandidates(t *testing.T) {
 	if len(summary.Warnings) != 0 {
 		t.Errorf("unexpected Warnings: %v", summary.Warnings)
 	}
-	if len(summary.BlockedBy[10]) != 1 || summary.BlockedBy[10][0].Number != 5 {
+	if len(summary.BlockedBy[10]) != 1 || summary.BlockedBy[10][0].Number != 5 || summary.BlockedBy[10][0].State != "closed" {
 		t.Errorf("unexpected BlockedBy[10]: %+v", summary.BlockedBy[10])
+	}
+	// Verify body is stripped and BlockedBy encodes compactly without empty title/labels.
+	raw, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	if strings.Contains(string(raw), `"body"`) {
+		t.Errorf("expected candidate body omitted from JSON: %s", string(raw))
+	}
+	blockedRaw, err := json.Marshal(summary.BlockedBy)
+	if err != nil {
+		t.Fatalf("marshal BlockedBy: %v", err)
+	}
+	if strings.Contains(string(blockedRaw), `"labels"`) || strings.Contains(string(blockedRaw), `"title"`) {
+		t.Errorf("expected compact blocker without title/labels in JSON: %s", string(blockedRaw))
+	}
+}
+
+func TestScanParkedAuditCandidatesFatalErrors(t *testing.T) {
+	now := time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"context canceled", context.Canceled},
+		{"context deadline exceeded", context.DeadlineExceeded},
+		{"github 401", &GitHubHTTPError{StatusCode: 401, Body: "unauthorized"}},
+		{"github 403", &GitHubHTTPError{StatusCode: 403, Body: "rate limit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := &fakeParkedAuditGH{
+				openIssues: []Issue{{Number: 10, Title: "Spec"}},
+				blockErr:   tc.err,
+			}
+			if _, err := ScanParkedAuditCandidates(context.Background(), gh, LabelsConfig{}, 14, now); err == nil {
+				t.Fatalf("expected fatal error for %s, got nil", tc.name)
+			}
+		})
 	}
 }
 

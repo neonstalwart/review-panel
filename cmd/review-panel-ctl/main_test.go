@@ -203,6 +203,18 @@ func TestCLIProjectInstallUninstallAndBlackoutGuard(t *testing.T) {
 	if unpinOut, err := runEnv([]string{"AUTOWORKER_ALLOW_UNPINNED="}, bin, "needs-human", "poll", "--repo", repoDir); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
 		t.Fatalf("expected unpinned needs-human poll to fail closed, got (%q, %v)", unpinOut, err)
 	}
+	if unpinOut, err := runEnv([]string{"REVIEW_PANEL_CTL_ALLOW_UNPINNED=", "AUTOWORKER_ALLOW_UNPINNED="}, bin, "parked-audit-scan", "--repo", repoDir); err == nil || !strings.Contains(unpinOut, "missing pinned config") {
+		t.Fatalf("expected unpinned parked-audit-scan to fail closed, got (%q, %v)", unpinOut, err)
+	}
+	if posOut, err := runEnv([]string{"REVIEW_PANEL_CTL_ALLOW_UNPINNED=1"}, bin, "parked-audit-scan", "--repo", repoDir, "extra-arg"); err == nil || !strings.Contains(posOut, "unexpected positional args") {
+		t.Fatalf("expected parked-audit-scan positional arg rejected, got (%q, %v)", posOut, err)
+	}
+	if staleOut, err := runEnv([]string{"REVIEW_PANEL_CTL_ALLOW_UNPINNED=1", "PARKED_AUDIT_STALE_DAYS=0"}, bin, "parked-audit-scan", "--repo", repoDir); err == nil || !strings.Contains(staleOut, "PARKED_AUDIT_STALE_DAYS") {
+		t.Fatalf("expected parked-audit-scan invalid PARKED_AUDIT_STALE_DAYS rejected, got (%q, %v)", staleOut, err)
+	}
+	if misOut, err := runEnv(nil, demoGateBin, "parked-audit-scan", "--repo", repo2Dir); err == nil || !strings.Contains(misOut, "does not match pinned sidecar repo") {
+		t.Fatalf("expected parked-audit-scan --repo mismatch rejected, got (%q, %v)", misOut, err)
+	}
 
 	// Unpinned gate with AUTOWORKER_ALLOW_UNPINNED=1 loads MIN_QUOTA_5H from local/automation.env
 	// while still refusing GATE_SKIP_QUEUE=1 from local/automation.env.

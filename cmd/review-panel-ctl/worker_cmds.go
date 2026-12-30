@@ -452,8 +452,7 @@ func handleParkedAuditDispatch(ctx context.Context, req ctl.DispatchRequest) err
 		if err != nil {
 			return err
 		}
-		staleDays, err := ctl.ParsePositiveIntEnv("PARKED_AUDIT_STALE_DAYS", ctl.DefaultParkedAuditStaleDays)
-		if err != nil {
+		if _, err := ctl.ParsePositiveIntEnv("PARKED_AUDIT_STALE_DAYS", ctl.DefaultParkedAuditStaleDays); err != nil {
 			return err
 		}
 		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
@@ -464,13 +463,12 @@ func handleParkedAuditDispatch(ctx context.Context, req ctl.DispatchRequest) err
 
 		skipScan := os.Getenv("PARKED_AUDIT_SKIP_SCAN") == "1"
 		launchArgs, shouldLaunch, err := ctl.RunParkedAuditGate(gateCtx, ctl.ParkedAuditGateOptions{
-			SkipScan:  skipScan,
-			DryRun:    dryRun,
-			StaleDays: staleDays,
-			Labels:    configuredLabels(),
-			RepoDir:   req.RepoDir,
-			StateDir:  req.StateDir,
-			LockHeld:  !dryRun,
+			SkipScan: skipScan,
+			DryRun:   dryRun,
+			Labels:   configuredLabels(),
+			RepoDir:  req.RepoDir,
+			StateDir: req.StateDir,
+			LockHeld: !dryRun,
 			GitHubFactory: func(ctx context.Context) (ctl.ParkedAuditGitHubClient, error) {
 				gh, _, err := newGitHubClientForRepo(ctx, req.RepoDir, ghBin)
 				return gh, err
