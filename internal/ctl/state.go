@@ -107,7 +107,7 @@ func RoleRunLockPath(lockDir, role string) (string, error) {
 	}
 	r := strings.TrimSpace(role)
 	switch r {
-	case RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman:
+	case RoleIssueWorker, RolePRWatcher, RolePRReviewer, RoleNeedsHuman, RoleParkedAudit:
 		return filepath.Join(dir, fmt.Sprintf(".%s.run.lock", r)), nil
 	default:
 		return "", fmt.Errorf("unknown role %q", role)

@@ -16,6 +16,8 @@ func roleNonPrivilegedEnvKeys(role string) []string {
 		return nonPrivilegedReviewerGateEnvKeys
 	case ctl.RoleNeedsHuman:
 		return nonPrivilegedNeedsHumanEnvKeys
+	case ctl.RoleParkedAudit:
+		return nonPrivilegedParkedAuditEnvKeys
 	default:
 		return nil
 	}
@@ -36,6 +38,7 @@ func newCLIRoleDispatcher() (*ctl.RoleDispatcher, error) {
 		ctl.RolePRWatcher:   handlePRWatcherDispatch,
 		ctl.RolePRReviewer:  handlePRReviewerDispatch,
 		ctl.RoleNeedsHuman:  handleNeedsHumanDispatch,
+		ctl.RoleParkedAudit: handleParkedAuditDispatch,
 	})
 }
 

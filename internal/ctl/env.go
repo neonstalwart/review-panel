@@ -32,6 +32,8 @@ const (
 	DefaultNeedsHumanMinQuota5H     = 0.10
 	DefaultNeedsHumanMinQuotaWeekly = 0.10
 	DefaultNeedsHumanCooldown       = "1h"
+	DefaultParkedAuditSchedule      = "0 9 * * 1"
+	DefaultParkedAuditStaleDays     = 14
 	DefaultMaxReviewRounds          = 10
 	DefaultMaxPendingReviews     = 0
 	DefaultMaxOpenAgentPRs       = 8
@@ -49,6 +51,8 @@ const (
 	DefaultLabelNeedsHuman       = "agent:needs-human"
 	DefaultLabelReviewInProgress = "agent:review-in-progress"
 	DefaultLabelNeedsHumanReview = "needs-human-review"
+	DefaultLabelSpecReady        = "agent:spec-ready"
+	DefaultLabelParked           = "parked"
 	DefaultAgentMarker           = "<!-- review-panel-ctl-agent -->"
 	DefaultReviewerMarkerPrefix  = "review-panel-ctl-reviewer"
 	PinnedConfigFilename         = "config.env"
@@ -63,6 +67,8 @@ type LabelsConfig struct {
 	NeedsHuman       string `json:"needs_human,omitempty"`
 	ReviewInProgress string `json:"review_in_progress,omitempty"`
 	NeedsHumanReview string `json:"needs_human_review,omitempty"`
+	SpecReady        string `json:"spec_ready,omitempty"`
+	Parked           string `json:"parked,omitempty"`
 }
 
 // WithDefaults returns a copy of c with any empty label fields filled from defaults.
@@ -85,6 +91,12 @@ func (c LabelsConfig) WithDefaults() LabelsConfig {
 	}
 	if strings.TrimSpace(out.NeedsHumanReview) == "" {
 		out.NeedsHumanReview = DefaultLabelNeedsHumanReview
+	}
+	if strings.TrimSpace(out.SpecReady) == "" {
+		out.SpecReady = DefaultLabelSpecReady
+	}
+	if strings.TrimSpace(out.Parked) == "" {
+		out.Parked = DefaultLabelParked
 	}
 	return out
 }

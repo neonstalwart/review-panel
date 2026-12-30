@@ -375,3 +375,71 @@ func handleNeedsHumanDispatch(ctx context.Context, req ctl.DispatchRequest) erro
 		})
 	})
 }
+
+func runParkedAuditGateCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("parked-audit-gate", flag.ContinueOnError)
+	repoFlag := fs.String("repo", "", "Repository root directory")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		return errors.New("usage: review-panel-ctl parked-audit-gate [--repo <dir>] -- <cmd...>")
+	}
+	return dispatchCLIRole(ctx, ctl.RoleParkedAudit, *repoFlag, cmdArgs, execCommandLaunch)
+}
+
+func handleParkedAuditDispatch(ctx context.Context, req ctl.DispatchRequest) error {
+	if len(req.CmdArgs) == 0 {
+		return errors.New("parked-audit: launch command is required")
+	}
+	dryRun := os.Getenv("PARKED_AUDIT_DRY_RUN") == "1"
+	lockDir := filepath.Join(req.RepoDir, req.StateDir)
+	return runWithCLIRoleLock(lockDir, ctl.RoleParkedAudit, "parked-audit: another run is already in progress; skipping.", dryRun, req.Stdout, func() error {
+		min5h, minWeekly, err := loadQuotaThresholds()
+		if err != nil {
+			return err
+		}
+		staleDays, err := ctl.ParsePositiveIntEnv("PARKED_AUDIT_STALE_DAYS", ctl.DefaultParkedAuditStaleDays)
+		if err != nil {
+			return err
+		}
+		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
+
+		gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+
+		skipScan := os.Getenv("PARKED_AUDIT_SKIP_SCAN") == "1"
+		launchArgs, shouldLaunch, err := ctl.RunParkedAuditGate(gateCtx, ctl.ParkedAuditGateOptions{
+			SkipScan:  skipScan,
+			DryRun:    dryRun,
+			StaleDays: staleDays,
+			Labels:    configuredLabels(),
+			RepoDir:   req.RepoDir,
+			StateDir:  req.StateDir,
+			LockHeld:  !dryRun,
+			GitHubFactory: func(ctx context.Context) (ctl.ParkedAuditGitHubClient, error) {
+				gh, _, err := newGitHubClientForRepo(ctx, req.RepoDir, ghBin)
+				return gh, err
+			},
+			CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
+				return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
+			},
+			CmdArgs: req.CmdArgs,
+			Stdout:  req.Stdout,
+		})
+		cancel()
+		runBestEffortArchiveSweep(ctx, "parked-audit", os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN"), dryRun, nil, req.Stdout, req.Stderr)
+		if err != nil {
+			return err
+		}
+		if !shouldLaunch {
+			return nil
+		}
+		return req.Launch(ctx, req.RepoDir, launchArgs, req.Stdout, req.Stderr)
+	})
+}

@@ -25,6 +25,10 @@ var nonPrivilegedNeedsHumanEnvKeys = []string{
 	"NEEDS_HUMAN_DRY_RUN",
 }
 
+var nonPrivilegedParkedAuditEnvKeys = []string{
+	"PARKED_AUDIT_DRY_RUN",
+}
+
 func envOrDefault(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -90,6 +94,8 @@ func configuredLabels() ctl.LabelsConfig {
 		NeedsHuman:       os.Getenv("LABEL_NEEDS_HUMAN"),
 		ReviewInProgress: os.Getenv("LABEL_REVIEW_IN_PROGRESS"),
 		NeedsHumanReview: os.Getenv("LABEL_NEEDS_HUMAN_REVIEW"),
+		SpecReady:        os.Getenv("LABEL_SPEC_READY"),
+		Parked:           os.Getenv("LABEL_PARKED"),
 	}).WithDefaults()
 }
 

@@ -86,6 +86,7 @@ type RolesConfig struct {
 	PRWatcher   RoleConfig `json:"pr_watcher,omitempty"`
 	PRReviewer  RoleConfig `json:"pr_reviewer,omitempty"`
 	NeedsHuman  RoleConfig `json:"needs_human,omitempty"`
+	ParkedAudit RoleConfig `json:"parked_audit,omitempty"`
 }
 
 // RegistryDefaults defines host-level defaults inherited by projects unless overridden.
@@ -99,6 +100,7 @@ type RegistryDefaults struct {
 	NeedsHumanMinQuota5H     *float64 `json:"needs_human_min_quota_5h,omitempty"`
 	NeedsHumanMinQuotaWeekly *float64 `json:"needs_human_min_quota_weekly,omitempty"`
 	NeedsHumanCooldown       string   `json:"needs_human_cooldown,omitempty"`
+	ParkedAuditStaleDays     *int     `json:"parked_audit_stale_days,omitempty"`
 	MaxPendingReviews        *int     `json:"max_pending_reviews,omitempty"`
 	MaxOpenAgentPRs          *int     `json:"max_open_agent_prs,omitempty"`
 	MaxReviewRounds          *int     `json:"max_review_rounds,omitempty"`
@@ -125,6 +127,7 @@ type ProjectConfig struct {
 	NeedsHumanMinQuota5H     *float64         `json:"needs_human_min_quota_5h,omitempty"`
 	NeedsHumanMinQuotaWeekly *float64         `json:"needs_human_min_quota_weekly,omitempty"`
 	NeedsHumanCooldown       string           `json:"needs_human_cooldown,omitempty"`
+	ParkedAuditStaleDays     *int             `json:"parked_audit_stale_days,omitempty"`
 	MaxPendingReviews        *int             `json:"max_pending_reviews,omitempty"`
 	MaxOpenAgentPRs          *int             `json:"max_open_agent_prs,omitempty"`
 	MaxReviewRounds          *int             `json:"max_review_rounds,omitempty"`
@@ -183,6 +186,7 @@ type RepoDefaults struct {
 	NeedsHumanMinQuota5H     *float64     `json:"needs_human_min_quota_5h,omitempty"`
 	NeedsHumanMinQuotaWeekly *float64     `json:"needs_human_min_quota_weekly,omitempty"`
 	NeedsHumanCooldown       string       `json:"needs_human_cooldown,omitempty"`
+	ParkedAuditStaleDays     *int         `json:"parked_audit_stale_days,omitempty"`
 	MaxPendingReviews        *int         `json:"max_pending_reviews,omitempty"`
 	MaxOpenAgentPRs          *int         `json:"max_open_agent_prs,omitempty"`
 	MaxReviewRounds          *int         `json:"max_review_rounds,omitempty"`
@@ -223,6 +227,7 @@ type ResolvedProject struct {
 	NeedsHumanMinQuota5H     float64
 	NeedsHumanMinQuotaWeekly float64
 	NeedsHumanCooldown       string
+	ParkedAuditStaleDays     int
 	MaxPendingReviews        int
 	MaxOpenAgentPRs          int
 	MaxReviewRounds          int
@@ -245,6 +250,7 @@ type ResolvedProject struct {
 	PRWatcher                ResolvedRole
 	PRReviewer               ResolvedRole
 	NeedsHuman               ResolvedRole
+	ParkedAudit              ResolvedRole
 }
 
 func decodeStrictJSON(path string, raw []byte, dst any) error {
@@ -494,6 +500,10 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	} else if dur < 0 {
 		return nil, fmt.Errorf("project %q: needs_human_cooldown=%q must be >= 0", projectName, nhCooldown)
 	}
+	parkedStaleDays := firstInt(DefaultParkedAuditStaleDays, pc.ParkedAuditStaleDays, reg.Defaults.ParkedAuditStaleDays, repoDefaults.ParkedAuditStaleDays)
+	if parkedStaleDays <= 0 {
+		return nil, fmt.Errorf("project %q: parked_audit_stale_days=%d must be > 0", projectName, parkedStaleDays)
+	}
 
 	maxPending := firstInt(DefaultMaxPendingReviews, pc.MaxPendingReviews, reg.Defaults.MaxPendingReviews, repoDefaults.MaxPendingReviews)
 	if maxPending < 0 {
@@ -543,6 +553,8 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		NeedsHuman:       firstNonEmpty(pc.Labels.NeedsHuman, repoDefaults.Labels.NeedsHuman),
 		ReviewInProgress: firstNonEmpty(pc.Labels.ReviewInProgress, repoDefaults.Labels.ReviewInProgress),
 		NeedsHumanReview: firstNonEmpty(pc.Labels.NeedsHumanReview, repoDefaults.Labels.NeedsHumanReview),
+		SpecReady:        firstNonEmpty(pc.Labels.SpecReady, repoDefaults.Labels.SpecReady),
+		Parked:           firstNonEmpty(pc.Labels.Parked, repoDefaults.Labels.Parked),
 	}.WithDefaults()
 	for _, lf := range []struct {
 		name string
@@ -554,6 +566,8 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		{"labels.needs_human", &labels.NeedsHuman},
 		{"labels.review_in_progress", &labels.ReviewInProgress},
 		{"labels.needs_human_review", &labels.NeedsHumanReview},
+		{"labels.spec_ready", &labels.SpecReady},
+		{"labels.parked", &labels.Parked},
 	} {
 		validated, lerr := ValidateLabel(lf.name, *lf.val)
 		if lerr != nil {
@@ -625,6 +639,10 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 	if err != nil {
 		return nil, fmt.Errorf("project %q: roles.needs_human: %w", projectName, err)
 	}
+	parkedAudit, err := resolveRole(pc.Roles.ParkedAudit, false, DefaultParkedAuditSchedule, defModel)
+	if err != nil {
+		return nil, fmt.Errorf("project %q: roles.parked_audit: %w", projectName, err)
+	}
 
 	allowed := make([]string, 0, len(pc.AllowedAuthors)+2)
 	seenAllowed := make(map[string]struct{}, len(pc.AllowedAuthors)+2)
@@ -666,6 +684,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		NeedsHumanMinQuota5H:     nhMin5h,
 		NeedsHumanMinQuotaWeekly: nhMinWeekly,
 		NeedsHumanCooldown:       nhCooldown,
+		ParkedAuditStaleDays:     parkedStaleDays,
 		MaxPendingReviews:        maxPending,
 		MaxOpenAgentPRs:      maxOpen,
 		MaxReviewRounds:      maxRounds,
@@ -688,6 +707,7 @@ func ResolveProject(reg *ProjectRegistry, name, homeDir string) (*ResolvedProjec
 		PRWatcher:                prWatcher,
 		PRReviewer:               prReviewer,
 		NeedsHuman:               needsHuman,
+		ParkedAudit:              parkedAudit,
 	}, nil
 }
 

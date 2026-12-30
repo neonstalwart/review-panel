@@ -33,6 +33,8 @@ type Issue struct {
 	State       string           `json:"state"`
 	Body        string           `json:"body,omitempty"`
 	HTMLURL     string           `json:"html_url,omitempty"`
+	CreatedAt   string           `json:"created_at,omitempty"`
+	UpdatedAt   string           `json:"updated_at,omitempty"`
 	Labels      []Label          `json:"labels"`
 	PullRequest *json.RawMessage `json:"pull_request,omitempty"`
 }
@@ -436,6 +438,27 @@ func getPaginated[T any](ctx context.Context, c *GitHubClient, startURL string) 
 		}
 	}
 	return all, nil
+}
+
+// ListOpenIssues lists all open issues ordered by oldest updated first,
+// excluding pull requests returned by GitHub's /issues endpoint.
+func (c *GitHubClient) ListOpenIssues(ctx context.Context) ([]Issue, error) {
+	startURL := fmt.Sprintf(
+		"%s/repos/%s/%s/issues?state=open&sort=updated&direction=asc&per_page=100",
+		c.baseURL(), c.Owner, c.Repo,
+	)
+	items, err := getPaginated[Issue](ctx, c, startURL)
+	if err != nil {
+		return nil, err
+	}
+	issues := make([]Issue, 0, len(items))
+	for _, item := range items {
+		if item.PullRequest != nil {
+			continue
+		}
+		issues = append(issues, item)
+	}
+	return issues, nil
 }
 
 // ListIssuesByLabel lists open issues with the given label oldest-first,

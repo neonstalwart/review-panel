@@ -10,6 +10,7 @@
     "needs_human_min_quota_5h": 0.10,
     "needs_human_min_quota_weekly": 0.10,
     "needs_human_cooldown": "1h",
+    "parked_audit_stale_days": 14,
     "max_pending_reviews": 0,
     "max_open_agent_prs": 8,
     "max_review_rounds": 10,

@@ -244,6 +244,9 @@ func runProjectListCmd(args []string) error {
 		if p.NeedsHuman.Enabled {
 			roles = append(roles, ctl.RoleNeedsHuman)
 		}
+		if p.ParkedAudit.Enabled {
+			roles = append(roles, ctl.RoleParkedAudit)
+		}
 		items = append(items, item{
 			Name:       p.Name,
 			RepoDir:    p.RepoDir,
