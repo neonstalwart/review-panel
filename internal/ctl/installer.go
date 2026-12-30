@@ -83,7 +83,7 @@ func dedupeStrings(items []string) []string {
 	return out
 }
 
-func buildBlackoutPromptClause(b ResolvedBlackout) string {
+func buildBlackoutPromptClause(b ResolvedBlackout, ctlBin string) string {
 	if !b.Enabled {
 		return ""
 	}
@@ -97,7 +97,11 @@ func buildBlackoutPromptClause(b ResolvedBlackout) string {
 	if b.CalendarCommand != "" {
 		cmdNote = fmt.Sprintf(" via `%s`", b.CalendarCommand)
 	}
-	return fmt.Sprintf("Before starting work, check calendar blackout (%s, next %dh%s) and defer cleanly if active.\n", cal, b.WindowHours, cmdNote)
+	lifecycleNote := ""
+	if strings.TrimSpace(ctlBin) != "" {
+		lifecycleNote = fmt.Sprintf(" (for scheduled/automated sidecar runs, call `%s lifecycle --state done --origin auto` as a standalone final tool call)", strings.TrimSpace(ctlBin))
+	}
+	return fmt.Sprintf("Before starting work, check calendar blackout (%s, next %dh%s) and defer cleanly if active%s.\n", cal, b.WindowHours, cmdNote, lifecycleNote)
 }
 
 // RenderIssueWorkerDoc renders the canonical shared/issue-worker.md template
@@ -132,7 +136,7 @@ func RenderIssueWorkerDoc(p *ResolvedProject, binDest string) ([]byte, error) {
 	if verifyCmd == "" {
 		verifyCmd = "run the project's test suite"
 	}
-	blackoutClause := strings.TrimSpace(buildBlackoutPromptClause(p.Blackout))
+	blackoutClause := strings.TrimSpace(buildBlackoutPromptClause(p.Blackout, ctlBin))
 	if blackoutClause == "" {
 		blackoutClause = "None (calendar blackout disabled for this project)."
 	}
@@ -177,7 +181,7 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 		fmt.Fprintf(&b, "Execute the `%s` issue-worker run in `%s`. (Quota, WIP cap, and queue gating already ran via `review-panel-ctl gate`; still confirm queue/blocker before claiming.)\n\n", p.Name, p.RepoDir)
 		fmt.Fprintf(&b, "1. Read the shared issue-worker procedure (`%s`) and follow it alongside the repository's AGENTS.md and README.md conventions; never push directly to `main`.\n", workerDocPath)
 	}
-	if clause := buildBlackoutPromptClause(p.Blackout); clause != "" {
+	if clause := buildBlackoutPromptClause(p.Blackout, binDest); clause != "" {
 		b.WriteString("   " + clause)
 	}
 	fmt.Fprintf(&b, "2. Command hygiene: always invoke `%s` directly as the first token (never bare `gh` or `cd <worktree> && %s ...`), and always pass `--body-file <scratch-path>` for PR/issue/comment bodies (never inline `--body \"...\"`).\n", p.GHBin, p.GHBin)
@@ -187,7 +191,7 @@ func buildWorkerPrompt(p *ResolvedProject, binDest string) string {
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "4. On completion, open the PR (`Closes #<N>`, ending with `%s`), swap `%s` to `%s`, and run `%s pr-watch register --repo %s --pr <PR_NUM> --issue <N> --worktree %s/worktrees/issue-<N>`.", p.AgentMarker, p.Labels.InProgress, p.Labels.PRReady, binDest, p.RepoDir, p.StateDir)
-	fmt.Fprintf(&b, " If no-op/blocked, do NOT close `#<N>`—comment via `--body-file`, remove `%s` and `%s` first then add `%s` in a separate call, and run `%s lifecycle --state waiting --origin auto` as a standalone final tool call.", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest)
+	fmt.Fprintf(&b, " If no-op/blocked, do NOT close `#<N>`—comment via `--body-file`, remove `%s` and `%s` first then add `%s` in a separate call, and run `%s lifecycle --state done --origin auto` as a standalone final tool call.", p.Labels.InProgress, p.Labels.Approved, p.Labels.NeedsHuman, binDest)
 	fmt.Fprintf(&b, " On empty-queue exit or transient quota/rate-limit deferral, run `%s lifecycle --state done --origin auto` as a standalone final tool call.\n\n", binDest)
 	b.WriteString("Note: This is an unattended scheduled run for a pre-approved issue—do not wait for interactive plan approval. End with a concise status summary.")
 	return b.String()
@@ -220,7 +224,7 @@ func buildReviewerPrompt(p *ResolvedProject, binDest string) string {
 		b.WriteString(" NEVER call `pr-review-publish` or `pr-review-merge` during unattended runs.")
 	}
 	b.WriteString("\n")
-	if clause := buildBlackoutPromptClause(p.Blackout); clause != "" {
+	if clause := buildBlackoutPromptClause(p.Blackout, ""); clause != "" {
 		fmt.Fprintf(&b, "   %s   If active, call `%s pr-review-defer-blackout --repo %s --pr <N> --head-sha <sha>` and exit.\n", clause, binDest, p.RepoDir)
 	}
 	fmt.Fprintf(&b, "2. Run `review-panel` (`doc-review` for docs-only PRs, otherwise `code-review`, fast mode per `shared/orchestrator.md`) strictly read-only in `%s/%s/review-worktrees/pr-<N>` and write `review-pr-<N>.md` (mode=%s, max_rounds=%d).\n", p.RepoDir, p.StateDir, p.PRReviewMode, p.MaxReviewRounds)

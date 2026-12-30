@@ -164,9 +164,9 @@ When woken by `pr-watcher` for new review comments, failing CI checks, or merge 
      {{GH_BIN}} issue edit <N> --add-label "{{LABEL_NEEDS_HUMAN}}"
      ```
   4. If no commits or PR were pushed, remove the temporary worktree and branch (`git worktree remove --force {{STATE_DIR}}/worktrees/issue-<N>` and `git branch -D {{BRANCH_PREFIX}}issue-<N>`); otherwise leave the worktree intact and note the branch in your comment.
-  5. Set the conversation lifecycle state to `waiting` (`💤`) as a standalone final tool call so it surfaces in the sidebar for review:
+  5. For scheduled/automated sidecar runs, mark the conversation `done` (`✅`) as a standalone final tool call so the periodic archive sweep (`gate` / `pr-watch poll` / `pr-review-gate`) cleans it up once idle (omit `--origin auto` or pass `--origin manual` for interactive `/goal` runs). The `needs-human` sidecar tracks its own conversation while the issue carries `{{LABEL_NEEDS_HUMAN}}`, and once `{{LABEL_APPROVED}}` is re-added the next `gate` tick starts a fresh worker conversation:
      ```bash
-     {{CTL_BIN}} lifecycle --state waiting --origin auto
+     {{CTL_BIN}} lifecycle --state done --origin auto
      ```
 - **Transient quota / rate-limit error** (where retrying on a later run is desired):
   1. Remove only `{{LABEL_IN_PROGRESS}}` (`{{GH_BIN}} issue edit <N> --remove-label "{{LABEL_IN_PROGRESS}}"`) — keep `{{LABEL_APPROVED}}` so a future scheduled run can retry once quota recovers.

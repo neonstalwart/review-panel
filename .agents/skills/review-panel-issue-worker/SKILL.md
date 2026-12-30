@@ -23,4 +23,4 @@ Follow the canonical shared issue-worker procedure end to end:
   ./scripts/test.sh && /opt/homebrew/bin/go test ./... && /opt/homebrew/bin/go vet ./...
   ```
 - **Deployment boundary guardrail:** **Never** run `./install.sh` or `./scripts/install_automation.sh` from an unmerged `auto/issue-<N>` branch (never mutate `~/.gemini/config/plugins/review-panel` or `~/.gemini/config/sidecars/` from unmerged branches).
-- **Control binary:** `~/.gemini/config/sidecars/review-panel-issue-worker/review-panel-ctl` (for `pr-watch register` and `lifecycle --state waiting --origin auto`).
+- **Control binary:** `~/.gemini/config/sidecars/review-panel-issue-worker/review-panel-ctl` (for `pr-watch register` and `lifecycle --state done --origin auto` on handoffs, empty-queue exits, and deferrals).
