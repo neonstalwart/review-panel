@@ -79,26 +79,15 @@ func runGateCmd(ctx context.Context, args []string) error {
 	if len(cmdArgs) == 0 {
 		return errors.New("usage: review-panel-ctl gate [--repo <dir>] -- <cmd...>")
 	}
+	return dispatchCLIRole(ctx, ctl.RoleIssueWorker, *repoFlag, cmdArgs, execCommandLaunch)
+}
 
-	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleIssueWorker, roleConfigOptions{loadUnpinnedQuota: true, chdir: true})
-	if err != nil {
-		return err
+func handleIssueWorkerDispatch(ctx context.Context, req ctl.DispatchRequest) error {
+	if len(req.CmdArgs) == 0 {
+		return errors.New("gate: launch command is required")
 	}
-	stateDir, err := configuredStateDir()
-	if err != nil {
-		return err
-	}
-	lockDir := filepath.Join(repoDir, stateDir)
-	return runWithCLIRoleLock(lockDir, ctl.RoleIssueWorker, "gate: another run is already in progress; skipping.", false, os.Stdout, func() error {
-		pausePath, err := ctl.PausePath(repoDir, stateDir)
-		if err != nil {
-			return err
-		}
-		if paused, err := ctl.CheckPauseNotice(pausePath, "gate", time.Now(), os.Stdout); err != nil {
-			return err
-		} else if paused {
-			return nil
-		}
+	lockDir := filepath.Join(req.RepoDir, req.StateDir)
+	return runWithCLIRoleLock(lockDir, ctl.RoleIssueWorker, "gate: another run is already in progress; skipping.", false, req.Stdout, func() error {
 		min5h, minWeekly, err := loadQuotaThresholds()
 		if err != nil {
 			return err
@@ -112,7 +101,7 @@ func runGateCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
-		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
 
 		gateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
@@ -120,7 +109,7 @@ func runGateCmd(ctx context.Context, args []string) error {
 		skipQueue := os.Getenv("GATE_SKIP_QUEUE") == "1"
 		var owner, repo string
 		if !skipQueue {
-			owner, repo, err = ctl.ResolveRepoSlug(gateCtx, repoDir)
+			owner, repo, err = ctl.ResolveRepoSlug(gateCtx, req.RepoDir)
 			if err != nil {
 				return err
 			}
@@ -131,8 +120,8 @@ func runGateCmd(ctx context.Context, args []string) error {
 			MaxOpenAgentPRs: maxOpen,
 			BranchPrefix:    branchPrefix,
 			Labels:          configuredLabels(),
-			RepoDir:         repoDir,
-			StateDir:        stateDir,
+			RepoDir:         req.RepoDir,
+			StateDir:        req.StateDir,
 			LockHeld:        true,
 			RepoOwner:       owner,
 			RepoName:        repo,
@@ -144,18 +133,18 @@ func runGateCmd(ctx context.Context, args []string) error {
 			CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
 				return ctl.CheckQuotaCLI(ctx, agyBin, min5h, minWeekly)
 			},
-			CmdArgs: cmdArgs,
-			Stdout:  os.Stdout,
+			CmdArgs: req.CmdArgs,
+			Stdout:  req.Stdout,
 		})
 		cancel()
-		runBestEffortArchiveSweep(ctx, "gate", os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN"), false, nil, os.Stdout, os.Stderr)
+		runBestEffortArchiveSweep(ctx, "gate", os.Getenv("ANTIGRAVITY_LS_ADDRESS"), os.Getenv("ANTIGRAVITY_CSRF_TOKEN"), false, nil, req.Stdout, req.Stderr)
 		if err != nil {
 			return err
 		}
 		if !shouldLaunch {
 			return nil
 		}
-		return execCommand(launchArgs)
+		return req.Launch(ctx, req.RepoDir, launchArgs, req.Stdout, req.Stderr)
 	})
 }
 
@@ -229,36 +218,22 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional args: %v", fs.Args())
 	}
+	return dispatchCLIRole(ctx, ctl.RolePRWatcher, *repoFlag, nil, nil)
+}
 
-	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RolePRWatcher, roleConfigOptions{nonPrivKeys: nonPrivilegedWatcherEnvKeys, loadUnpinnedQuota: true, chdir: true})
-	if err != nil {
-		return err
-	}
-	stateDir, err := configuredStateDir()
-	if err != nil {
-		return err
-	}
-	watchesPath := envOrDefault("WATCHES_FILE", filepath.Join(repoDir, stateDir, "pr-watches.json"))
+func handlePRWatcherDispatch(ctx context.Context, req ctl.DispatchRequest) error {
+	watchesPath := envOrDefault("WATCHES_FILE", filepath.Join(req.RepoDir, req.StateDir, "pr-watches.json"))
 	dryRun := os.Getenv("PR_WATCH_DRY_RUN") == "1"
-	return runWithCLIRoleLock(filepath.Dir(watchesPath), ctl.RolePRWatcher, "pr-watch: another poll is already running; skipping.", dryRun, os.Stdout, func() error {
-		pausePath, err := ctl.PausePath(repoDir, stateDir)
-		if err != nil {
-			return err
-		}
-		if paused, err := ctl.CheckPauseNotice(pausePath, "pr-watch", time.Now(), os.Stdout); err != nil {
-			return err
-		} else if paused {
-			return nil
-		}
+	return runWithCLIRoleLock(filepath.Dir(watchesPath), ctl.RolePRWatcher, "pr-watch: another poll is already running; skipping.", dryRun, req.Stdout, func() error {
 		min5h, minWeekly, err := loadQuotaThresholds()
 		if err != nil {
 			return err
 		}
 		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
-		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
-		agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(homeDir))
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
+		agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(req.HomeDir))
 		model := envOrDefault("MODEL", ctl.DefaultModel)
-		reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(repoDir, stateDir, "pr-reviews.json"))
+		reviewsPath := envOrDefault("REVIEWS_FILE", filepath.Join(req.RepoDir, req.StateDir, "pr-reviews.json"))
 		lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 		csrfToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 		warnMissingLSEnv("pr-watch", lsAddr, csrfToken, "conversation archiving on PR merge/close")
@@ -269,8 +244,8 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		pollErr := ctl.PollWatches(pollCtx, ctl.PollOptions{
 			WatchesPath:           watchesPath,
 			ReviewsPath:           reviewsPath,
-			RepoDir:               repoDir,
-			StateDir:              stateDir,
+			RepoDir:               req.RepoDir,
+			StateDir:              req.StateDir,
 			AgentMarker:           configuredAgentMarker(),
 			LabelNeedsHumanReview: configuredLabels().NeedsHumanReview,
 			WorkerSkill:           os.Getenv("WORKER_SKILL"),
@@ -280,7 +255,7 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 			LockHeld:              !dryRun,
 			AllowedAuthors:        ctl.ParseAllowedAuthorsEnv(os.Getenv("PR_WATCH_ALLOWED_AUTHORS")),
 			GitHubFactory: func(ctx context.Context) (ctl.PRWatchGitHubClient, error) {
-				gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
+				gh, _, err := newGitHubClientForRepo(ctx, req.RepoDir, ghBin)
 				return gh, err
 			},
 			CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
@@ -290,13 +265,13 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 				return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
 			},
 			SendMessage: func(ctx context.Context, convID, prompt string) error {
-				return ctl.SendAgentMessage(ctx, repoDir, agentAPIBin, model, convID, prompt)
+				return ctl.SendAgentMessage(ctx, req.RepoDir, agentAPIBin, model, convID, prompt)
 			},
-			Stdout: os.Stdout,
-			Stderr: os.Stderr,
+			Stdout: req.Stdout,
+			Stderr: req.Stderr,
 		})
 		cancel()
-		runBestEffortArchiveSweep(ctx, "pr-watch", lsAddr, csrfToken, dryRun, nil, os.Stdout, os.Stderr)
+		runBestEffortArchiveSweep(ctx, "pr-watch", lsAddr, csrfToken, dryRun, nil, req.Stdout, req.Stderr)
 		return pollErr
 	})
 }
@@ -325,27 +300,13 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional args: %v", fs.Args())
 	}
+	return dispatchCLIRole(ctx, ctl.RoleNeedsHuman, *repoFlag, nil, nil)
+}
 
-	homeDir, repoDir, err := loadPinnedRoleConfig(*repoFlag, ctl.RoleNeedsHuman, roleConfigOptions{nonPrivKeys: nonPrivilegedNeedsHumanEnvKeys, loadUnpinnedQuota: true, chdir: true})
-	if err != nil {
-		return err
-	}
-	stateDir, err := configuredStateDir()
-	if err != nil {
-		return err
-	}
-	statePath := envOrDefault("NEEDS_HUMAN_FILE", filepath.Join(repoDir, stateDir, "needs-human.json"))
+func handleNeedsHumanDispatch(ctx context.Context, req ctl.DispatchRequest) error {
+	statePath := envOrDefault("NEEDS_HUMAN_FILE", filepath.Join(req.RepoDir, req.StateDir, "needs-human.json"))
 	dryRun := os.Getenv("NEEDS_HUMAN_DRY_RUN") == "1"
-	return runWithCLIRoleLock(filepath.Dir(statePath), ctl.RoleNeedsHuman, "needs-human: another poll is already running; skipping.", dryRun, os.Stdout, func() error {
-		pausePath, err := ctl.PausePath(repoDir, stateDir)
-		if err != nil {
-			return err
-		}
-		if paused, err := ctl.CheckPauseNotice(pausePath, "needs-human", time.Now(), os.Stdout); err != nil {
-			return err
-		} else if paused {
-			return nil
-		}
+	return runWithCLIRoleLock(filepath.Dir(statePath), ctl.RoleNeedsHuman, "needs-human: another poll is already running; skipping.", dryRun, req.Stdout, func() error {
 		min5h, minWeekly, err := loadNeedsHumanQuotaThresholds()
 		if err != nil {
 			return err
@@ -356,8 +317,8 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 			return err
 		}
 		ghBin := envOrDefault("GH_BIN", ctl.DefaultGHBin)
-		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(homeDir))
-		agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(homeDir))
+		agyBin := envOrDefault("AGY_BIN", ctl.DefaultAgyBin(req.HomeDir))
+		agentAPIBin := envOrDefault("AGENTAPI_BIN", ctl.DefaultAgentAPIBin(req.HomeDir))
 		model := envOrDefault("MODEL", ctl.DefaultModel)
 		ctlBin := ctl.SidecarBinaryName
 		if exePath, exeErr := os.Executable(); exeErr == nil && strings.TrimSpace(exePath) != "" {
@@ -372,14 +333,14 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 		defer cancel()
 
 		repoSlug := ""
-		if owner, repo, slugErr := ctl.ResolveRepoSlug(pollCtx, repoDir); slugErr == nil {
+		if owner, repo, slugErr := ctl.ResolveRepoSlug(pollCtx, req.RepoDir); slugErr == nil {
 			repoSlug = owner + "/" + repo
 		}
 
 		return ctl.PollNeedsHuman(pollCtx, ctl.NeedsHumanPollOptions{
 			StatePath:      statePath,
-			RepoDir:        repoDir,
-			StateDir:       stateDir,
+			RepoDir:        req.RepoDir,
+			StateDir:       req.StateDir,
 			RepoSlug:       repoSlug,
 			Labels:         configuredLabels(),
 			AllowedAuthors: ctl.ParseAllowedAuthorsEnv(os.Getenv("ALLOWED_AUTHORS")),
@@ -391,7 +352,7 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 			DryRun:         dryRun,
 			LockHeld:       !dryRun,
 			GitHubFactory: func(ctx context.Context) (ctl.NeedsHumanGitHubClient, error) {
-				gh, _, err := newGitHubClientForRepo(ctx, repoDir, ghBin)
+				gh, _, err := newGitHubClientForRepo(ctx, req.RepoDir, ghBin)
 				return gh, err
 			},
 			CheckQuota: func(ctx context.Context) (*ctl.QuotaResult, error) {
@@ -400,17 +361,17 @@ func runNeedsHumanPoll(ctx context.Context, args []string) error {
 			GetConversation: func(ctx context.Context, convID string) (*ctl.ConversationInfo, error) {
 				return ctl.GetConversation(ctx, nil, lsAddr, csrfToken, convID)
 			},
-			CreateConversation: func(ctx context.Context, req ctl.CreateConversationRequest) (*ctl.ConversationInfo, error) {
-				return ctl.CreateConversation(ctx, nil, lsAddr, csrfToken, req)
+			CreateConversation: func(ctx context.Context, createReq ctl.CreateConversationRequest) (*ctl.ConversationInfo, error) {
+				return ctl.CreateConversation(ctx, nil, lsAddr, csrfToken, createReq)
 			},
 			SendMessage: func(ctx context.Context, convID, prompt string) error {
-				return ctl.SendAgentMessage(ctx, repoDir, agentAPIBin, model, convID, prompt)
+				return ctl.SendAgentMessage(ctx, req.RepoDir, agentAPIBin, model, convID, prompt)
 			},
 			Archive: func(ctx context.Context, convID string) error {
 				return ctl.ArchiveConversation(ctx, nil, lsAddr, csrfToken, convID)
 			},
-			Stdout: os.Stdout,
-			Stderr: os.Stderr,
+			Stdout: req.Stdout,
+			Stderr: req.Stderr,
 		})
 	})
 }

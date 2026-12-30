@@ -25,7 +25,7 @@ func TestRunPRReviewLaunchesJoinsErrorsAndPreservesGateErr(t *testing.T) {
 		},
 	}
 	var stdout, stderr bytes.Buffer
-	err := runPRReviewLaunches(context.Background(), dir, launches, gateErr, &stdout, &stderr)
+	err := runPRReviewLaunches(context.Background(), dir, launches, gateErr, nil, &stdout, &stderr)
 	if err == nil {
 		t.Fatal("expected joined error, got nil")
 	}
@@ -60,7 +60,7 @@ func TestRunPRReviewLaunchesSkipsWhenContextCanceled(t *testing.T) {
 		},
 	}
 	var stdout, stderr bytes.Buffer
-	err := runPRReviewLaunches(ctx, dir, launches, nil, &stdout, &stderr)
+	err := runPRReviewLaunches(ctx, dir, launches, nil, nil, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "launch 1/2 skipped") {
 		t.Fatalf("expected launch 1/2 skipped error, got %v", err)
 	}
