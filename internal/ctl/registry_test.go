@@ -246,6 +246,9 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	if len(reg.Projects) < 2 {
 		t.Fatalf("expected example registry to include at least 2 projects, got %v", SortedProjectNames(&reg))
 	}
+	if _, err := ResolveWebhookConfig(&reg, t.TempDir()); err != nil {
+		t.Fatalf("example registry webhook failed ResolveWebhookConfig: %v", err)
+	}
 	// Every project in projects.example.json must pass ResolveProject (including identity validation)
 	// and default-disable max_pending_reviews.
 	for _, name := range SortedProjectNames(&reg) {
@@ -376,5 +379,69 @@ func TestResolveProjectValidationAndExampleRegistry(t *testing.T) {
 	}
 	if _, err := ResolveProject(&badNHCooldown, "bad", t.TempDir()); err == nil || !strings.Contains(err.Error(), "needs_human_cooldown") {
 		t.Fatalf("expected negative needs_human_cooldown error, got %v", err)
+	}
+}
+
+func TestWebhookConfigHostOnlyAndValidation(t *testing.T) {
+	// Repo-local .review-panel-ctl.json must reject webhook configuration.
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, RepoDefaultsFilename), []byte(`{"webhook":{"listen_addr":"127.0.0.1:8787"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRepoDefaults(repoDir); err == nil {
+		t.Fatalf("expected repo-local .review-panel-ctl.json to reject webhook field")
+	}
+
+	homeDir := t.TempDir()
+	// Defaults when webhook block is omitted.
+	cfg, err := ResolveWebhookConfig(&ProjectRegistry{Version: 1}, homeDir)
+	if err != nil {
+		t.Fatalf("ResolveWebhookConfig(empty) error = %v", err)
+	}
+	if cfg.ListenAddr != DefaultWebhookListenAddr || cfg.DebounceSeconds != DefaultWebhookDebounceSeconds || cfg.SecretPath != "" {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+
+	// Valid host-level webhook config with ~/ secret_path expansion and explicit debounce=0.
+	zero := 0
+	cfg, err = ResolveWebhookConfig(&ProjectRegistry{
+		Version: 1,
+		Webhook: WebhookConfig{
+			ListenAddr:      "127.0.0.1:9090",
+			SecretPath:      "~/.config/review-panel-ctl/webhook.secret",
+			DebounceSeconds: &zero,
+		},
+	}, homeDir)
+	if err != nil {
+		t.Fatalf("ResolveWebhookConfig(valid) error = %v", err)
+	}
+	wantSecret := filepath.Join(homeDir, ".config", "review-panel-ctl", "webhook.secret")
+	if cfg.ListenAddr != "127.0.0.1:9090" || cfg.SecretPath != wantSecret || cfg.DebounceSeconds != 0 {
+		t.Fatalf("unexpected resolved webhook config: %+v", cfg)
+	}
+
+	// Reject wildcard listen_addr.
+	if _, err := ResolveWebhookConfig(&ProjectRegistry{
+		Version: 1,
+		Webhook: WebhookConfig{ListenAddr: ":8787"},
+	}, homeDir); err == nil {
+		t.Fatalf("expected error for wildcard listen_addr :8787")
+	}
+
+	// Reject invalid port.
+	if _, err := ResolveWebhookConfig(&ProjectRegistry{
+		Version: 1,
+		Webhook: WebhookConfig{ListenAddr: "127.0.0.1:99999"},
+	}, homeDir); err == nil {
+		t.Fatalf("expected error for out-of-range port")
+	}
+
+	// Reject negative debounce_seconds.
+	neg := -1
+	if _, err := ResolveWebhookConfig(&ProjectRegistry{
+		Version: 1,
+		Webhook: WebhookConfig{DebounceSeconds: &neg},
+	}, homeDir); err == nil {
+		t.Fatalf("expected error for negative debounce_seconds")
 	}
 }

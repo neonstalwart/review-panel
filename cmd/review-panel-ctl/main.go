@@ -58,6 +58,8 @@ func main() {
 		err = runUninstallCmd(os.Args[2:])
 	case "project":
 		err = runProjectCmd(os.Args[2:])
+	case "webhook":
+		err = runWebhookCmd(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		printUsage()
 		return
@@ -78,7 +80,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|needs-human|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project> [options]")
+	fmt.Fprintln(os.Stderr, "usage: review-panel-ctl <lifecycle|gate|pr-watch|needs-human|pr-review-*|deploy-main|fleet|install|install-all|uninstall|project|webhook> [options]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl lifecycle [--state <state>] [--origin <manual|auto>] [--fallback-title <label>] [--no-auto-archive] [--archive-sweep] [--project-id <id>] [--dry-run] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl gate [--repo <dir>] -- <cmd...>")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl pr-watch register --pr <N> [--issue <N>] --worktree <path> [--branch <name>] [--repo <dir>]")
@@ -104,4 +106,5 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl uninstall --project <name> [--sidecars-dir <dir>] [--dry-run]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl project list [--registry <path>] [--json]")
 	fmt.Fprintln(os.Stderr, "  review-panel-ctl project validate [--project <name>] [--registry <path>]")
+	fmt.Fprintln(os.Stderr, "  review-panel-ctl webhook serve [--registry <path>] [--sidecars-dir <dir>] [--listen <addr>]")
 }

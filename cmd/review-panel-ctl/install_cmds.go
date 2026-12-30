@@ -211,6 +211,9 @@ func runProjectListCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := ctl.ResolveWebhookConfig(reg, homeDir); err != nil {
+		return err
+	}
 	names := ctl.SortedProjectNames(reg)
 	type item struct {
 		Name       string   `json:"name"`
@@ -287,6 +290,9 @@ func runProjectValidateCmd(args []string) error {
 	}
 	reg, err := ctl.LoadProjectRegistry(regPath)
 	if err != nil {
+		return err
+	}
+	if _, err := ctl.ResolveWebhookConfig(reg, homeDir); err != nil {
 		return err
 	}
 	names := ctl.SortedProjectNames(reg)
