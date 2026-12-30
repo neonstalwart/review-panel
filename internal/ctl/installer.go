@@ -221,7 +221,7 @@ func buildParkedAuditPrompt(p *ResolvedProject, binDest string) string {
 	labels := p.Labels.WithDefaults()
 	fmt.Fprintf(&b, "Run the strictly read-only `%s` parked-issues audit in `%s` (stale threshold: %d days, parked label: `%s`, spec-ready label: `%s`).\n\n", p.Name, p.RepoDir, staleDays, labels.Parked, labels.SpecReady)
 	fmt.Fprintf(&b, "1. Read and follow the shared parked-issues audit procedure (`%s`) end to end.\n", auditDocPath)
-	fmt.Fprintf(&b, "2. Strictly read-only: NEVER approve, close, comment on, edit, create, or relabel any GitHub issue or PR. Always invoke `%s` directly as the first token.\n", p.GHBin)
+	fmt.Fprintf(&b, "2. Strictly read-only: NEVER approve, close, comment on, edit, create, or relabel any GitHub issue or PR. Use `%s parked-audit-scan --repo %s --json` for open-issue/blocker scanning and invoke `%s` directly as the first token (never `gh api`).\n", binDest, p.RepoDir, p.GHBin)
 	fmt.Fprintf(&b, "3. Emit a compact 60-second digest (newly unblocked, parked with met triggers, top 3-5 stale unblocked `%s` issues, and potentially drifted/superseded specs) exclusively in this run transcript — or `Nothing to revisit.` if nothing is actionable.\n", labels.SpecReady)
 	fmt.Fprintf(&b, "4. Call `%s lifecycle --state done --origin auto` as a standalone final tool call before exiting.\n\n", binDest)
 	b.WriteString("Note: This is an unattended scheduled read-only audit—do not wait for interactive input.")
@@ -437,12 +437,12 @@ func RenderSidecarJSON(p *ResolvedProject, role, binDest string) ([]byte, error)
 
 	case RoleParkedAudit:
 		grants := []string{
+			fmt.Sprintf("command(%s parked-audit-scan)", binDest),
 			fmt.Sprintf("command(%s lifecycle)", binDest),
 			fmt.Sprintf("command(%s issue list)", p.GHBin),
 			fmt.Sprintf("command(%s issue view)", p.GHBin),
 			fmt.Sprintf("command(%s pr list)", p.GHBin),
 			fmt.Sprintf("command(%s pr view)", p.GHBin),
-			fmt.Sprintf("command(%s api repos/)", p.GHBin),
 			"command(git status)",
 			"command(git log)",
 			"command(git show)",
@@ -864,6 +864,19 @@ func warnMissingProjectLabels(parentCtx context.Context, p *ResolvedProject, che
 	fmt.Fprintf(stderr, "warn: project %q: missing required GitHub label(s): %s (create via: %s label create \"<label>\"%s --force)\n", p.Name, strings.Join(missing, ", "), ghBin, repoArg)
 }
 
+func renderRoleDoc(p *ResolvedProject, role, binDest string) (string, []byte, error) {
+	switch role {
+	case RoleIssueWorker:
+		data, err := RenderIssueWorkerDoc(p, binDest)
+		return IssueWorkerDocFilename, data, err
+	case RoleParkedAudit:
+		data, err := RenderParkedAuditDoc(p, binDest)
+		return ParkedAuditDocFilename, data, err
+	default:
+		return "", nil, nil
+	}
+}
+
 // InstallProject atomically installs all enabled roles for proj under sidecarsDir/<project>-<role>/.
 func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 	if opts.Project == nil {
@@ -919,22 +932,18 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		if err != nil {
 			return nil, fmt.Errorf("render %s config.env: %w", id, err)
 		}
-		var workerDocDest string
-		var workerDocBytes []byte
-		if role == RoleIssueWorker {
-			workerDocDest = filepath.Join(dir, IssueWorkerDocFilename)
-			workerDocBytes, err = RenderIssueWorkerDoc(opts.Project, binDest)
-			if err != nil {
-				return nil, fmt.Errorf("render %s %s: %w", id, IssueWorkerDocFilename, err)
-			}
+		roleDocName, roleDocBytes, err := renderRoleDoc(opts.Project, role, binDest)
+		if err != nil {
+			return nil, fmt.Errorf("render %s %s: %w", id, roleDocName, err)
 		}
-		var auditDocDest string
-		var auditDocBytes []byte
-		if role == RoleParkedAudit {
-			auditDocDest = filepath.Join(dir, ParkedAuditDocFilename)
-			auditDocBytes, err = RenderParkedAuditDoc(opts.Project, binDest)
-			if err != nil {
-				return nil, fmt.Errorf("render %s %s: %w", id, ParkedAuditDocFilename, err)
+		var roleDocDest, workerDocDest, auditDocDest string
+		if roleDocName != "" {
+			roleDocDest = filepath.Join(dir, roleDocName)
+			switch role {
+			case RoleIssueWorker:
+				workerDocDest = roleDocDest
+			case RoleParkedAudit:
+				auditDocDest = roleDocDest
 			}
 		}
 
@@ -949,10 +958,8 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 			AuditDocPath:  auditDocDest,
 		}
 		if opts.DryRun {
-			if workerDocDest != "" {
-				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, IssueWorkerDocFilename)
-			} else if auditDocDest != "" {
-				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, ParkedAuditDocFilename)
+			if roleDocName != "" {
+				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env/%s)\n", id, dir, roleDocName)
 			} else {
 				fmt.Fprintf(stdout, "DRY_RUN: would install %s -> %s (mode=0700 dir, 0600 sidecar.json/config.env)\n", id, dir)
 			}
@@ -981,14 +988,9 @@ func InstallProject(opts InstallOptions) ([]InstalledSidecar, error) {
 		if err := writeFileAtomic(cfgDest, cfgBytes, 0o600); err != nil {
 			return nil, fmt.Errorf("install %s config.env: %w", id, err)
 		}
-		if workerDocDest != "" {
-			if err := writeFileAtomic(workerDocDest, workerDocBytes, 0o600); err != nil {
-				return nil, fmt.Errorf("install %s %s: %w", id, IssueWorkerDocFilename, err)
-			}
-		}
-		if auditDocDest != "" {
-			if err := writeFileAtomic(auditDocDest, auditDocBytes, 0o600); err != nil {
-				return nil, fmt.Errorf("install %s %s: %w", id, ParkedAuditDocFilename, err)
+		if roleDocDest != "" {
+			if err := writeFileAtomic(roleDocDest, roleDocBytes, 0o600); err != nil {
+				return nil, fmt.Errorf("install %s %s: %w", id, roleDocName, err)
 			}
 		}
 		marker := fmt.Sprintf("project=%s\nrole=%s\n", opts.Project.Name, role)
