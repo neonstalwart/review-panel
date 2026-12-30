@@ -27,7 +27,7 @@ func runBestEffortArchiveSweep(ctx context.Context, roleName, lsAddr, csrfToken 
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	sweepCtx, cancel := context.WithTimeout(ctx, prReviewArchiveSweepTimeout)
+	sweepCtx, cancel := context.WithTimeout(ctx, archiveSweepTimeout)
 	defer cancel()
 	res, err := ctl.SweepAutoArchiveConversations(sweepCtx, ctl.ArchiveSweepOptions{
 		HTTPClient: httpClient,
@@ -273,7 +273,8 @@ func runPRWatchPoll(ctx context.Context, args []string) error {
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 	})
-	runBestEffortArchiveSweep(pollCtx, "pr-watch", lsAddr, csrfToken, dryRun, nil, os.Stdout, os.Stderr)
+	cancel()
+	runBestEffortArchiveSweep(ctx, "pr-watch", lsAddr, csrfToken, dryRun, nil, os.Stdout, os.Stderr)
 	return pollErr
 }
 
